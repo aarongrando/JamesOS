@@ -1,5 +1,5 @@
 {
-  "what": "A groovebox for the FM-1 with three synth tracks, four drum lanes, 24 Plaits engines, 128 starting sounds, a pattern arranger and a 64-step sequencer. Shape your mix with track effects, shared reverb and master controls.",
+  "what": "A groovebox for the FM-1: three polyphonic synth tracks on 24 Plaits engines, a four-lane drum kit, a step sequencer and a song arranger, with 128 starting sounds.",
   "author": "Aaron Grando",
   "kinds": ["groove"],
   "editor": "https://gjelly.com/editor",

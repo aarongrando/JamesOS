@@ -114,7 +114,8 @@ def main():
             check(p.stat().st_size <= 2 * 1024 * 1024, 'screenshot: over 2 MiB')
 
     # Facts shared with fmhub.json: one wording, so the two listings cannot disagree.
-    for fk, hk in (('author', 'author'), ('description', 'what'), ('screenshot', 'image')):
+    # The pictures may differ: firmware.json's screenshot must be square, The Firmware Hub's image need not be.
+    for fk, hk in (('author', 'author'), ('description', 'what')):
         check((fk in fw) == (hk in hub), f'{fk} / fmhub {hk}: present in one file only')
         if fk in fw and hk in hub:
             check(fw[fk] == hub[hk], f'{fk} differs from fmhub.json {hk}')

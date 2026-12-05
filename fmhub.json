@@ -4,7 +4,7 @@
   "kinds": ["groove"],
   "editor": "https://gjelly.com/editor",
   "cheat": "https://gjelly.com/JamesOS/manual#quick-start",
-  "image": "docs/images/hub-card.png",
+  "image": "docs/images/hub-card-wide.png",
   "color": "#19C47B",
   "sounds": "licensed: wavetables and DX7 patch banks from Mutable Instruments Plaits, MIT. Drum kits are synthesised by this project, CC0"
 }

@@ -6,7 +6,7 @@
   "license": "GPL-3.0-only",
   "description": "A groovebox for the FM-1 with three synth tracks, four drum lanes, 24 Plaits engines, 128 starting sounds, a pattern arranger and a 64-step sequencer. Shape your mix with track effects, shared reverb and master controls.",
   "tags": ["groovebox", "synth", "sequencer", "arranger", "midi"],
-  "screenshot": "docs/images/home.png",
+  "screenshot": "docs/images/hub-card.png",
   "hardware": {
     "models": ["FM-1", "SMK-37 Pro"],
     "flash": ["856014", "B36014", "EB6014"]

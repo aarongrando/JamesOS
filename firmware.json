@@ -4,12 +4,16 @@
   "name": "JamesOS",
   "author": "Aaron Grando",
   "license": "GPL-3.0-only",
-  "description": "A groovebox for the FM-1 with three synth tracks, four drum lanes, 24 Plaits engines, 128 starting sounds, a pattern arranger and a 64-step sequencer. Shape your mix with track effects, shared reverb and master controls.",
-  "tags": ["groovebox", "synth", "sequencer", "arranger", "midi"],
+  "description": "A groovebox for the FM-1: three polyphonic synth tracks on 24 Plaits engines (virtual analog, wavetable, two-operator FM, six-operator FM with DX7 banks, granular, physical modelling, speech, chiptune), a four-lane drum kit, a step sequencer and a song arranger, with 128 starting sounds.",
+  "tags": ["groovebox", "synth", "drum-machine", "sequencer", "arranger", "chords", "fm", "midi"],
+  "install": "https://gjelly.com/JamesOS/install",
+  "site": "https://gjelly.com/JamesOS",
+  "source": "https://github.com/aarongrando/JamesOS",
   "screenshot": "docs/images/hub-card.png",
   "hardware": {
     "models": ["FM-1", "SMK-37 Pro"],
-    "flash": ["856014", "B36014", "EB6014"]
+    "flash": ["856014", "B36014", "EB6014"],
+    "features": ["usb-audio-in", "second-core", "screen-reader", "backup"]
   },
   "credits": "Built on Dinghy by zvenson and Felucca by Leo Kuroshita and Hügelton Instruments, with SLOOP contributions; Plaits, Braids and stmlib keep their MIT licences; JamesOS-K's SMK-37 Pro input and display transport derive from M. Geisler's Felucca SMK-37 port."
 }

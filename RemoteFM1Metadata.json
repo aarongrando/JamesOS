@@ -1,0 +1,13 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Quixotic7/RemoteFM1FW/main/docs/RemoteFM1Metadata.schema.json",
+  "schema": 1,
+  "target": "v1.0-build-3539",
+  "card": {
+    "tag": "Plaits groovebox",
+    "what": "A groovebox for the FM-1: three polyphonic synth tracks on 24 Plaits engines, a four-lane drum kit, a step sequencer and a song arranger, with 128 starting sounds.",
+    "category": "Groovebox",
+    "site": "https://gjelly.com/JamesOS",
+    "editor": "https://gjelly.com/editor",
+    "image": "docs/images/hub-card.png"
+  }
+}

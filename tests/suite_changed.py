@@ -59,10 +59,10 @@ SMOKE = ['run_suite_targeting.py', 'run_screen_map.py', 'run_seq_defaults.py', '
 
 GROUPS = {
     'effects': ['run_drive.py', 'run_delay_*.py', 'run_global_reverb.py', 'run_reverb2_golden.py',
-                'run_fx_render.py', 'run_comp_local.py', 'run_punch*.py', 'run_global_filter.py',
+                'run_comp_local.py', 'run_punch*.py', 'run_global_filter.py',
                 'run_filter_*.py', 'run_mix_laws.py', 'run_master_*.py', 'run_output_scale.py',
                 'run_partial_frame_reconstruction.py', 'run_kit_mixer.py', 'run_mixer*.py',
-                'run_lfo_mod_law.py', 'run_env_times.py', 'run_session_pcm.py', 'run_screen_map.py',
+                'run_lfo_mod_law.py', 'run_env_times.py', 'run_screen_map.py',
                 'run_reader.py', 'run_mix_icon_hd.py', 'run_screen_transitions_hd.py'],
     'screens': ['run_*_hd.py', 'run_hd_text.py', 'run_font_fit.py', 'run_startup_art.py', 'run_track_redraw.py',
                 'run_screen_map.py', 'run_reader.py', 'run_global_shortcuts.py', 'run_keyboard_modes.py',
@@ -71,7 +71,7 @@ GROUPS = {
                 'run_smk_*.py', 'run_mod_target_tests.py', 'run_poly_ui.py', 'run_punch_keys.py',
                 'run_global_timing.py', 'run_perform_heat.py'],
     'save': ['run_project_*.py', 'run_session_*.py', 'run_midi_session_v16.py', 'run_pattern_*.py',
-             'run_guarded_*.py', 'run_save_*.py', 'run_take_pattern_capacity.py', 'run_late_drop_protocol.py',
+             'run_guarded_*.py', 'run_save_*.py', 'run_late_drop_protocol.py',
              'run_bank.py', 'run_mod_target_tests.py', 'run_retrig_ui.py'],
     'midi': ['run_midi_*.py', 'run_arp.py', 'run_microtiming.py', 'run_mono_priority.py', 'run_keyboard_modes.py',
              'run_poly_ui.py'],

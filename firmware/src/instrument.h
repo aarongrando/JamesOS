@@ -269,6 +269,15 @@ static inline void br_arp_part_defaults(br_part_t *p)
 #ifndef BR_CHORD_VOICE_COST
 #define BR_CHORD_VOICE_COST 8000u            /* block time per voice with both cores busy (SMK-37 3225) */
 #endif
+/* The room word the foreground writes (br_chord_voice_room), read by the audio side once a block:
+ *   bits 0-7   the room: how many new chord voices the load reading allows;
+ *   bits 8-15  the count of blocks that overran (its low byte): when it moves, a chord voice is faded out,
+ *              the unit's way out;
+ *   bits 16-31 a stamp that differs for each reading (0: none, as on the host, where every block counts
+ *              as a new reading). A voice that has started is taken as in the reading only once a new
+ *              reading has come, so a reading that stops arriving lets no more voices in. */
+#define BR_CHORD_ROOM(count, overruns, stamp) \
+    (((uint32_t)(count) & 255u) | (((uint32_t)(overruns) & 255u) << 8) | (((uint32_t)(stamp) & 0xffffu) << 16))
 /* 1: the n-th extra note of a chord starts n blocks after its step, cold or warm (the measured behaviour).
  * 0: only cold starts wait; a warm voice starts in its step's block, with the step note. To be measured on
  * the unit before it becomes the default (the tracks' own warm stagger showed no gain there). */
@@ -965,6 +974,8 @@ static volatile uint8_t br_poly_user_off;
 #endif
 int br_poly_transition_commit(uint32_t action, uint32_t part);
 uint32_t br_poly_mode_active(void);
+void br_engine_poly_yield(void);
+uint32_t br_poly_live_ready(uint32_t part);
 #if defined(BR_ADAPTIVE_POLY) && BR_ADAPTIVE_POLY
 void br_poly_capacity_snapshot(uint32_t words[4]);
 #endif
@@ -981,6 +992,7 @@ void br_engine_note_arrival_end(void);
 void br_engine_note_clock(uint32_t tick);
 #if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
 void br_engine_clock_diag_snapshot(uint32_t out[23]);
+uint32_t br_engine_clock_stop_word(void);   /* why a followed clock stopped the transport (midi_clock_diag.h) */
 void br_engine_clock_dma_edge(uint32_t tick, uint32_t half, uint32_t lead_frames);
 void br_engine_clock_dma_invalid(void);
 void br_engine_clock_midi_event(uint8_t status, uint32_t tick, uint32_t generation);
@@ -1063,6 +1075,7 @@ static void br_engine_note_arrival_end(void);
 static void br_engine_note_clock(uint32_t tick);
 #if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
 static void br_engine_clock_diag_snapshot(uint32_t out[23]);
+static uint32_t br_engine_clock_stop_word(void);
 static void br_engine_clock_dma_edge(uint32_t tick, uint32_t half, uint32_t lead_frames);
 static void br_engine_clock_dma_invalid(void);
 static void br_engine_clock_midi_event(uint8_t status, uint32_t tick, uint32_t generation);

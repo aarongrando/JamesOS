@@ -6,7 +6,7 @@
 
 Logical package bytes 224 (end of the two 80-byte directory entries after the 64-byte header) up
 to the first file's offset (1024 in every package the tools produce) are covered by no checksum and
-never read by the device; the validator now requires them to be 0xFF. Checked on every package
+never read by the device; the validator now requires them to be 0xFF. Checked on the package
 under releases/ plus any given on the command line (e.g. the WP0 references and trial packages):
 
   - its verdict without mutation is accepted, and its padding is all 0xFF;
@@ -60,7 +60,7 @@ def verdict(raw):
 
 def main(argv):
     packages = sorted((ROOT / 'releases').glob('*.fwsc')) + [Path(p) for p in argv]
-    check(len(packages) >= 8, f'{len(packages)} packages to check (releases/ has 8)')
+    check(len(packages) >= 1, f'{len(packages)} packages to check (releases/ has one)')
     for path in packages:
         raw = path.read_bytes()
         lg = logical(raw)

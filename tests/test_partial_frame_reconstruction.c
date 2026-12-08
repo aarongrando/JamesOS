@@ -28,14 +28,6 @@ uint32_t fm1_cpu1_worker_submit_fx_batch(void *context, uint32_t *sequence)
 uint32_t fm1_cpu1_worker_wait(uint32_t sequence, uint32_t ticks, uint32_t *result)
 { (void)sequence; (void)ticks; (void)result; abort(); }
 uint32_t fm1_cpu1_worker_abort_hold_reset(void) { abort(); }
-#if !BR_AUDIO_FUSION_ONLY_BUILD
-/* This fixture runs serially; decline asynchronous pipeline worker jobs so the production code
- * uses its serial fallback (as tests/test_stream_meter_after_publish.c does). Without these the
- * non-fusion build does not link where the linker resolves symbols before it strips dead code. */
-uint32_t br_audio_fx_test_start(void *context) { (void)context; return 0u; }
-uint32_t br_audio_fx_hybrid_test_start(uint32_t task_id, void *context)
-{ (void)task_id; (void)context; return 0u; }
-#endif
 uint32_t br_audio_source_test_ticks(void) { return 0u; }
 void br_audio_source_test_begin(uint32_t job) { (void)job; }
 void br_audio_source_test_end(uint32_t job) { (void)job; }

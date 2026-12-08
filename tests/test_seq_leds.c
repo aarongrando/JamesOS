@@ -160,14 +160,27 @@ int main(void) {
         br_playing=1u; br_step_pos[BR_DRUM_PART]=1u; expect_grid(BR_DRUM_PART,1); br_playing=0u;
     }
 #endif
-    /* RETRIG (ARP on the drum track) keeps its own scheme: the lane key lit, hits MID, others off. */
+#if SMK
+    /* SMK-37: the ARP button on the drum track opens a cue, not RETRIGGER: no step grid, so the keys
+     * are lit as on any page that plays them and none shows a step or the lane. */
+    br_smk_retrig.opened=0u; br_ui.page=BR_PAGE_PATTERN; br_leds();
+    assert(br_arp_cue_page() && !br_retrig_page());
+    for(uint32_t k=0;k<27;k++) assert(led(k)==(br_black_key(k) ? ((fm1_in.notes>>k)&1u ? FM1_LED_BRIGHT : FM1_LED_DIM) : FM1_LED_BRIGHT));
+    /* NOTE REPEAT opens RETRIGGER. */
+    br_smk_retrig.opened=1u;
+#endif
+    /* RETRIG (ARP on the FM-1's drum track) keeps its own scheme: the lane key lit, hits MID, others off. */
     br_ui.page=BR_PAGE_PATTERN; br_leds();
+    assert(br_retrig_page());
     for(uint32_t k=0;k<27;k++) {
         uint32_t place=br_key_place(k);
         if(br_black_key(k)) assert(led(k)==(place==1u ? FM1_LED_BRIGHT : FM1_LED_OFF));
         else assert(led(k)==(place==1u ? FM1_LED_MID : FM1_LED_OFF));
     }
     br_ui.page=BR_PAGE_SEQ;
+#if SMK
+    br_smk_retrig.opened=0u;
+#endif
     br_leds_mode(1); for(uint32_t k=0;k<27;k++) assert(host_led_level_state[KEY_LED(k)]==FM1_LED_OFF);
     br_ui.screen[BR_PAGE_SEQ]=1; br_leds();
     for(uint32_t k=0;k<27;k++) assert(host_led_level_state[KEY_LED(k)]==FM1_LED_OFF);

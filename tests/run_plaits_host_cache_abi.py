@@ -2,6 +2,7 @@
 """Compile real C API/Voice cache layouts and inspect matched/mixed relocatable links."""
 from pathlib import Path
 import argparse
+import platform
 import re
 import subprocess
 import sys
@@ -57,7 +58,8 @@ with LOG.open('w') as log:
     # of mismatch. Dead stripping discards unrelated DSP implementations.
     for caller, api, voice, expected in [('11','11','11',True), ('00','11','11',False), ('11','11','01',False)]:
         exe = OUT / f'final-caller{caller}-api{api}-voice{voice}'
-        cmd = ['c++','-Wl,-dead_strip',str(OUT / f'caller-{caller}.o'),str(OUT / f'api-{api}.o'),str(OUT / f'voice-{voice}.o'),'-o',str(exe)]
+        linker = '-Wl,-dead_strip' if platform.system() == 'Darwin' else '-Wl,--gc-sections'
+        cmd = ['c++',linker,str(OUT / f'caller-{caller}.o'),str(OUT / f'api-{api}.o'),str(OUT / f'voice-{voice}.o'),'-o',str(exe)]
         result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
         (OUT / f'final-{caller}-{api}-{voice}.log').write_text(result.stdout + result.stderr)
         if (result.returncode == 0) != expected or (not expected and 'plaits_state_abi_' not in result.stderr):

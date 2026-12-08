@@ -1,10 +1,10 @@
-# JamesOS / JamesOS-K 1.0, build 3539
+# JamesOS / JamesOS-K 1.0.1, build 3597
 
 JamesOS 1.0 makes the FM-1 a complete instrument: polyphonic synths, a drum kit, and a sequencer and arranger that carry a song from the first loop to the last bar. JamesOS-K 1.0 brings the same to SMK-37 family keyboards.
 
 It installs over JamesOS 1.0b and over M-VAVE's original firmware, and the projects saved on the instrument carry over.
 
-Build 3539 follows build 3536. A program on a computer can now read and set the engine each track plays and the sound each drum lane plays. It installs over build 3536 as an application update, and nothing else changes.
+JamesOS 1.0.1, build 3597, is a minor update that follows 1.0, build 3539. A POLY track stays polyphonic while the sequencer plays, notes that arrive over MIDI can feed the arpeggiator, and notes from another instrument no longer hang or go missing. It installs over builds 3536 and 3539 as an application update, and nothing else changes.
 
 ## How to update
 
@@ -36,7 +36,8 @@ An interrupted update can leave the instrument unresponsive.
 - Copy, shift and clear carry the whole chord. Chords are saved with the project.
 - While the sequence plays, the extra notes of a chord sound on chord voices shared by the synth tracks. When no voice is free, or the processor has no room for one, a step plays fewer of its notes, the lowest first.
 - Chords played while recording are recorded as chords. A note played within 80 ms of a held recorded note joins its step.
-- A POLY track keeps playing chords from the keys while the sequence plays and with the arpeggiator on.
+- A POLY track stays polyphonic while the sequence plays. Each note held on the keys or received over MIDI takes a chord voice, the first too, so held notes and the track's steps do not cut each other off. A held note ends at its own note-off.
+- Chords received over MIDI on top of a playing pattern no longer make the sound break up. The notes of a chord played at once onto new voices start a few milliseconds apart. Near the instrument's limit a chord may play with fewer notes: a note that finds no free voice plays on the track's own voice.
 - Removed the POLYPHONY OFF DURING PLAYBACK message.
 - On the step grid, hold SEQ and press REC to clear the selected track. The screen shows TRACK CLEARED. There is no undo.
 - Added a click track. Hold GLO and press PLAY to switch it on or off. With it on, PLAY sounds four clicks first and the sequence starts one bar later. PLAY during the count cancels it. The click is not part of the USB audio.
@@ -55,6 +56,13 @@ An interrupted update can leave the instrument unresponsive.
 - LFOs can follow the tempo. Turn RATE past the fastest free rate to reach 16 synced lengths, from 1/16 to 16 bars. A synced LFO is locked to the bar while the sequence plays.
 - MPE, receive only. On the MIDI 1 screen the fourth knob picks the MPE track, or OFF. Each note then has its own pitch bend. Pressure moves COLOR and CC 74 moves TIMBRE. Per-note bend, pressure and CC 74 work when the MPE track is selected and in POLY, with the sequencer stopped and the arpeggiator off.
 - With MPE off, pitch bend on a track's channel bends that track by two semitones.
+- Notes received over MIDI can feed the arpeggiator.
+- With a POLY track selected and the sequencer stopped, notes for the other tracks and the drums play. Polyphony steps aside while they arrive and returns a few seconds after the last.
+- Drums sent as notes with no length all sound, even when several are struck together.
+- A note struck again while it still sounds ends at its first note-off. With HOLD on, pressing a held key again ends the note sustained on that key first.
+- After SAVE or LOAD, a note whose note-off was lost ends at its next strike.
+- MIDI clock pulses delivered at the same instant are all counted, and playback goes on. It used to stop until the next Start.
+- FM-1: if the instrument on the MIDI IN jack sends Active Sensing, unplugging it ends the notes it held.
 
 ## Sound and effects
 
@@ -79,7 +87,8 @@ An interrupted update can leave the instrument unresponsive.
 
 ## Screens
 
-- The TEMPO screen shows the version with the build number, for example V1.0 BUILD 3539.
+- The TEMPO screen shows the version with the build number, for example V1.0.1 BUILD 3597.
+- The ARP page's cue line shows HOLD [ARP] ARP ON/OFF.
 - The FX MOD RATE picture turns at the rate of the effect.
 - The update, rescue and start-up screens use the same typeface as the rest of the instrument.
 
@@ -108,12 +117,15 @@ An interrupted update can leave the instrument unresponsive.
 - Fixed short notes that nobody played. A key could sound for an instant at full velocity while other keys were held.
 - JamesOS-K now sets up its project storage on a keyboard that still holds data from the original firmware there. SAVE no longer shows STORE LOCKED on those keyboards.
 - On the arranger's BLOCK screen, pads 1 to 7 mute tracks and drum lanes for the block and light where it mutes.
+- Chord mode sounds the whole chord while the sequence plays.
+- The hint MONO: SEQUENCER RUNNING is gone.
 
 ## From your computer
 
 - JamesOS 1.0 speaks JCP, the JamesOS Control Protocol. Software on a computer can read and change settings, steps, patterns, the arrangement and project slots while the instrument plays. The protocol is open: see [the control protocol](https://gjelly.com/JamesOS/protocol).
 - A program can read and set the engine a track plays, and which of its three sounds each drum lane plays. Setting an engine changes nothing else on the track.
 - `jamesos` is a command line built on it. One line reads or changes one musical thing, and the answer is what the instrument now holds: see [the command line](https://gjelly.com/JamesOS/cli).
+- `tools/fm1_install.py`, for installing from this source tree, can be used with other instruments of the same model connected. After the restart it tells the instrument it wrote from the others by how long each has been running, and says so when it cannot tell which one came back.
 
 ## Known issues
 
@@ -125,4 +137,4 @@ An interrupted update can leave the instrument unresponsive.
 
 ## Files
 
-Builds: FM-1 `FM-1_9673539`, SMK-37 family `SMK-37 Pro_9653539`. Each instrument has two packages: one with the bootloader, for an instrument on 1.0b or the original firmware, and one without, for an instrument already on m-bootloader. The FM-1 has a third, for an FM-1 on the original V16 firmware: it also clears the space for saved projects, which V16 fills with its own data. The installer at https://gjelly.com/JamesOS/install picks the right one. The files and their SHA-256 sums are attached to the [GitHub release](https://github.com/aarongrando/JamesOS/releases/tag/v1.0-build-3539).
+Builds: FM-1 `FM-1_9673597`, SMK-37 family `SMK-37 Pro_9653597`. Each instrument has two packages: one with the bootloader, for an instrument on 1.0b or the original firmware, and one without, for an instrument already on m-bootloader. The FM-1 has a third, for an FM-1 on the original V16 firmware: it also clears the space for saved projects, which V16 fills with its own data. The installer at https://gjelly.com/JamesOS/install picks the right one. The files and their SHA-256 sums are attached to the [GitHub release](https://github.com/aarongrando/JamesOS/releases/tag/v1.0.1).

@@ -517,12 +517,6 @@ extern uint8_t fm1_cpu1_worker_ustack[0x2000];
 extern uint32_t _fm1_cpu1_worker_ustack_top[];
 #endif
 
-#if defined(FM1_PATTERN_PROVISION_EXPERIMENT) && FM1_PATTERN_PROVISION_EXPERIMENT
-#include "pattern_provision_protocol.h"
-#endif
-#if defined(FM1_PATTERN_SECTOR_TEST) && FM1_PATTERN_SECTOR_TEST && defined(FM1_PATTERN_PROVISION_EXPERIMENT) && FM1_PATTERN_PROVISION_EXPERIMENT
-#error "Sector-test project-sector read conflicts with provisioning command D2"
-#endif
 static int fm1_app_command(uint32_t cmd, const uint8_t *body, uint32_t n,
                            uint8_t reply[128], uint32_t *reply_n)
 {
@@ -716,19 +710,6 @@ static int fm1_app_command(uint32_t cmd, const uint8_t *body, uint32_t n,
         br_diagnostic_word(reply,nonce);*reply_n=4u;return 1;
     }
 #endif
-#if BR_UI_TIMING_DIAG
-    {   /* 0xB5..0xB8: UI timing diagnostic (ui_timing_diag.c), diagnostic builds only */
-        int uit = br_uit_command(cmd, body, n, reply, reply_n);
-        if (uit >= 0) return uit;
-    }
-#endif
-#if defined(FM1_PATTERN_PROVISION_EXPERIMENT) && FM1_PATTERN_PROVISION_EXPERIMENT
-    if (cmd==0xd0u || cmd==0xd1u || cmd==0xd2u || cmd==0xd3u || cmd==0xd4u) {
-        size_t provision_reply=0u;
-        if(fm1_provision_runtime_dispatch((uint8_t)cmd,body,n,reply,128u,&provision_reply)!=FM1_PROVISION_OK)return 0;
-        *reply_n=(uint32_t)provision_reply;return 1;
-    }
-#endif
 #if defined(FM1_PATTERN_SECTOR_TEST) && FM1_PATTERN_SECTOR_TEST && (defined(FM1_DEVICE) || defined(DINGHY_DEVICE_SAVE_TEST))
     if (cmd == 0xd2u && n == 4u && body) {
         uint32_t sector=body[0], offset=(uint32_t)body[1]|((uint32_t)body[2]<<8), count=body[3];
@@ -750,15 +731,21 @@ static int fm1_app_command(uint32_t cmd, const uint8_t *body, uint32_t n,
 #endif
     /* Audio load counters, every build level (distribution too). Read-only copies of fixed
      * RAM counters, plus 0x61, which only zeroes counters: neither takes an address or a
-     * length from the host and neither reaches flash. Reply of 0x60: ten little-endian words,
+     * length from the host and neither reaches flash. Reply of 0x60: eleven little-endian words,
      * last, worst, overruns, halves, UAC under/overruns, adjust up/down (as before; the UAC words
      * are zero in distribution builds, which do not keep them), then the
-     * average half (ticks, exponential over 64 halves) and the overruns since boot. */
+     * average half (ticks, exponential over 64 halves), the overruns since boot, and why a followed
+     * clock stopped the transport (midi_clock_diag.h; 0 without MIDI clock; 0x61 leaves it). */
     if (cmd == 0x60u && !n) {
         uint32_t metrics[FM1_AUDIO_METRICS_WORDS];
         fm1_audio_metrics_snapshot(metrics);
         for (i = 0; i < FM1_AUDIO_METRICS_WORDS; ++i) br_diagnostic_word(reply + 4u * i, metrics[i]);
-        *reply_n = 4u * FM1_AUDIO_METRICS_WORDS;
+#if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
+        br_diagnostic_word(reply + 4u * FM1_AUDIO_METRICS_WORDS, br_engine_clock_stop_word());
+#else
+        br_diagnostic_word(reply + 4u * FM1_AUDIO_METRICS_WORDS, 0u);
+#endif
+        *reply_n = 4u * FM1_AUDIO_METRICS_WORDS + 4u;
     } else if (cmd == 0x61u && n == 4u &&
                body[0] == 'B' && body[1] == 'R' && body[2] == 1u && !body[3]) {
         fm1_audio_metrics_reset();

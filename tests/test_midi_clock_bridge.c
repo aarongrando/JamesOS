@@ -35,6 +35,25 @@ static void block(void)
     observed = half ? observed + 100u : observed - 100u;
     br_engine_clock_dma_edge(observed,half,lead_frames);
 }
+/* Pulses a host delivered together: the same receipt time for each. */
+static uint32_t ticks_now(void) { return (uint32_t)((frame*24000000u)/FS); }
+/* The follower's phase in pulses at the last pulse it took, to the nearest quarter pulse. */
+static int32_t follower_quarters(void)
+{ return (int32_t)((br_clock_experiment.follower.phase_q16 + 8192u) >> 14); }
+/* A steady 120 BPM clock for `blocks` blocks, START at block 20; next_tick carries on. */
+static void steady(uint32_t blocks, uint32_t *next_tick, uint32_t *sent_after_start)
+{
+    unsigned started = *sent_after_start != UINT32_MAX;
+    for (uint32_t b=0u;b<blocks;++b) {
+        uint32_t now=ticks_now();
+        if (!started && b==20u) { clock_event(0xfau,now); started=1u; *sent_after_start=0u; }
+        while (*next_tick <= now) {
+            clock_event(0xf8u,*next_tick); *next_tick += 500000u;
+            if (started) ++*sent_after_start;
+        }
+        block(); assert(!br_clock_experiment.invalid);
+    }
+}
 int main(void)
 {
     /* Once a lost clock is idle for more than the projection limit, it must
@@ -135,11 +154,123 @@ int main(void)
             assert(0);
         }
     }
-    /* Two clocks with an indistinguishable arrival time are not invented
-     * into separate ticks: clock sync fails closed. */
+    /* Two clocks a host delivered together (one USB packet: one receipt time)
+     * are two pulses. Before lock both are counted and the sync stays valid. */
     setup(); clock_event(0xfau,0u);
     clock_event(0xf8u,0u); clock_event(0xf8u,0u);
-    block(); assert(!br_playing && br_clock_experiment.invalid);
+    block();
+    assert(!br_playing && !br_clock_experiment.invalid &&
+           br_clock_experiment.wait_transport == 0xfau &&
+           br_clock_experiment.follower.acquisition_raw_intervals == 1u);
+    /* Locked and playing: one pulse held back and delivered with the next
+     * neither stops the transport nor moves the phase or the tempo. */
+    {
+        uint32_t nt=0u, sent=UINT32_MAX;
+        setup(); steady(400u,&nt,&sent);
+        assert(br_playing && br_clock_experiment.follower.locked);
+        nt += 500000u;                                  /* this pulse waits for the next one */
+        while (ticks_now() < nt) { block(); assert(!br_clock_experiment.invalid && br_playing); }
+        clock_event(0xf8u,nt); clock_event(0xf8u,nt); sent += 2u; nt += 500000u;
+        block(); assert(!br_clock_experiment.invalid && br_playing);
+        assert(!br_clock_experiment.suspect_pause && br_clock_experiment.follower.locked);
+        steady(400u,&nt,&sent);
+        assert(br_playing && br_clock_experiment.follower.locked);
+        assert(br_midi_clock_bpm>=119u && br_midi_clock_bpm<=121u);
+        if (follower_quarters() < 4*(int32_t)(sent-1u)-1 || follower_quarters() > 4*(int32_t)(sent-1u)+1) {
+            fprintf(stderr,"one pair: phase %d quarter pulses, sent %u\n",follower_quarters(),sent);
+            assert(0);
+        }
+    }
+    /* Three pulses delivered together after a hole of three periods. */
+    {
+        uint32_t nt=0u, sent=UINT32_MAX;
+        setup(); steady(400u,&nt,&sent);
+        nt += 1000000u;
+        while (ticks_now() < nt) { block(); assert(!br_clock_experiment.invalid && br_playing); }
+        clock_event(0xf8u,nt); clock_event(0xf8u,nt); clock_event(0xf8u,nt); sent += 3u; nt += 500000u;
+        steady(400u,&nt,&sent);
+        assert(br_playing && br_clock_experiment.follower.locked && !br_clock_experiment.suspect_pause);
+        assert(br_midi_clock_bpm>=119u && br_midi_clock_bpm<=121u);
+        if (follower_quarters() < 4*(int32_t)(sent-1u)-1 || follower_quarters() > 4*(int32_t)(sent-1u)+1) {
+            fprintf(stderr,"three together: phase %d quarter pulses, sent %u\n",follower_quarters(),sent);
+            assert(0);
+        }
+    }
+    /* A host that always delivers pulses two at a time: the tempo is still
+     * the source's, nothing is taken for a slower clock, and it keeps playing. */
+    {
+        uint32_t nt=0u, sent=UINT32_MAX;
+        setup(); steady(400u,&nt,&sent);
+        for (uint32_t b=0u;b<1500u;++b) {
+            uint32_t now=ticks_now();
+            while (nt + 500000u <= now) {               /* the pair goes out at its second pulse's time */
+                clock_event(0xf8u,nt+500000u); clock_event(0xf8u,nt+500000u);
+                nt += 1000000u; sent += 2u;
+            }
+            block();
+            assert(!br_clock_experiment.invalid && br_playing && !br_clock_experiment.suspect_pause);
+        }
+        assert(br_clock_experiment.follower.locked);
+        assert(br_midi_clock_bpm>=119u && br_midi_clock_bpm<=121u);
+        if (follower_quarters() < 4*(int32_t)(sent-1u)-1 || follower_quarters() > 4*(int32_t)(sent-1u)+1) {
+            fprintf(stderr,"pairs: phase %d quarter pulses, sent %u\n",follower_quarters(),sent);
+            assert(0);
+        }
+    }
+    /* The same host from a cold START, no clock before it: the follower
+     * locks on the pairs at the source's tempo and counts every pulse. */
+    {
+        uint32_t nt=0u, sent=0u;
+        setup(); clock_event(0xfau,0u);
+        for (uint32_t b=0u;b<1500u;++b) {
+            uint32_t now=ticks_now();
+            while (nt + 500000u <= now) {
+                clock_event(0xf8u,nt+500000u); clock_event(0xf8u,nt+500000u);
+                nt += 1000000u; sent += 2u;
+            }
+            block(); assert(!br_clock_experiment.invalid);
+        }
+        assert(br_playing && br_clock_experiment.follower.locked);
+        assert(br_midi_clock_bpm>=119u && br_midi_clock_bpm<=121u);
+        if (follower_quarters() < 4*(int32_t)(sent-1u)-1 || follower_quarters() > 4*(int32_t)(sent-1u)+1) {
+            fprintf(stderr,"pairs from START: phase %d quarter pulses, sent %u\n",follower_quarters(),sent);
+            assert(0);
+        }
+    }
+    /* START while locked, its first two pulses delivered together: the
+     * second is one pulse into the bar, not the downbeat again. */
+    {
+        uint32_t nt=0u, sent=0u;
+        setup();
+        for (uint32_t b=0u;b<400u;++b) {
+            uint32_t now=ticks_now();
+            while (nt <= now) { clock_event(0xf8u,nt); nt += 500000u; }
+            block(); assert(!br_clock_experiment.invalid);
+        }
+        assert(br_clock_experiment.follower.locked && !br_playing);
+        nt += 500000u;
+        while (ticks_now() < nt) block();
+        clock_event(0xfau,nt); clock_event(0xf8u,nt); clock_event(0xf8u,nt); sent = 2u; nt += 500000u;
+        block(); assert(!br_clock_experiment.invalid && br_playing);
+        for (uint32_t b=0u;b<400u;++b) {
+            uint32_t now=ticks_now();
+            while (nt <= now) { clock_event(0xf8u,nt); nt += 500000u; ++sent; }
+            block(); assert(!br_clock_experiment.invalid && br_playing);
+        }
+        if (follower_quarters() < 4*(int32_t)(sent-1u)-1 || follower_quarters() > 4*(int32_t)(sent-1u)+1) {
+            fprintf(stderr,"START with a pair: phase %d quarter pulses, sent %u\n",follower_quarters(),sent);
+            assert(0);
+        }
+    }
+    /* A pulse stamped before the one already taken is still refused. */
+    {
+        uint32_t nt=0u, sent=UINT32_MAX;
+        setup(); steady(400u,&nt,&sent);
+        assert(br_playing);
+        uint32_t now=ticks_now();
+        clock_event(0xf8u,now); clock_event(0xf8u,now-1000u);
+        block(); assert(!br_playing && br_clock_experiment.invalid);
+    }
     /* A full shared event queue invalidates sync, clears a pending Start,
      * and leaves no clock transport running. */
     setup();
@@ -150,6 +281,7 @@ int main(void)
     /* A sudden 2x tempo change suspends sound while the clock reacquires,
      * then resumes the frozen transport at the new detected rate. */
     setup(); next_tick=0u; uint32_t saw_pause=0u, resumed=0u;
+    uint32_t stop_before=br_engine_clock_stop_word();
     for (uint32_t b=0u;b<1000u;++b) {
         uint32_t now=(uint32_t)((frame*24000000u)/FS);
         while (next_tick<=now) {
@@ -164,6 +296,11 @@ int main(void)
     }
     assert(saw_pause && resumed && br_playing);
     assert(br_midi_clock_bpm>=238u && br_midi_clock_bpm<=241u);
+    {   /* The pause is counted in the word every build keeps (midi_clock_diag.h); it is not a failure. */
+        uint32_t stop_after=br_engine_clock_stop_word();
+        assert(((stop_after>>20)&15u) > ((stop_before>>20)&15u) || ((stop_before>>20)&15u)==15u);
+        assert((stop_after&0xfffffu)==(stop_before&0xfffffu) && (stop_after>>24)==(stop_before>>24));
+    }
     /* Local Stop during tempo reacquisition cancels automatic resume. */
     setup(); next_tick=0u; uint32_t cancelled=0u;
     for (uint32_t b=0u;b<800u;++b) {

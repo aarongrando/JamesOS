@@ -206,7 +206,7 @@ int main(void)
     fm1_audio_metrics.load_q6 = (55u << 6) | 63u;
     fm1_audio_metrics.overruns_boot = 0x12345678u;
     memset(reply, 0xee, sizeof reply);
-    assert(fm1_app_command(0x60u, 0, 0u, reply, &n) && n == 40u);
+    assert(fm1_app_command(0x60u, 0, 0u, reply, &n) && n == 44u);
     assert(!memcmp(reply, expect60, sizeof expect60));
     assert(!fm1_app_command(0x60u, body, 1u, reply, &n));       /* only the empty read */
 
@@ -218,7 +218,7 @@ int main(void)
     assert(!fm1_audio_metrics.last_ticks && !fm1_audio_metrics.worst_ticks && !fm1_audio_metrics.overruns &&
            !fm1_audio_metrics.blocks && !fm1_audio_metrics.window_max);
     assert(fm1_audio_metrics.load_q6 == ((55u << 6) | 63u) && fm1_audio_metrics.overruns_boot == 0x12345678u);
-    assert(fm1_app_command(0x60u, 0, 0u, reply, &n) && n == 40u);
+    assert(fm1_app_command(0x60u, 0, 0u, reply, &n) && n == 44u);
     for (i = 0u; i < 8u; ++i) assert(!word_at(reply + 4u * i));
     assert(word_at(reply + 32u) == 55u && word_at(reply + 36u) == 0x12345678u);
 

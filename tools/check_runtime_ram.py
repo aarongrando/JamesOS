@@ -419,7 +419,11 @@ LLVM_INCREMENTAL_SHIFT_TICK_BODY_ALSO = ("9b15bec747016adf562ddd2c9a726a69b23982
                                          "9f56dcd16de5688a38429b64c5254e2c2c53322f4c01bdbb5564ac3fefa3683a",
                                          # Build 3509 source (jcp-fast 0cbeb2e, the streamed parts sent on the instrument): the
                                          # same listing with the table at b[..+220] (two places); compared line by line 2026-11-28.
-                                         "a8cca5ceefd6ee0de121ab8567e4074e3685f4158c360ec7a1ead8c6a81ac4fc")
+                                         "a8cca5ceefd6ee0de121ab8567e4074e3685f4158c360ec7a1ead8c6a81ac4fc",
+                                         # Build 3586 source (v1.0.x 06fbb3a, fix/midi-cable-pull: br_midi_sensing, 8 bytes, placed at
+                                         # .L_MergedGlobals.9+220): the same listing with the table at b[..+228] instead of
+                                         # b[..+220] (two places); compared line by line with build 3584 on 2026-12-07.
+                                         "7ec5240029daa5bfd616e22e522b674b7ee7f6866a8dbeaa5e7ed3e19806c552")
 
 
 def _shadow_gpio_codegen_llvm(body, errors: list[str], *, compact: bool, expired_pwm: bool,

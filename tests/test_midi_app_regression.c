@@ -20,10 +20,12 @@ int main(void)
     setup();
     br_midi(0x90,60,100); br_midi(0x90,60,100);
     CHECK((*br_record_hold_for(0, 60)).active, "synth retrigger is held");
+    /* The second strike ended the first (its voice and its recorded note); the next note-off ends the
+     * second, so a note-off that never comes cannot leave the key stuck. The other note-off finds nothing. */
     br_midi(0x80,60,0);
-    CHECK((*br_record_hold_for(0, 60)).active, "synth stale off preserves newest hit");
+    CHECK(!(*br_record_hold_for(0, 60)).active, "synth first off closes the newest hit");
     br_midi(0x80,60,0);
-    CHECK(!(*br_record_hold_for(0, 60)).active, "synth final off closes recording");
+    CHECK(!(*br_record_hold_for(0, 60)).active && !br_midi_route_held(&br_midi_routes,1,60), "synth second off finds nothing");
     setup();
     br_midi(0x93,36,100); br_midi(0x93,52,100);
     CHECK((*br_record_hold_for(3, br_drum_lane_note(0))).active, "kit retrigger is held");

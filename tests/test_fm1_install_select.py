@@ -37,6 +37,20 @@ def request_packet(addr, n, fl=0):
     return b'\xF0' + fm.pack7(bytes(u)) + b'\xF7'
 
 
+def load_packet(halves):
+    """a unit's 0x60 reply: ten words, the fourth the audio halves it has rendered since its start"""
+    d = bytearray(b'\x00\x59\x60\x28\x00\x00') + b''.join(w.to_bytes(4, 'little') for w in (0, 0, 0, halves, 0, 0, 0, 0, 0, 0))
+    d.append(~sum(d[6:]) & 0xFF)
+    return b'\xF0' + fm.pack7(bytes(d)) + b'\xF7'
+
+
+RUNNING_LONG = 10 ** 6          # audio halves: about an hour and a half
+# The question as the firmware takes it (updater command 0x60, no body, checksum 0xFF), written out: a change
+# to the installer's constant must not go unnoticed.
+LOAD_QUERY_BYTES = bytes.fromhex('f0 00 32 01 03 00 00 40 7f f7')
+assert fm.unpack7(LOAD_QUERY_BYTES[1:-1])[:7] == bytes([0x00, 0x59, 0x60, 0, 0, 0, 0xFF]) and fm.LOAD_QUERY == LOAD_QUERY_BYTES
+
+
 class Device:
     """one simulated unit: running app or update loader, behind one MIDI port name each"""
 
@@ -47,6 +61,10 @@ class Device:
         self.after = after               # identity after the write (default: the package's)
         self.upgrades, self.served, self.written = [], 0, None
         self.handshakes = 0
+        self.booting = 0                 # listings left before a restarted unit's port is back
+        self.halves = RUNNING_LONG       # what its load counters say it has run; None: it does not answer 0x60
+        self.load_queries = 0            # how often it was asked
+        self.deaf = 0                    # the first so many questions get no answer
 
     def to_loader(self):              # after its last request the app restarts into the loader
         self.mode = 'loader'
@@ -55,6 +73,9 @@ class Device:
         self.written = package
         self.mode = 'app'
         self.app = self.after or package
+        self.booting = 3                 # a unit takes a moment (some port listings) to come back on USB
+        if self.halves is not None:
+            self.halves = 3              # it has just started
 
     def port_name(self):
         return self.loader_port if self.mode == 'loader' else self.port
@@ -66,6 +87,10 @@ class Device:
         if pkt == fm.HS_QUERY:
             self.handshakes += 1
             link.q.append(identity_packet(self.identity()))
+        elif pkt == LOAD_QUERY_BYTES:
+            self.load_queries += 1
+            if self.mode == 'app' and self.halves is not None and self.load_queries > self.deaf:
+                link.q.append(load_packet(self.halves))
         elif pkt == fm.UPGRADE:
             self.upgrades.append(self.mode)
             if self.mode == 'app':       # step 1: check reads, then the loader starts
@@ -84,7 +109,7 @@ class Link:
 
     @property
     def lost(self):
-        return self.name not in self.backend.input_names()
+        return self.name not in self.backend.present_names()
 
     def send(self, pkt):
         if self.closed or self.lost:
@@ -113,14 +138,26 @@ class Backend:
         self.devices, self.other_ports, self.package, self.opened = list(devices), list(other_ports), None, []
 
     def input_names(self):
-        return [d.port_name() for d in self.devices] + self.other_ports
+        """the ports as the installer lists them; each listing brings a restarting unit nearer to being back"""
+        names = []
+        for d in self.devices:
+            if d.booting:
+                d.booting -= 1
+            else:
+                names.append(d.port_name())
+        return names + self.other_ports
 
-    output_names = input_names
+    def present_names(self):
+        """the ports there now, for a link's lost check (which is not a listing)"""
+        return [d.port_name() for d in self.devices if not d.booting] + self.other_ports
+
+    def output_names(self):          # taken with each listing, not a listing of its own
+        return self.present_names()
 
     def open(self, in_name, out_name):
         assert in_name == out_name
         self.opened.append(in_name)
-        dev = next((d for d in self.devices if d.port_name() == in_name), None)
+        dev = next((d for d in self.devices if not d.booting and d.port_name() == in_name), None)
         if dev is None:
             raise OSError('not a device')
         return Link(self, dev, in_name)

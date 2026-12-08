@@ -10,7 +10,12 @@
  * A missed clock whose arrival gap overlaps ordinary jitter cannot always be
  * detected at all; in that case this follower may retain a phase error. The
  * source must provide sufficiently reliable F8 delivery for phase alignment.
- * ±3 ms seeded host jitter is covered; this is not a measured device limit. */
+ * ±3 ms seeded host jitter is covered; this is not a measured device limit.
+ *
+ * Pulses with the same frame: a host that held pulses back delivers them
+ * together (one USB packet has one receipt time). Each is a pulse and is
+ * counted; none but the first has an interval, so they tell nothing about
+ * tempo, and a long gap before them was the wait, not a missing pulse. */
 #include <stdint.h>
 #include <string.h>
 #include "midi_clock_math.h"
@@ -32,13 +37,31 @@ typedef struct {
     uint64_t now, last_tick, wait_since, phase_q16, period_q16, phase_remainder;
     uint64_t probe_tick, probe_period_q16;
     uint64_t window_start, window_last, window_candidate_q16, acquisition_origin_q16;
-    uint64_t acquisition_start_frame, acquisition_max_gap;
+    uint64_t acquisition_start_frame;
+    /* acquisition_max_gap: the longest wait for one pulse so far; acquisition_gap: the last
+     * pulse's wait, entered once it is known how many pulses came with it. */
+    uint32_t acquisition_max_gap, acquisition_gap;
     uint32_t acquisition_ticks, acquisition_raw_intervals;
     uint32_t sample_rate, min_period, max_period;
     int32_t phase_adjust_q16;
     uint8_t have_tick, intervals, locked, lost, running, pending, multiple_run;
     uint8_t probe_active, probe_intervals, window_have, window_intervals, window_ticks, window_good;
+    /* For pulses delivered together (see the top of this file):
+     * window_owed: the pulses the last long gap was taken to stand for, which may still
+     *   arrive with it;
+     * acquisition_group: the pulses that came with the last one (low 7 bits), and bit 7
+     *   once any did since acquisition began;
+     * counted: 0, or 1 + n when the phase was set at the last pulse's frame from a count
+     *   that already holds n pulses still to arrive with it. */
+    uint8_t window_owed, acquisition_group, counted;
 } fm1_midi_clock_t;
+
+/* The last pulse's wait, shared among the pulses that came with it, joins the longest. */
+static void fm1_mc_gap_enter(fm1_midi_clock_t *c)
+{
+    uint32_t each = c->acquisition_gap / (1u + (c->acquisition_group & 127u));
+    if (each > c->acquisition_max_gap) c->acquisition_max_gap = each;
+}
 
 /* The accepted range is 30..300 BPM, at 24 pulses per quarter, with a
  * two-frame interval margin for timestamp quantization and boundary jitter. */
@@ -95,13 +118,14 @@ BR_COLD_SIZE static uint32_t fm1_mc_advance(fm1_midi_clock_t *c, uint64_t frame)
 }
 
 /* Returns action flags. START/CONTINUE become effective on the next F8;
- * STOP is immediate. Repeated/reordered timestamps must be rejected upstream
- * except simultaneous ordered events, which are allowed. */
+ * STOP is immediate. Reordered timestamps must be rejected upstream;
+ * simultaneous ordered events are allowed, F8s among them (see above). */
 BR_COLD_SIZE static uint32_t fm1_mc_event(fm1_midi_clock_t *c, uint8_t status, uint64_t frame)
 {
     uint32_t result = fm1_mc_advance(c, frame);
     uint64_t elapsed, candidate, multiples, estimate, raw_elapsed = 0u;
     int32_t error, correction;
+    uint32_t same = 0u, more = 0u;
     if (result & FM1_MC_INVALID) return result;
     if (status == 0xFAu || status == 0xFBu) {
         if (c->running) result |= FM1_MC_STOP;
@@ -125,30 +149,50 @@ BR_COLD_SIZE static uint32_t fm1_mc_event(fm1_midi_clock_t *c, uint8_t status, u
     if (!c->window_have) {
         c->window_have = 1u; c->window_start = c->window_last = frame;
         c->window_intervals = c->window_ticks = 0u;
+        c->window_owed = 0u;
     } else {
         uint64_t window_period;
         uint32_t elapsed_ticks = 1u;
-        if (frame <= c->window_last) return result | FM1_MC_INVALID;
+        if (frame < c->window_last) return result | FM1_MC_INVALID;
+        same = frame == c->window_last;
         raw_elapsed = frame - c->window_last;
         c->window_last = frame;
-        /* A clearly long gap can stand for missed clocks. A 7/4 threshold
-         * avoids mistaking the supported ±3 ms jitter at 300 BPM for a
-         * missing pulse; ambiguous gaps remain one observation. */
-        if (c->intervals >= 3u && c->period_q16 &&
-            (raw_elapsed << 16) >= c->period_q16 * 7u / 4u) {
-            uint64_t rounded = (raw_elapsed << 16) + (c->period_q16 >> 1);
-            elapsed_ticks = rounded >= 4u*c->period_q16 ? 4u :
-                            rounded >= 3u*c->period_q16 ? 3u : 2u;
+        if (same) {
+            /* Delivered with the pulse before it. If that pulse's gap was
+             * taken to stand for missed clocks, this is one of them. */
+            if (c->window_owed) { --c->window_owed; elapsed_ticks = 0u; }
+            more = c->counted;
+        } else {
+            c->counted = 0u;
+            c->window_owed = 0u;
+            /* A clearly long gap can stand for missed clocks. A 7/4 threshold
+             * avoids mistaking the supported ±3 ms jitter at 300 BPM for a
+             * missing pulse; ambiguous gaps remain one observation. */
+            if (c->intervals >= 3u && c->period_q16 &&
+                (raw_elapsed << 16) >= c->period_q16 * 7u / 4u) {
+                uint64_t rounded = (raw_elapsed << 16) + (c->period_q16 >> 1);
+                elapsed_ticks = rounded >= 4u*c->period_q16 ? 4u :
+                                rounded >= 3u*c->period_q16 ? 3u : 2u;
+                c->window_owed = (uint8_t)(elapsed_ticks - 1u);
+            }
         }
         if (!c->locked && c->running) {
-            if (raw_elapsed > c->acquisition_max_gap) c->acquisition_max_gap = raw_elapsed;
+            if (same) {
+                if ((c->acquisition_group & 127u) < 127u) ++c->acquisition_group;
+                c->acquisition_group |= 128u;
+            } else {
+                fm1_mc_gap_enter(c);
+                c->acquisition_gap = raw_elapsed > UINT32_MAX ? UINT32_MAX : (uint32_t)raw_elapsed;
+                c->acquisition_group &= 128u;
+            }
             if (c->acquisition_raw_intervals == UINT32_MAX)
                 return result | FM1_MC_INVALID;
             ++c->acquisition_raw_intervals;
         }
         c->window_ticks = (uint8_t)(c->window_ticks + elapsed_ticks);
         if (++c->window_intervals == 24u) {
-            window_period = fm1_clock_div64((frame - c->window_start) << 16, c->window_ticks, 0);
+            /* window_ticks is never 0 here: an interval adds none only after one that added two or more. */
+            window_period = fm1_clock_div64((frame - c->window_start) << 16, c->window_ticks ? c->window_ticks : 1u, 0);
             if (window_period >= (uint64_t)(c->min_period - c->min_period / 25u) * 65536u &&
                 window_period <= (uint64_t)(c->max_period + c->max_period / 25u) * 65536u) {
                 /* Endpoints can move a little outside the supported range
@@ -168,7 +212,12 @@ BR_COLD_SIZE static uint32_t fm1_mc_event(fm1_midi_clock_t *c, uint8_t status, u
                              * indicate a missing pulse or excessive arrival
                              * jitter; do not silently guess in the overlap. */
                             c->acquisition_ticks = c->acquisition_raw_intervals;
-                            if ((c->acquisition_max_gap << 16) >= c->period_q16 * 7u / 4u) {
+                            /* This pulse's own wait is a long gap like any other,
+                             * unless pulses have been coming together: then the rest
+                             * of its group may be about to arrive, and they are
+                             * counted as they do. */
+                            if (!(c->acquisition_group & 128u)) fm1_mc_gap_enter(c);
+                            if (((uint64_t)c->acquisition_max_gap << 16) >= c->period_q16 * 7u / 4u) {
                                 uint64_t period_frames = (c->period_q16 + 65535u) >> 16;
                                 uint64_t jitter_span = (uint64_t)c->sample_rate * 8u / 1000u + 2u;
                                 uint64_t inferred;
@@ -184,7 +233,15 @@ BR_COLD_SIZE static uint32_t fm1_mc_event(fm1_midi_clock_t *c, uint8_t status, u
                                 c->acquisition_ticks = (uint32_t)inferred;
                             }
                             c->phase_q16 = c->acquisition_origin_q16 + ((uint64_t)c->acquisition_ticks << 16);
+                            /* The count holds this pulse, and the ones a timed count
+                             * found missing: if they arrive with it they are not new. */
+                            c->counted = (uint8_t)(1u + c->acquisition_ticks - c->acquisition_raw_intervals);
+                            more = 0u;
                         }
+                        /* The window's period is trusted now, also when every single
+                         * interval was out of range (a host that always holds pulses
+                         * back, at a slow tempo). */
+                        if (!c->intervals) c->intervals = 1u;
                         c->phase_adjust_q16 = 0;
                         c->locked = 1u; c->lost = 0u; result |= FM1_MC_LOCKED;
                         c->window_good = 0u;
@@ -212,10 +269,33 @@ BR_COLD_SIZE static uint32_t fm1_mc_event(fm1_midi_clock_t *c, uint8_t status, u
         } else result |= FM1_MC_CONTINUE;
         c->pending = 0u; c->running = 1u;
         c->last_tick = frame; c->have_tick = 1u;
+        c->counted = 1u;
         if (!c->locked) {
             c->acquisition_origin_q16 = c->phase_q16;
             c->acquisition_ticks = c->acquisition_raw_intervals = 0u;
             c->acquisition_start_frame = frame; c->acquisition_max_gap = 0u;
+            c->acquisition_gap = 0u; c->acquisition_group = 0u;
+        }
+        return result;
+    }
+    if (same) {
+        /* No interval to measure: the tempo, the probe and the phase slew stay
+         * as they are. Once the pulses that came together account for the gap
+         * before them, it was their wait and not a slower clock. Where the
+         * phase was just set by counting pulses (START, CONTINUE, lock), this
+         * pulse is one more, unless that count already holds it; otherwise the
+         * running phase has already passed it. Before lock it was counted above. */
+        if (!c->window_owed) c->multiple_run = 0u;
+        if (more > 1u) --c->counted;
+        else if (more && c->running && c->locked) c->phase_q16 += 65536u;
+        if (c->running && c->locked && c->period_q16) {
+            /* Each pulse pulls the phase a quarter of the way to the nearest
+             * pulse (below). One that came with others pulls a quarter of what
+             * the ones before it left, so a host that holds pulses back steers
+             * the phase as firmly as one that does not. */
+            error = (int32_t)(c->phase_q16 & 65535u);
+            if (error > 32768) error -= 65536;
+            c->phase_adjust_q16 -= (error + c->phase_adjust_q16) / 4;
         }
         return result;
     }
@@ -240,6 +320,7 @@ BR_COLD_SIZE static uint32_t fm1_mc_event(fm1_midi_clock_t *c, uint8_t status, u
                 c->acquisition_origin_q16 = c->phase_q16;
                 c->acquisition_ticks = c->acquisition_raw_intervals = 0u; c->window_good = 0u;
                 c->acquisition_start_frame = frame; c->acquisition_max_gap = 0u;
+                c->acquisition_gap = 0u; c->acquisition_group = 0u;
                 c->period_q16 = c->probe_period_q16;
                 c->phase_remainder = 0u;
                 c->last_tick = frame;
@@ -316,6 +397,7 @@ BR_COLD_SIZE static uint32_t fm1_mc_event(fm1_midi_clock_t *c, uint8_t status, u
             c->acquisition_origin_q16 = c->phase_q16;
             c->acquisition_ticks = c->acquisition_raw_intervals = 0u; c->window_good = 0u;
             c->acquisition_start_frame = frame; c->acquisition_max_gap = 0u;
+            c->acquisition_gap = 0u; c->acquisition_group = 0u;
             c->intervals = 0u;
             c->window_start = frame; c->window_intervals = c->window_ticks = 0u;
             result |= FM1_MC_SUSPECT;

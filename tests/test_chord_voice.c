@@ -296,6 +296,27 @@ int main(void)
     assert(br_live_count[1] == 1u && voice_with(1u, 67u));
     br_engine_note_off(1u, 67u); ticks(60);
     assert(br_live_count[1] == 0u);
+    /* The sequencer plays the track (owner, 5 Dec 2026): its own voice is the sequence's, so every held pitch,
+     * the first too, gets a chord voice, and the steps neither cut the held notes nor are cut by them. A held
+     * note of a step's own pitch outlasts the step. */
+    stop(); clear();
+    for (uint32_t i = 0; i < 16u; i += 2u) step(1, i, 48, 0, 0, 0);
+    ticks(20);
+    start(); ticks(40);
+    assert(br_seq_sounded & 2u);
+    br_engine_note_on(1u, 60u, 100u); ticks(4);
+    br_engine_note_on(1u, 64u, 100u); ticks(4);
+    br_engine_note_on(1u, 48u, 100u); ticks(12);
+    assert(br_live_count[1] == 3u && voice_with(1u, 60u) && voice_with(1u, 64u) && voice_with(1u, 48u));
+    ticks(600);                                                                  /* several steps pass */
+    { uint32_t v, held = 0u;
+      for (v = 0u; v < BR_CHORD_VOICES; ++v)
+          held += br_chord_voice[v].part == 1u && !br_chord_voice[v].pending && br_chord_voice[v].env.stage != BR_ENV_OFF &&
+                  br_chord_voice[v].env.stage != BR_ENV_RELEASE;
+      assert(held == 3u); }
+    br_engine_note_off(1u, 60u); br_engine_note_off(1u, 64u); br_engine_note_off(1u, 48u); ticks(60);
+    assert(br_live_count[1] == 0u);
+    printf("held notes over a playing sequence: a chord voice each, the first too ok\n");
     /* MONO: no chord voice */
     br_part[1].sound.voice_mode = 1u; br_part[1].revision += 2u; ticks(5);
     starts = br_chord_starts;
@@ -304,6 +325,166 @@ int main(void)
     br_engine_note_off(1u, 64u); br_engine_note_off(1u, 60u); ticks(20);
     stop();
     printf("live notes on a POLY track while playing: one chord voice each ok\n");
+    /* New voices come in one a block, and each is checked against the load room when its block comes, not
+     * only when it was asked for (7 Dec 2026, on the SMK-37 Pro: a shared START gave out six voices within
+     * 20 ms on a reading taken while the unit was idle, and it overran for as long as they were held). */
+    clear(); sound(0, 0); sound(1, 0); sound(2, 0); ticks(20);
+    br_part[1].sound.voice_mode = 2u; br_part[1].revision += 2u; ticks(5);       /* T2 POLY */
+    start(); ticks(20);
+    /* Once, so the voices are built and warm: cold starts have always taken a block each. */
+    br_engine_note_on(1u, 60u, 100u); br_engine_note_on(1u, 64u, 100u);
+    br_engine_note_on(1u, 67u, 100u); br_engine_note_on(1u, 71u, 100u);
+    br_chord_voice_room = 7u; ticks(12);
+    assert(voice_with(1u, 64u) && voice_with(1u, 67u) && voice_with(1u, 71u));
+    br_engine_note_off(1u, 60u); br_engine_note_off(1u, 64u); br_engine_note_off(1u, 67u); br_engine_note_off(1u, 71u);
+    { uint32_t t; for (t = 0; t < 400u && sounding(); ++t) { br_chord_voice_room = 7u; tick(); } assert(!sounding()); }
+    br_part[1].sound.release = 100u; br_part[1].revision += 2u; ticks(5);        /* a long release, for the fade test below */
+    starts = br_chord_starts;
+    br_engine_note_on(1u, 60u, 100u); br_engine_note_on(1u, 64u, 100u);
+    br_engine_note_on(1u, 67u, 100u); br_engine_note_on(1u, 71u, 100u);          /* a chord, all in one block */
+    {
+        uint32_t t, most = 0u;
+        for (t = 0; t < 12u && br_chord_starts < starts + 3u; ++t) {
+            uint32_t before = br_chord_starts;
+            br_chord_voice_room = 7u; tick();
+            if (br_chord_starts - before > most) most = br_chord_starts - before;
+        }
+        if (br_chord_starts != starts + 3u || most != 1u) fprintf(stderr, "a chord at once: %u started, %u in one block\n", br_chord_starts - starts, most);
+        assert(br_chord_starts == starts + 3u && most == 1u);
+        assert(voice_with(1u, 64u) && voice_with(1u, 67u) && voice_with(1u, 71u));
+    }
+    printf("a played chord: its new voices start one a block ok\n");
+
+    /* The way out. The room word carries the count of blocks that overran; when it moves, one chord voice
+     * goes: a releasing one first, faded out within the block; then one at a time, with blocks between; and
+     * none while the count stands still. */
+    br_engine_note_off(1u, 71u); ticks(3);                                       /* 71 is releasing now: not the oldest voice */
+    assert(sounding() == 3u);
+    {
+        br_chord_voice_t *c = 0;
+        for (uint32_t v = 0; v < BR_CHORD_VOICES; ++v) if (br_chord_voice[v].part == 1u && br_chord_voice[v].note == 71u) c = &br_chord_voice[v];
+        assert(c && c->env.stage == BR_ENV_RELEASE && c->env.velocity_gain_q15 > 0u);
+        br_chord_voice_room = BR_CHORD_ROOM(0u, 1u, 0u); tick();
+        assert(c->part == 255u && c->env.stage == BR_ENV_OFF && !c->shed);
+        assert(c->env.velocity_gain_q15 == 0u && !c->env.velocity_gain_ramp_left);   /* its gain ran down to nothing */
+    }
+    assert(sounding() == 2u && !voice_with(1u, 71u) && voice_with(1u, 64u) && voice_with(1u, 67u));
+    br_chord_voice_room = BR_CHORD_ROOM(0u, 2u, 0u); tick();
+    assert(sounding() == 2u);                                                    /* not two in two blocks */
+    { uint32_t t; for (t = 0; t < 8u && sounding() == 2u; ++t) { br_chord_voice_room = BR_CHORD_ROOM(0u, 2u, 0u); tick(); }
+      assert(sounding() == 1u && t >= 2u); }
+    br_chord_voice_room = BR_CHORD_ROOM(0u, 2u, 0u); ticks(20);
+    assert(sounding() == 1u);                                                    /* no new overrun: the last one stays */
+    br_engine_note_off(1u, 60u); br_engine_note_off(1u, 64u); br_engine_note_off(1u, 67u); br_engine_note_off(1u, 71u);
+    br_chord_voice_room = BR_CHORD_ROOM(7u, 2u, 0u); ticks(200);
+    assert(br_live_count[1] == 0u);
+    printf("a block ran over: chord voices go one at a time, a releasing one first, faded ok\n");
+    br_part[1].sound.release = 10u; br_part[1].revision += 2u;                    /* no tails left to take a voice from */
+    { uint32_t t; for (t = 0; t < 4000u && sounding(); ++t) { br_chord_voice_room = BR_CHORD_ROOM(7u, 2u, 0u); tick(); } assert(!sounding()); }
+
+    /* A voice that only rings on unheard (its envelope is done, its engine not yet quiet) goes before a
+     * held one, at once: NOISE rings for seconds. */
+    sound(1, 17); br_part[1].sound.voice_mode = 2u; br_part[1].sound.release = 5u; br_part[1].revision += 2u; ticks(20);
+    br_engine_note_on(1u, 50u, 100u); br_chord_voice_room = BR_CHORD_ROOM(7u, 2u, 0u); ticks(3);
+    br_engine_note_on(1u, 60u, 100u); br_engine_note_on(1u, 64u, 100u); br_chord_voice_room = BR_CHORD_ROOM(7u, 2u, 0u); ticks(12);
+    assert(voice_with(1u, 60u) && voice_with(1u, 64u));
+    br_engine_note_off(1u, 60u);
+    { uint32_t t, off = 0u;
+      for (t = 0; t < 400u && !off; ++t) {
+          br_chord_voice_room = BR_CHORD_ROOM(7u, 2u, 0u); tick();
+          for (uint32_t v = 0; v < BR_CHORD_VOICES; ++v) off |= br_chord_voice[v].part == 1u && br_chord_voice[v].note == 60u && br_chord_voice[v].env.stage == BR_ENV_OFF;
+      }
+      assert(off && voice_with(1u, 60u) && voice_with(1u, 64u)); }                /* 60: envelope done, still rendering */
+    br_chord_voice_room = BR_CHORD_ROOM(7u, 3u, 0u); tick();
+    assert(!voice_with(1u, 60u) && voice_with(1u, 64u));                         /* the unheard one went, the held one plays */
+    br_engine_note_off(1u, 64u); br_engine_note_off(1u, 50u);
+    { uint32_t t; for (t = 0; t < 4000u && sounding(); ++t) { br_chord_voice_room = BR_CHORD_ROOM(7u, 3u, 0u); tick(); } assert(!sounding()); }
+    sound(1, 0); br_part[1].sound.voice_mode = 2u; br_part[1].sound.release = 10u; br_part[1].revision += 2u; ticks(20);
+    printf("a block ran over: a voice ringing on unheard goes before a held one ok\n");
+
+    /* A voice that has just started is not in the load reading yet: it counts against the room. With room
+     * for one, a second note the block after the first voice's start is not let in; later it is. */
+    br_engine_note_on(1u, 60u, 100u); br_chord_voice_room = 1u; ticks(3);
+    starts = br_chord_starts;
+    br_engine_note_on(1u, 64u, 100u); br_chord_voice_room = 1u; tick(); br_chord_voice_room = 1u; tick();
+    assert(br_chord_starts == starts + 1u && voice_with(1u, 64u));
+    br_engine_note_on(1u, 67u, 100u); br_chord_voice_room = 1u; tick(); br_chord_voice_room = 1u; tick();
+    assert(br_chord_starts == starts + 1u && !voice_with(1u, 67u));              /* the reading cannot hold 64 yet */
+    br_engine_note_off(1u, 67u); br_chord_voice_room = 1u; ticks(6);
+    br_engine_note_on(1u, 67u, 100u); br_chord_voice_room = 1u; tick(); br_chord_voice_room = 1u; ticks(3);
+    assert(br_chord_starts == starts + 2u && voice_with(1u, 67u));
+    br_engine_note_off(1u, 60u); br_engine_note_off(1u, 64u); br_engine_note_off(1u, 67u);
+    br_chord_voice_room = 7u; ticks(200);
+    /* So does one still waiting for its start: of two notes struck together with room for one, the second
+     * is not given a voice to wait on; it plays on the track's own voice at once. */
+    { uint32_t t; for (t = 0; t < 4000u && sounding(); ++t) { br_chord_voice_room = 7u; tick(); } assert(!sounding()); }
+    br_engine_note_on(1u, 50u, 100u); br_chord_voice_room = 1u; ticks(4);
+    br_engine_note_on(1u, 60u, 100u); br_engine_note_on(1u, 64u, 100u); br_chord_voice_room = 1u; br_take_events();
+    assert(voice_with(1u, 60u) && !voice_with(1u, 64u) && !(br_live_notes[1][br_live_count[1] - 1u].velocity & 0x80u));
+    br_engine_note_off(1u, 50u); br_engine_note_off(1u, 60u); br_engine_note_off(1u, 64u);
+    br_chord_voice_room = 7u; ticks(200);
+    assert(br_live_count[1] == 0u);
+    printf("a voice just started, or waiting, counts against the room ok\n");
+
+    /* A reading that stops arriving (the stamp stands still) lets no more voices in than it has room for,
+     * however long it stands: a started voice is in a reading only when a new one has come. */
+    { uint32_t t; for (t = 0; t < 4000u && sounding(); ++t) { br_chord_voice_room = 7u; tick(); } assert(!sounding()); }
+    starts = br_chord_starts;
+    br_chord_voice_room = BR_CHORD_ROOM(2u, 3u, 0x8001u);
+    br_engine_note_on(1u, 50u, 100u); ticks(4);
+    for (uint32_t i = 0; i < 5u; ++i) { br_engine_note_on(1u, 60u + 3u * i, 100u); ticks(4); }
+    assert(br_chord_starts == starts + 2u);
+    br_chord_voice_room = BR_CHORD_ROOM(2u, 3u, 0x8002u); ticks(4);              /* a new reading, room for two still */
+    br_engine_note_on(1u, 80u, 100u); ticks(4);
+    assert(br_chord_starts == starts + 3u && voice_with(1u, 80u));
+    br_engine_note_off(1u, 50u); br_engine_note_off(1u, 80u);
+    for (uint32_t i = 0; i < 5u; ++i) br_engine_note_off(1u, 60u + 3u * i);
+    br_chord_voice_room = 7u; ticks(200);
+    assert(br_live_count[1] == 0u);
+    printf("a reading that stands still: no more voices than its room ok\n");
+
+    /* A played note whose voice is given up for want of room plays on the track's own voice, as it would
+     * have with no room when struck: no key is silent. Its note-off ends it. */
+    { uint32_t t; for (t = 0; t < 4000u && sounding(); ++t) { br_chord_voice_room = 7u; tick(); } assert(!sounding()); }
+    br_engine_note_on(1u, 50u, 100u); br_chord_voice_room = 7u; ticks(4);        /* the track's own note */
+    starts = br_chord_starts; refusals = br_chord_refusals;
+    br_engine_note_on(1u, 62u, 100u); br_chord_voice_room = 7u; br_take_events();   /* asked with room for seven */
+    assert(voice_with(1u, 62u) && (br_live_notes[1][br_live_count[1] - 1u].velocity & 0x80u));
+    br_chord_voice_room = 0u; ticks(14);                                          /* and none from the next block */
+    assert(br_chord_starts == starts && br_chord_refusals == refusals + 1u && !voice_with(1u, 62u));
+    assert(br_live_count[1] == 2u && br_live_notes[1][1].note == 62u && !(br_live_notes[1][1].velocity & 0x80u));
+    assert(br_env[1].note == 62u && br_env[1].stage != BR_ENV_OFF);              /* the track's voice plays it */
+    br_engine_note_off(1u, 62u); br_engine_note_off(1u, 50u); br_chord_voice_room = 7u; ticks(200); stop();
+    assert(br_live_count[1] == 0u);
+    printf("a played note given up for want of room plays on the track's own voice ok\n");
+
+    /* A shared start: a chord in the pattern on T1 and a played chord on T2 in the same block, asked for
+     * while the unit is idle (room for seven). The load they bring allows two; the reading shows a voice two
+     * blocks after its start. Two start; the others wait and are given up, none is left waiting. */
+    clear(); step(0, 0, 60, 4, 7, 11); ticks(20);
+    {
+        uint32_t t, history[40], refused;
+        starts = br_chord_starts; refused = br_chord_refusals;
+        br_chord_voice_room = 7u; energy = 0.0;
+        fm1_in.buttons |= 1u << BTN_PLAY; host_pressed |= 1u << BTN_PLAY;
+        br_engine_note_on(1u, 60u, 100u); br_engine_note_on(1u, 64u, 100u);
+        br_engine_note_on(1u, 67u, 100u); br_engine_note_on(1u, 71u, 100u);
+        tick(); fm1_in.buttons &= ~(1u << BTN_PLAY); host_released |= 1u << BTN_PLAY;
+        assert(br_playing);
+        history[0] = br_chord_starts - starts;
+        for (t = 1; t < 40u; ++t) {
+            uint32_t seen = t >= 2u ? history[t - 2u] : 0u;
+            br_chord_voice_room = seen >= 2u ? 0u : 2u - seen;
+            tick(); history[t] = br_chord_starts - starts;
+        }
+        if (history[39] != 2u) fprintf(stderr, "a shared start: %u voices started, %u refused\n", history[39], br_chord_refusals - refused);
+        assert(history[39] == 2u);
+        for (uint32_t v = 0; v < BR_CHORD_VOICES; ++v) assert(!br_chord_voice[v].pending);
+        assert(br_chord_refusals > refused);
+    }
+    br_engine_note_off(1u, 60u); br_engine_note_off(1u, 64u); br_engine_note_off(1u, 67u); br_engine_note_off(1u, 71u);
+    br_chord_voice_room = 7u; ticks(60); stop();
+    printf("a shared start: voices come in as the load reading allows ok\n");
     printf("chord voices: all passed\n");
     return 0;
 }

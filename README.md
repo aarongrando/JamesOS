@@ -12,16 +12,16 @@ A [Gjelly](https://gjelly.com/JamesOS) project by Aaron Grando, a.k.a. James Os.
 
 ## Current release
 
-**1.0 · Build 3539 · December 1, 2026**
+**1.0.1 · Build 3597 · December 8, 2026**
 
 | Product | Device | Firmware identity |
 | --- | --- | --- |
-| JamesOS | M-VAVE FM-1 | `FM-1_9673539` |
-| JamesOS-K | SMK-37 family keyboards | `SMK-37 Pro_9653539` |
+| JamesOS | M-VAVE FM-1 | `FM-1_9673597` |
+| JamesOS-K | SMK-37 family keyboards | `SMK-37 Pro_9653597` |
 
 Both products share this source tree. Each has its own firmware packages and control layout. The browser [Project Editor](https://gjelly.com/editor) works with the FM-1.
 
-[Release notes](docs/RELEASE-1.0.md) · [Firmware and source downloads](https://github.com/aarongrando/JamesOS/releases/tag/v1.0-build-3539)
+[Release notes](docs/RELEASE-1.0.md) · [Firmware and source downloads](https://github.com/aarongrando/JamesOS/releases/tag/v1.0.1)
 
 ## Screens
 
@@ -97,7 +97,7 @@ To [report a problem](https://github.com/aarongrando/JamesOS/issues), include yo
 
 ## Build from source
 
-See [Build instructions](docs/BUILD.md) for the build-3539 commands and the host tests. Both products are built with the open pi32v2 LLVM compiler and the pinned AC79 SDK. The Plaits engines are a git submodule: run `git submodule update --init firmware/plaits` after cloning.
+See [Build instructions](docs/BUILD.md) for the build-3597 commands and the host tests. Both products are built with the open pi32v2 LLVM compiler and the pinned AC79 SDK. The Plaits engines are a git submodule: run `git submodule update --init firmware/plaits` after cloning.
 
 | Directory | Contents |
 | --- | --- |

@@ -477,12 +477,6 @@ static int br_ps_project_watch_ok_locked(void);
 static int br_ps_project_watch_ok(void);
 /* Set only after the submission fence and drained, verified CPU1 park. */
 static volatile uint32_t br_ps_target_worker_certified;
-#if defined(FM1_PATTERN_PROVISION_EXPERIMENT) && FM1_PATTERN_PROVISION_EXPERIMENT
-static uint32_t br_ps_provision_watch_token,br_ps_provision_watch_rx,br_ps_provision_watch_midi;
-static uint32_t br_ps_provision_watch_config,br_ps_provision_watch_resets,br_ps_provision_watch_panel;
-static int br_ps_target_provision_watch_ok(void);
-static int br_ps_target_provision_watch_ok_locked(void);
-#endif
 static int br_ps_target_fence(void *ctx) { (void)ctx; return fm1_cpu1_worker_project_fence_acquire(); }
 static int br_ps_target_unfence(void *ctx) { (void)ctx; return fm1_cpu1_worker_project_fence_release(); }
 static int br_ps_target_park(void *ctx)
@@ -544,9 +538,6 @@ static int br_ps_target_reserve_sector(uint32_t off,uint32_t n)
     if(index>=PS_TOTAL_SLOTS*2u) return -1;
     bit=1u<<index; if(br_ps_target_reserved_sectors&bit) return 0;
     for(pos=0;pos<PS_SECTOR;pos+=sizeof chunk) {
-#if defined(FM1_PATTERN_PROVISION_EXPERIMENT) && FM1_PATTERN_PROVISION_EXPERIMENT
-        if(!br_ps_target_provision_watch_ok())return -1;
-#endif
         if(!br_ps_target_parked(0) || br_ps_target_read_raw(0,sector+pos,chunk,sizeof chunk)) return -1;
         for(i=0;i<sizeof chunk;i++) if(chunk[i]!=0xffu) return -1;
     }
@@ -561,14 +552,8 @@ static int br_ps_target_program_raw(void *ctx,uint32_t off,const void *src,uint3
 #endif
     if(!flash_ok || !FL_IN(off,n,BR_PROJECT_BASE,BR_PROJECT_END) || !n ||
        n>256u || (off&255u)+n>256u || !BR_PATTERN_RAM_RANGE(src,n) || br_ps_target_reserve_sector(off,n)) return -1;
-#if defined(FM1_PATTERN_PROVISION_EXPERIMENT) && FM1_PATTERN_PROVISION_EXPERIMENT
-    if(!br_ps_target_provision_watch_ok())return -1;
-#endif
     irq=irq_save();
     if(!br_ps_target_parked(0) || !br_ps_project_watch_ok_locked()
-#if defined(FM1_PATTERN_PROVISION_EXPERIMENT) && FM1_PATTERN_PROVISION_EXPERIMENT
-       || !br_ps_target_provision_watch_ok_locked()
-#endif
        ) { irq_restore(irq); return -1; }
     rc=fl_write(off,(const uint8_t *)src,n); irq_restore(irq); return rc;
 }
@@ -609,19 +594,10 @@ static int br_ps_target_revoke(void *ctx)
      * loaned buffers. Do not revoke them on an uncontained CPU1 failure. */
     if((br_ps_target_session_lent || br_ps_target_workspace_lent || br_ps_target_settings_lent) &&
        !br_ps_target_parked(0) && !fm1_cpu1_worker_reset_held()) return -1;
-#if defined(FM1_PATTERN_NAMESPACE_TARGET_EXPERIMENT) && FM1_PATTERN_NAMESPACE_TARGET_EXPERIMENT
-    /* A partially written entry stays invalid on flash, but its in-memory
-     * capability must not survive release of this transaction's scratch. */
-    if(br_ps_target_journal_handle()->writing) return -1;
-    br_ps_target_journal_close(br_ps_target_journal_handle());
-#endif
     /* Activity cannot race the final proof and loan revocation. Keep the
      * watch armed through worker resume and the final token release. */
     irq=irq_save();
     if(!br_ps_project_watch_ok_locked()) { irq_restore(irq); return -1; }
-#if defined(FM1_PATTERN_PROVISION_EXPERIMENT) && FM1_PATTERN_PROVISION_EXPERIMENT
-    br_ps_provision_watch_token=0;
-#endif
     (void)br_pattern_session_bind(0,0);
     if(br_ps_target_settings_lent) { br_ps_settings_scratch_release(); br_ps_target_settings_lent=0; }
     if(br_ps_target_session_lent) { br_pattern_session_loan_release(); br_ps_target_session_lent=0; }
@@ -672,95 +648,19 @@ static int br_ps_project_watch_ok_locked(void)
 }
 static int br_ps_project_watch_ok(void)
 { uint32_t irq=irq_save();int ok=br_ps_project_watch_ok_locked();irq_restore(irq);return ok; }
-#if defined(FM1_PATTERN_PROVISION_EXPERIMENT) && FM1_PATTERN_PROVISION_EXPERIMENT
-/* This watch is opt-in for the separately gated provisioning protocol. It
- * never consumes events. USB packets remain in the existing bounded ring /
- * endpoint backpressure; panel accumulators remain untouched. */
-static int br_ps_provision_input_idle(void)
-{
-    uint32_t i;
-    if(fm1_in.pattern_activity==0xffffffffu || recovery_active || fm1_cpu1_early_reboot_pending ||
-       usb.uboot_req || usb.ota_req || usb.sx_on ||
-#if FELUCCA_OTA
-       sx_ready || sx_collect || sx_busy || so_r!=so_w ||
-#endif
-       br_playing || br_count_in || br_recording || br_hold_on || br_save_pending || br_session_save_blocked() ||
-       br_midi_clock_enabled || br_midi_clock_active || !usb.up || !usb.config || usb.detached || usb.suspended || usb.rx_pend || mi_r!=mi_w || fm1_in.notes || fm1_in.buttons ||
-       fm1_in.pressed || fm1_in.released || fm1_in.notes_pressed)return 0;
-#if BR_PRODUCT_SMK37
-    for(i=0;i<FM1_NENC;i++)if(fm1_in.enc_steps[i] || fm1_in.enc_cnt[i])return 0;
-#else
-    for(i=0;i<FM1_NENC;i++)if(fm1_in.enc_steps[i] || fm1_in.enc_sub[i])return 0;
-#endif
-    for(i=0;i<BR_PLAY_KEYS;i++)if(br_ui.held_note[i])return 0;
-    for(i=0;i<BR_MIDI_ROUTE_NOTES;i++)if(br_midi_routes.note[i].channel)return 0;
-    return 1;
-}
-int br_ps_target_provision_watch_begin(uint32_t token)
-{
-    uint32_t irq=irq_save();int ok=0;
-    if(!br_ps_provision_watch_token && br_pattern_loan_matches(&br_ps_target_project_token,token) &&
-       br_ps_target_worker_certified && br_ps_target_parked(0) && br_ps_provision_input_idle()) {
-        br_ps_provision_watch_rx=*(volatile uint32_t *)&usb.rx_pkts;
-        br_ps_provision_watch_midi=mi_w;br_ps_provision_watch_config=usb.config;
-        br_ps_provision_watch_resets=usb.resets;br_ps_provision_watch_panel=fm1_in.pattern_activity;
-        br_ps_provision_watch_token=token;ok=1;
-    }
-    irq_restore(irq);return ok;
-}
-static int br_ps_target_provision_watch_ok_locked(void)
-{
-    if(!br_ps_provision_watch_token)return 1;
-    return br_pattern_loan_matches(&br_ps_target_project_token,br_ps_provision_watch_token) &&
-       br_ps_provision_input_idle() && mi_w==br_ps_provision_watch_midi &&
-       usb.config==br_ps_provision_watch_config && usb.resets==br_ps_provision_watch_resets &&
-       fm1_in.pattern_activity==br_ps_provision_watch_panel &&
-       *(volatile uint32_t *)&usb.rx_pkts==br_ps_provision_watch_rx;
-}
-static int br_ps_target_provision_watch_ok(void)
-{
-    uint32_t irq=irq_save();int ok=br_ps_target_provision_watch_ok_locked();irq_restore(irq);return ok;
-}
-int br_ps_target_provision_watch_end(uint32_t token)
-{
-    uint32_t irq=irq_save();int ok=0;
-    if(token && token==br_ps_provision_watch_token) { ok=br_ps_target_provision_watch_ok_locked();br_ps_provision_watch_token=0; }
-    irq_restore(irq);return ok;
-}
-#endif
 static int br_ps_target_store_read(void *ctx,uint32_t off,void *out,uint32_t n)
 {
     br_ps_target_store_handle *h=ctx;
     if(!out || !n || !br_ps_project_watch_ok())return -1;
-#if defined(FM1_PATTERN_PROVISION_EXPERIMENT) && FM1_PATTERN_PROVISION_EXPERIMENT
-    if(!br_ps_target_provision_watch_ok())return -1;
-#endif
     if(!h || !br_pattern_loan_matches(&br_ps_target_project_token,h->token) || !br_ps_target_worker_certified) return -1;
-#if defined(FM1_PATTERN_PROVISION_EXPERIMENT) && FM1_PATTERN_PROVISION_EXPERIMENT
-    { uint8_t *p=out; uint32_t k;
-      while(n) { if(!br_ps_target_provision_watch_ok())return -1;k=n>256u?256u:n;
-          if(br_pattern_park_read(&br_ps_target_park_io,off,p,k))return -1;off+=k;p+=k;n-=k; }
-      return 0; }
-#else
     return br_pattern_park_read(&br_ps_target_park_io,off,out,n);
-#endif
 }
 static int br_ps_target_store_program(void *ctx,uint32_t off,const void *in,uint32_t n)
 {
     br_ps_target_store_handle *h=ctx;
     if(!in || !n || !br_ps_project_watch_ok())return -1;
-#if defined(FM1_PATTERN_PROVISION_EXPERIMENT) && FM1_PATTERN_PROVISION_EXPERIMENT
-    if(!br_ps_target_provision_watch_ok())return -1;
-#endif
     if(!h || !br_pattern_loan_matches(&br_ps_target_project_token,h->token) || !br_ps_target_worker_certified) return -1;
-#if defined(FM1_PATTERN_PROVISION_EXPERIMENT) && FM1_PATTERN_PROVISION_EXPERIMENT
-    { const uint8_t *p=in; uint32_t k;
-      while(n) { if(!br_ps_target_provision_watch_ok())return -1;k=256u-(off&255u);if(k>n)k=n;
-          if(br_pattern_park_program(&br_ps_target_park_io,off,p,k))return -1;off+=k;p+=k;n-=k; }
-      return 0; }
-#else
     return br_pattern_park_program(&br_ps_target_park_io,off,in,n);
-#endif
 }
 int br_ps_target_project_store(uint32_t token,br_ps_target_store_handle *handle)
 {
@@ -772,87 +672,6 @@ int br_ps_target_project_store(uint32_t token,br_ps_target_store_handle *handle)
 static int br_ps_target_project_exclusive(void *ctx)
 { (void)ctx; return br_ps_target_worker_certified==1u && br_ps_target_project_token.active &&
     br_diagnostic_restore_in_progress && !br_playing && br_ps_target_parked(0) && br_ps_project_watch_ok(); }
-#if defined(FM1_PATTERN_NAMESPACE_TARGET_EXPERIMENT) && FM1_PATTERN_NAMESPACE_TARGET_EXPERIMENT
-/* Private raw writer is reachable only during an armed cursor-gate call.
- * Generic PFS writes still require a whole erased-sector reservation. */
-static br_ps_target_journal br_ps_target_journal_instance;
-br_ps_target_journal *br_ps_target_journal_handle(void) { return &br_ps_target_journal_instance; }
-static int br_ps_target_journal_exclusive(void *ctx)
-{
-    br_ps_target_journal *j=ctx;
-    if(j!=&br_ps_target_journal_instance || !br_ps_target_workspace_lent ||
-       j->sector!=br_ps_target_project_adapter.sector || !br_pattern_loan_matches(&br_ps_target_project_token,j->token) ||
-       !br_ps_target_project_exclusive(0) || br_pattern_park_faulted(&br_ps_target_park_io) ||
-       !pns_namespace_unchanged(j->ns,&j->pinned,&j->pinned_store))return 0;
-    return 1;
-}
-static int br_ps_target_journal_raw(void *ctx,uint32_t off,const void *src,uint32_t n)
-{
-    br_ps_target_journal *j=ctx; const uint8_t *p=src; uint32_t k,irq; int rc;
-#if !defined(DINGHY_HOST)
-    (void)j; (void)p; (void)k; (void)irq; (void)rc; (void)off; (void)n; return -1;
-#endif
-    if(j!=&br_ps_target_journal_instance || !j->writing)return -1;
-    if(!br_ps_target_journal_exclusive(j) || !flash_ok ||
-       !FL_IN(off,n,BR_PROJECT_BASE,BR_PROJECT_END) || !n || !BR_PATTERN_RAM_RANGE(src,n)) {
-        (void)br_pattern_park_abort(&br_ps_target_park_io);return -1;
-    }
-    while(n) {
-#if defined(FM1_PATTERN_PROVISION_EXPERIMENT) && FM1_PATTERN_PROVISION_EXPERIMENT
-        if(!br_ps_target_provision_watch_ok()) { (void)br_pattern_park_abort(&br_ps_target_park_io);return -1; }
-#endif
-        k=256u-(off&255u);if(k>n)k=n;
-        irq=irq_save();
-        if(!br_ps_target_journal_exclusive(j) || !br_ps_project_watch_ok_locked()
-#if defined(FM1_PATTERN_PROVISION_EXPERIMENT) && FM1_PATTERN_PROVISION_EXPERIMENT
-           || !br_ps_target_provision_watch_ok_locked()
-#endif
-           ) { irq_restore(irq); (void)br_pattern_park_abort(&br_ps_target_park_io); return -1; }
-        rc=fl_write(off,p,k);irq_restore(irq);
-        if(rc) { (void)br_pattern_park_abort(&br_ps_target_park_io); return -1; }
-        off+=k;p+=k;n-=k;
-    }
-    return 0;
-}
-static int br_ps_target_journal_overlap(const void *a,size_t an,const void *b,size_t bn)
-{
-    uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;
-    return an && bn && (x<=y ? y-x<an : x-y<bn);
-}
-int br_ps_target_journal_init(br_ps_target_journal *j,uint32_t token,const pns_namespace *n,void *sector)
-{
-    br_ps_target_store_handle *h;
-    if(j!=&br_ps_target_journal_instance || j->writing || j->gate.phase || !n || !n->store || !sector ||
-       !br_ps_target_workspace_lent || sector!=br_ps_target_project_adapter.sector || !BR_PATTERN_RAM_RANGE(j,sizeof *j) ||
-       !BR_PATTERN_RAM_RANGE(sector,PFS_SECTOR) ||
-       br_ps_target_journal_overlap(j,sizeof *j,sector,PFS_SECTOR) ||
-       br_ps_target_journal_overlap(j,sizeof *j,n,sizeof *n) ||
-       br_ps_target_journal_overlap(j,sizeof *j,n->store,sizeof *n->store) ||
-       br_ps_target_journal_overlap(sector,PFS_SECTOR,n,sizeof *n) ||
-       br_ps_target_journal_overlap(sector,PFS_SECTOR,n->store,sizeof *n->store) ||
-       !br_pattern_loan_matches(&br_ps_target_project_token,token) ||
-       !br_ps_target_project_exclusive(0) || n->ctx!=j || n->journal_program!=br_ps_target_journal_program ||
-       n->store->read!=br_ps_target_store_read || n->store->program!=br_ps_target_store_program ||
-       n->store->base!=BR_PROJECT_BASE) return 0;
-    h=n->store->ctx;if(!h || h->token!=token || &h->store!=n->store) return 0;
-    memset(j,0,sizeof *j);j->token=token;j->ns=n;j->pinned=*n;j->pinned_store=*n->store;j->sector=sector;return 1;
-}
-int br_ps_target_journal_program(void *ctx,uint32_t off,const void *data,uint32_t size)
-{
-    br_ps_target_journal *j=ctx; uint8_t event[48]; int rc;
-    if(j!=&br_ps_target_journal_instance || !j->ns || !data || !br_ps_target_journal_exclusive(j) || j->writing)return -1;
-    if(size==44u) {
-        memcpy(event,data,44);event[44]=0x50;event[45]=0x4e;event[46]=0x43;event[47]=0x32;
-        if(pns_journal_gate_arm(&j->gate,j->ns,j,br_ps_target_journal_exclusive,
-                                br_ps_target_journal_raw,event,j->sector)!=PNS_OK)return -1;
-    }
-    j->writing=1;rc=pns_journal_gate_program(&j->gate,off,data,size);j->writing=0;
-    if(rc || size==4u)pns_journal_gate_disarm(&j->gate);
-    return rc;
-}
-void br_ps_target_journal_close(br_ps_target_journal *j)
-{ if(j==&br_ps_target_journal_instance && !j->writing) { pns_journal_gate_disarm(&j->gate);j->token=0;j->ns=0;j->sector=0; } }
-#endif
 static int br_ps_target_export(void *ctx, br_pattern_bank *b, br_pattern_snapshot *s, fm1_pattern_song *song)
 { (void)ctx; return br_ps_host_export(b,s,song); }
 static int br_ps_target_can_adopt(void *ctx,const br_pattern_bank *b,const br_pattern_snapshot *s,const fm1_pattern_song *song)
@@ -1059,9 +878,6 @@ int br_pp_target_init_project(void)
 #define BR_AUDIO_SOURCE_FX_FUSION_DEFAULT 1u
 #endif
 
-#if BR_UI_TIMING_DIAG
-#include "ui_timing_diag.c"
-#endif
 #if defined(FM1_DEVICE) || defined(BR_DIAGNOSTIC_TEST)
 static volatile uint32_t br_diagnostic_muted;
 #if defined(FM1_DEVICE)
@@ -1727,7 +1543,21 @@ static void br_app_tick_inner(void)
         if (!br_foreground_mutation_begin(&irq_state)) return;
         mi_r = mi_w; midi_in_overflow = 0u;
         br_midi_before_session_restore();
+        br_midi_route_forget_all(&br_midi_routes);   /* the note-offs may have gone with the flush */
         br_foreground_mutation_end(irq_state);
+    }
+#endif
+#if BR_CAP_DIN_MIDI
+#if !defined(FM1_DEVICE)
+    br_midi_sensing_check(&br_midi_sensing, fm1_ms);   /* (the device checks in its jack poll) */
+#endif
+    if (br_midi_sensing.lost) {                      /* the jack's sender is gone: let go of its notes */
+        uint32_t irq_state;
+        if (br_foreground_mutation_begin(&irq_state)) {
+            (void)br_midi_sensing_take(&br_midi_sensing);
+            br_midi_release_all();
+            br_foreground_mutation_end(irq_state);
+        }
     }
 #endif
 #if BR_CHORD_VOICE && defined(FM1_DEVICE)
@@ -1737,7 +1567,10 @@ static void br_app_tick_inner(void)
         if (last > peak) peak = last; else peak -= (peak - last) >> 7;
         if (peak > load) load = peak;
         room = load < BR_CHORD_VOICE_LOAD_MAX ? (BR_CHORD_VOICE_LOAD_MAX - load) / BR_CHORD_VOICE_COST : 0u;
-        br_chord_voice_room = room > 7u ? 7u : room;
+        if (room > 7u) room = 7u;
+        /* With the count of overrun blocks (a block that ran over lets a chord voice go) and the time of
+         * this reading, never 0 (instrument.h). */
+        br_chord_voice_room = BR_CHORD_ROOM(room, fm1_audio_metrics.overruns, fm1_ms | 0x8000u);
     }
 #endif
     uint32_t released, keys, handled_down = 0u;
@@ -1766,7 +1599,6 @@ static void br_app_tick_inner(void)
     buttons|=br_project_diag_down;released|=br_project_diag_up;
     br_project_diag_down=br_project_diag_up=0;
 #endif
-    BR_UIT_INPUT(&buttons, &released);   /* diagnostic builds only: input timing, SAVE-page guard */
     uint32_t edges = fm1_input_note_snapshot(&keys);
 #if BR_PRODUCT_SMK37 && defined(FM1_DEVICE)
     BR_FOREGROUND_MUTATE(br_smk_controls(buttons, released, &keys, &edges));
@@ -2329,7 +2161,6 @@ static void br_app_tick_inner(void)
 
 static void br_app_tick(void)
 {
-    BR_UIT_LOOP_PASS();                  /* diagnostic builds only: pass timing, remote input */
 #if defined(FM1_DEVICE)
     {   /* CPU1 was lost: sound continues on CPU0 (no polyphony), SAVE works. Say so once. */
         static uint8_t told;

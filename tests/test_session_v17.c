@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /* Host tests for the table-driven session v17 codec. Never touches hardware.
- *   test_session_v17          run all checks
- *   test_session_v17 --doc    print docs/SESSION-V17.md generated from the table */
+ *   test_session_v17               run all checks
+ *   test_session_v17 --fuzz N      the same, with N fuzz buffers instead of 100,000 */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -145,141 +145,6 @@ static uint32_t reshape(const uint8_t *src, uint8_t *dst, const shape_t *sh)
 static void shape_init(shape_t *sh) { int i; memset(sh, 0, sizeof *sh); for (i = 0; i < 6; ++i) sh->keep[i] = -1; sh->unknown_len = -1; }
 
 /* ---- documentation ---- */
-static const char *type_name(const br_v17_range_t *r) { return br_v17_range_size(r) == 2u ? (r->min < 0 ? "i16" : "u16") : (r->min < 0 ? "i8" : "u8"); }
-
-/* Notes printed under each field section's table (firmware behaviour, not codec rules). */
-static const char *const section_notes[BR_V17_FIELD_SECTIONS] = {
-    "`smk_fader_link` (SMK-37 Pro \"fader link\", NOTE REPEAT + SCALE held 0.8 s): 1 = in the track-level fader\n"
-    "bank fader 1 sets T1 and T2 and fader 2 is ignored. The FM-1 saves and restores it and never acts on it.\n\n",
-    "Reverb \"derive\": the reverb derives each optional control (pre-delay, tone, mod depth, low cut, width) from\n"
-    "TYPE/SIZE/DECAY unless its bit in `reverb_manual` is set (bit 0 predelay, 1 tone, 2 mod_depth, 3 low_cut,\n"
-    "4 width). Bit 5 selects tempo-synced pre-delay; its stored value selects a note division. A clear bit means derive\n"
-    "whatever the stored 0..127 value is; the value is kept so switching the control\n"
-    "to manual later starts from it. Default: all derive. `leveler_on` is saved and restored but not yet acted on by\n"
-    "the engine (the leveler is behind the compile switch BR_MASTER_LEVELER).\n\n",
-    "Saved and restored but not yet acted on by the engine: `lfo*_sync`, `lfo*_division`, `lfo*_key_reset`,\n"
-    "`lfo*_fade_in`, `delay_width`, `delay_tone`, `delay_wow_rate`, `mod_feedback` (runtime home `br_part_pending`).\n"
-    "`keytrack` is an amount (127 = 1 octave per octave); the HOME KEY TRACK knob switches 0/127.\n"
-    "`filter_env_depth` is HOME ENV DEPTH: the mod envelope to the cutoff, besides that envelope's own TARGET/DEPTH.\n\n",
-    "",
-};
-
-static void print_doc(FILE *o)
-{
-    uint32_t sec, i, k, b, at, spares[4] = {0}, rows = 0u;
-    index_fields();
-    for (i = 0u; i < field_count; ++i) if (is_spare(&fields[i])) spares[fields[i].sec]++;
-    for (i = 0u; i < BR_V17_ROW_COUNT; ++i) rows += br_v17_rows[i].range != BR_V17_R_SPARE;
-    fprintf(o, "# Session format v22 byte map\n\n");
-    fprintf(o, "Generated from `firmware/src/instrument_session_v17.h` by `python3 tests/run_session_v17.py --write-doc`;\n");
-    fprintf(o, "the host test fails if this file and the table differ. Little-endian. Do not edit by hand.\n\n");
-    fprintf(o, "Total **%u B** (limit %u B, %u B headroom). %u settings (%u table rows without spares), %u spare bytes.\n\n",
-            (unsigned)BR_V17_TOTAL_LEN, (unsigned)BR_V17_SIZE_LIMIT, (unsigned)(BR_V17_SIZE_LIMIT - BR_V17_TOTAL_LEN),
-            (unsigned)setting_count, (unsigned)rows, (unsigned)(spares[0] + spares[1] + spares[2] + spares[3]));
-    fprintf(o, "Version 18 packs two track patches into the upper bits of each track's route-enable bytes; see\n"
-               "`SESSION-V18-TRACK-PATCHES.md` for the bit layout and v17 migration. The table below shows the\n"
-               "low-bit legacy fields; it does not describe the packed upper bits.\n\n");
-    fprintf(o, "Version 19 changes MOD DEPTHS to a neutral-centred 0–200%% multiplier and uses the first six KIT\n"
-               "spare bytes for PORTAMENTO and voice modes (two bytes per synth track). The first byte is 0–100;\n"
-               "the second holds GLIDE MODE in bits 0–1 and AMP MODE in bit 2. Older records default these\n"
-               "controls to zero; positive v17/v18 modulation multipliers are converted, while inverted values\n"
-               "cannot be represented by the new law and become zero modulation.\n\n");
-    fprintf(o, "Version 20 stores each synth track's LPG gate length in bits 3–7 of its voice-mode byte.\n"
-               "Zero is OFF; 1–31 select timed gates. Versions 17–19 migrate with gate length OFF.\n"
-               "Older firmware rejects v20, preventing silent loss of the new setting.\n\n");
-    fprintf(o, "Version 21 stores the SMK-37 play settings in the last two KIT bytes, `play_a` and `play_b`\n"
-               "(packing: `firmware/src/smk37_play_save.h`). `play_a`: bits 0-2 wheel target (0-7), bit 3 pads (0 PUNCH,\n"
-               "1 DRUMS), bit 4 chord on, bit 5 key on, bit 6 scale (0 major, 1 minor), bit 7 tonic bit 3. `play_b`: bits 0-4\n"
-               "voicing as a 25-value cycle (0..12 stay 0..12, -12..-1 become 13..24), bits 5-7 tonic bits 0-2 (tonic 0-11).\n"
-               "All-zero bytes are the defaults (FILTER wheel, PUNCH pads, chord off, key off, C, major, voicing 0); an\n"
-               "invalid tonic or voicing decodes to its default and counts a clamp. Versions 17-20 read these bytes as\n"
-               "absent: the settings take their defaults and a non-zero byte counts as a clamp. The FM-1 writes zero and\n"
-               "ignores them. Older firmware rejects v21.\n\n");
-    fprintf(o, "Version 22 turns the four KIT bytes that held the punch modes (loop length, echo time, filter shape,\n"
-               "tremolo rate; dead since the punch keys pick the mode live) into `chord_style` (0 SIMPLE, 1 ADVANCED,\n"
-               "2 FREE), `chord_ext_add` (0 PLAY CHORD, 1 ADD NOTE), `chord_secrets` (0 OFF, 1 SIMPLE, 2 ALL) and one spare\n"
-               "byte. `play_a` and `play_b` are unchanged. Zero is the default for all three. Versions 17-21 ignore those\n"
-               "four bytes (old punch modes 0-3 are legitimate there): the settings take their defaults and nothing counts as\n"
-               "a clamp. The punch mode fields are no longer saved and keep their compiled defaults. In a v22 record an\n"
-               "out-of-range byte decodes to 0 and counts a clamp. The FM-1 writes zero and ignores the bytes. Older\n"
-               "firmware rejects v22.\n\n");
-    fprintf(o, "Rules: magic/version/lengths are structural (record rejected). A reader skips unknown sections, bytes after the\n"
-               "last section and the tail of a section longer than it knows; fields beyond a shorter section take their\n"
-               "defaults; TRACKS is four equal track blocks (stride = len / 4). Out-of-range values are clamped and counted.\n"
-               "Spare bytes are written 0 and ignored on read. No checksum: the project store header and the FMP1 envelope\n"
-               "already carry CRCs over these bytes.\n\n");
-    fprintf(o, "Firmware: instrument_session.c binds every table row to its runtime home (br_v17_binds) and walks the\n"
-               "table for capture, restore and validation; a record that fails validation (structure, or a preset that does\n"
-               "not suit its track) changes nothing. Projects carry it inside the FMP1 envelope version 6 (24-byte header;\n"
-               "bytes 20..21 hold the session length; the 80-byte song arrangement follows the session). Envelope version 5\n"
-               "(no arrangement) loads with an empty arrangement and saves back as 6. Version 4 and older (session v16,\n"
-               "magic 0x42524431) are never read: a working project in the old format boots from defaults with the store usable (\"OLD PROJECT NOT\n"
-               "LOADED\"), a named slot lists as OLD FORMAT, refuses LOAD and is replaced by SAVE after the usual confirm.\n"
-               "Host conversion of old captures: tools/session_v16_to_v17.py.\n\n");
-    fprintf(o, "## Header (0..11)\n\n| Off | Size | Field | Value |\n|---|---|---|---|\n");
-    fprintf(o, "| 0 | 4 | magic | \"JSES\" (0x%08X) |\n| 4 | 2 | version | %u |\n| 6 | 1 | header_len | %u |\n",
-            (unsigned)BR_V17_MAGIC, (unsigned)BR_V17_VERSION, (unsigned)BR_V17_HEADER_LEN);
-    fprintf(o, "| 7 | 1 | section_count | 5 |\n| 8 | 2 | total_len | %u |\n| 10 | 2 | flags | 0 |\n\n", (unsigned)BR_V17_TOTAL_LEN);
-    fprintf(o, "## Sections\n\n| Id | Name | Header at | Payload at | Payload len | Spare bytes |\n|---|---|---|---|---|---|\n");
-    at = BR_V17_HEADER_LEN;
-    for (sec = 0u; sec < BR_V17_FIELD_SECTIONS; ++sec) {
-        const br_v17_section_t *d = &br_v17_sections[sec];
-        uint32_t len = (uint32_t)d->len * d->repeat;
-        fprintf(o, "| %u | %s | %u | %u | %u%s | %u%s |\n", d->id, br_v17_section_names[sec], (unsigned)at, (unsigned)(at + 4u),
-                (unsigned)len, d->repeat > 1u ? " (4 x 112)" : "", (unsigned)spares[sec], d->repeat > 1u ? " (4 per track)" : "");
-        at += 4u + len;
-    }
-    fprintf(o, "| %u | PATTERN | %u | %u | %u | 0 |\n\n", (unsigned)BR_V17_SEC_PATTERN, (unsigned)at, (unsigned)(at + 4u),
-            (unsigned)BR_V17_PATTERN_BYTES);
-    for (sec = 0u; sec < BR_V17_FIELD_SECTIONS; ++sec) {
-        const br_v17_section_t *d = &br_v17_sections[sec];
-        uint32_t off = 0u;
-        fprintf(o, "## Section %u %s\n\n", d->id, br_v17_section_names[sec]);
-        if (d->repeat > 1u)
-            fprintf(o, "Track t block at absolute %u + %u*t. Defaults are synth-track values; kit track (t = 3) overrides: ",
-                    (unsigned)section_payload_at[d->id], (unsigned)d->len);
-        if (d->repeat > 1u) {
-            for (k = 0u; k < BR_V17_KIT_DEFAULT_COUNT; ++k) {
-                uint32_t slot = 0u, r;
-                for (r = 0u; r < d->rows; ++r) {
-                    const br_v17_row_t *row = &br_v17_rows[d->first_row + r];
-                    if (br_v17_kit_defaults[k].slot >= slot && br_v17_kit_defaults[k].slot < slot + row->count) break;
-                    slot += row->count;
-                }
-                fprintf(o, "%s%s = %d", k ? ", " : "", br_v17_row_names[d->first_row + r], br_v17_kit_defaults[k].value);
-            }
-            fprintf(o, ".\n\n");
-        }
-        fprintf(o, "| +Off | Abs | Size | Type | Field | Range | Min | Max | Default |\n|---|---|---|---|---|---|---|---|---|\n");
-        for (i = 0u; i < d->rows; ++i) {
-            const br_v17_row_t *row = &br_v17_rows[d->first_row + i];
-            const br_v17_range_t *r = &br_v17_ranges[row->range];
-            uint32_t n = br_v17_range_size(r);
-            char name[64];
-            if (row->count > 1u) snprintf(name, sizeof name, "%s[%u]", br_v17_row_names[d->first_row + i], (unsigned)row->count);
-            else snprintf(name, sizeof name, "%s", br_v17_row_names[d->first_row + i]);
-            fprintf(o, "| %u | %u | %u | %s | %s | %s | %d | %d | %d |\n", (unsigned)off,
-                    (unsigned)(section_payload_at[d->id] + off), (unsigned)(n * row->count), type_name(r), name,
-                    br_v17_range_names[row->range], r->min, r->max, row->def);
-            off += n * row->count;
-        }
-        fprintf(o, "\n%s", section_notes[sec]);
-    }
-    fprintf(o, "## Section %u PATTERN\n\nThe live pattern. Out-of-range elements are replaced (clamped) and counted.\n\n",
-            (unsigned)BR_V17_SEC_PATTERN);
-    fprintf(o, "| +Off | Abs | Size | Block | Element | Default byte |\n|---|---|---|---|---|---|\n");
-    for (b = 0u, at = 0u; b < BR_V17_PATTERN_BLOCK_COUNT; ++b) {
-        fprintf(o, "| %u | %u | %u | %s | %s | %u |\n", (unsigned)at, (unsigned)(section_payload_at[BR_V17_SEC_PATTERN] + at),
-                (unsigned)br_v17_pattern_blocks[b].bytes, br_v17_pattern_names[b],
-                br_v17_pattern_blocks[b].elem == 2u ? "u16" : "u8", (unsigned)br_v17_pattern_blocks[b].def);
-        at += br_v17_pattern_blocks[b].bytes;
-    }
-    fprintf(o, "\nElements: step_synth [3][64] lo = note+1 (0 off, max 128), hi = velocity | tie<<7; step_kit [64] lo = hit\n"
-               "mask, hi = accent mask (bits 0-3); *_len_micro bits 0-10 length 0..1024, bits 11-15 micro -16..15;\n"
-               "synth [3][64], kit [64][4]; conditions 0..144; synth note/velocity 0..127 or 255 none; kit velocity 0..127;\n"
-               "kit_pitch 36..84 or 255 (C4); kit_retrig bits 0-2 count, 3-5 spacing, 6-7 zero.\n");
-}
-
 /* ---- tests ---- */
 static void test_layout(void)
 {
@@ -694,7 +559,6 @@ static void test_v21_play(void)
 int main(int argc, char **argv)
 {
     uint32_t oor, trunc, unk, structural, iterations = 100000u;
-    if (argc > 1 && !strcmp(argv[1], "--doc")) { print_doc(stdout); return 0; }
     if (argc > 2 && !strcmp(argv[1], "--fuzz")) iterations = (uint32_t)strtoul(argv[2], NULL, 10);
     test_layout();
     test_defaults();

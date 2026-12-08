@@ -264,8 +264,6 @@ LOGIC = {
     'run_track_redraw.py',
     'run_ui_polish_hd.py',
     'run_ui_tidy_hd.py',
-    'run_ui_timing_diag.py',
-    'run_v4_migration_import.py',
     'run_validate_package_padding.py',
 }
 # Every runner was also tried at -O0 (--opt O0, fm1 and smk37): all but one gave the -O2 status and

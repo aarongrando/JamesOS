@@ -358,7 +358,11 @@ static int es_silence_for_save(void) {
     if (!br_poly_before_engine_init()) return 0;   /* never rebuild the engines under the poly voices */
     if (!br_quiescent_transaction_begin()) return 0;
     for (i=0u;i<7u;++i) br_midi_output_release_destination(i);
-    br_midi_route_invalidate(&br_midi_routes,15u);
+    /* Every note ends here, so no note-off is owed: forget them all. A silence is the remedy for a note whose
+     * note-off was lost (a pulled cable, a sender switched off with a key down); a kept entry would take the
+     * next strike's note-off for the lost one, and that strike would hang. A key still held through the
+     * silence lets go later: its note-off finds no entry and does nothing. */
+    br_midi_route_forget_all(&br_midi_routes);
     br_record_note_cancel_all();
     memset(br_ui.held_note,0,sizeof br_ui.held_note);
     memset(br_ui.held_arp,0,sizeof br_ui.held_arp);

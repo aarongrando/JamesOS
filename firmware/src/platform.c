@@ -207,7 +207,6 @@ enum { ENC_SELECT = 0, ENC_ALGORITHM = 1, ENC_KNOB1 = 2, ENC_KNOB2 = 3, ENC_KNOB
 enum { ENC_HOME1 = 8, ENC_HOME2 = 9, ENC_HOME3 = 10, ENC_HOME4 = 11 };
 #endif
 #define KEY_LED(k) (14u + (k))
-#include "ui_timing_diag.h"                     /* diagnostic builds only (BR_UI_TIMING_DIAG); else nothing */
 
 #ifdef DINGHY_HOST
 #include "../../tests/host.c"                  /* on a computer: a fake FM-1 (tests/host.c) */
@@ -1561,11 +1560,7 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
         if (render_result == FM1_AUDIO_RENDER_OK) {
 #if BR_AUDIO_TRACE
             /* before br_idle_stage_finish: it clears the CPU1 stream stamps the record reads */
-#if BR_UI_TIMING_DIAG
-            (void)br_audio_trace_commit(fm1_audio_metrics.blocks, render_ticks, br_uit.c[BR_UIT_BYTES], br_uit.c[BR_UIT_LCD_TICKS]);
-#else
             (void)br_audio_trace_commit(fm1_audio_metrics.blocks, render_ticks, 0u, 0u);
-#endif
 #endif
             br_idle_stage_finish();
         }
@@ -1721,6 +1716,7 @@ static void platform_poll(void)
             /* Discard wire bytes accumulated during a failed/refused update;
              * the foreground releases any notes whose offs may have been lost. */
             memset(&um, 0, sizeof um);
+            memset(&br_midi_sensing, 0, sizeof br_midi_sensing);
             uart_midi_init();
             mi_r = mi_w;
             midi_in_overflow = 1u;

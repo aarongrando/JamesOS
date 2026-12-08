@@ -30,6 +30,13 @@ static inline br_midi_route_note_t *br_midi_route_find(br_midi_routes_t *s, uint
         if (s->note[i].channel == ch && s->note[i].note == note) return &s->note[i];
     return 0;
 }
+/* The destinations on which this note still sounds from an earlier strike (the top bit of the targets is
+ * the caller's own mark). A note-on for such a note ends that strike first. */
+static inline uint8_t br_midi_route_held(br_midi_routes_t *s, uint8_t ch, uint8_t note)
+{
+    br_midi_route_note_t *e = s ? br_midi_route_find(s, ch, note) : 0;
+    return e ? e->targets : 0u;
+}
 /* False/zero means no routing or ledger full; callers must not emit a note on
  * when the ledger cannot remember how to release it. */
 static inline uint8_t br_midi_route_on(br_midi_routes_t *s, const volatile uint8_t channels[7], uint8_t ch, uint8_t note)
@@ -42,12 +49,16 @@ static inline uint8_t br_midi_route_on(br_midi_routes_t *s, const volatile uint8
         for (i = 0; i < BR_MIDI_ROUTE_NOTES; ++i) if (!s->note[i].channel) { e = &s->note[i]; break; }
         if (!e) return 0u;
         e->channel = ch; e->note = note; e->targets = 0u; e->stale = 0u;
-    } else {
-        /* MIDI has no generation ID; assume offs arrive in on order. At
-         * saturation reject a retrigger rather than wrap and release it early. */
+    } else if (!e->targets) {
+        /* The earlier strike was retired without its note-off (a routing change, a load, a panic), and
+         * that note-off is still expected: it must not end this strike. MIDI has no generation ID;
+         * assume offs arrive in on order. At saturation reject a retrigger rather than wrap and
+         * release it early. */
         if (e->stale == 255u) return 0u;
         ++e->stale;
     }
+    /* else: the earlier strike still sounds. The caller ends it first (br_midi_route_held), so the
+     * next note-off belongs to this strike; a note-off that was lost cannot leave the key stuck. */
     e->targets = targets;
     for (i = 0; i < 4u; ++i) if (targets & (1u << (i + 3u))) {
         s->drum_channel[i] = ch; s->drum_note[i] = note;
@@ -79,6 +90,12 @@ static inline void br_midi_route_invalidate(br_midi_routes_t *s, uint8_t parts)
     if (!s) return;
     if (parts & 8u) { purge |= BR_MIDI_DRUM_BITS; s->drum_active = 0u; }
     for (i = 0; i < BR_MIDI_ROUTE_NOTES; ++i) s->note[i].targets &= (uint8_t)~purge;
+}
+/* The input was flushed and note-offs may be lost with it: no entry may wait for one. Call after the
+ * parts have been stopped. */
+static inline void br_midi_route_forget_all(br_midi_routes_t *s)
+{
+    if (s) memset(s, 0, sizeof *s);
 }
 /* Channel-mode all-notes/all-sound-off terminates that channel's held-note
  * ownership; no individual note-offs are required after the panic. */

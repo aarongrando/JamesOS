@@ -683,7 +683,7 @@ def main():
     smk = a.target == 'smk37'
     if a.seq2x8: FLAGS.append('-DBR_SEQ_2X8=' + a.seq2x8)
     if a.fm1_build is not None:
-        FLAGS.extend([f'-DFELUCCA_ID="FM-1_967{a.fm1_build}"', '-DAPP_VER="1.0"'])
+        FLAGS.extend([f'-DFELUCCA_ID="FM-1_967{a.fm1_build}"', '-DAPP_VER="1.0.1"'])
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     work = ROOT / ('build/render-screens' + ('-smk37' if smk else '') + ('-' + a.work if a.work else '')); work.mkdir(parents=True, exist_ok=True)
     binary = work / 'dinghy'

@@ -17,4 +17,20 @@
  * period Q16 frames per MIDI clock (low/high). Intervals are between mapped
  * F8 events, including rejected and suspect events. Anchor resets discard
  * the prior endpoint. They measure receipt timing, not sender generation. */
+
+/* Why a followed clock stopped this unit's transport, since start-up: one word, kept in every build and read as
+ * the eleventh word of the 0x60 reply (the audio load counters). 0x61 does not clear it.
+ *   bits  0..19  five 4-bit counts in flag order: INVALID, LOST, ANCHOR, OVERFLOW, SPP; each stays at 15
+ *   bits 20..23  suspect pulses that paused playback (it goes on at the next lock); stays at 15
+ *   bits 24..28  the last failure's mask (BR_CLOCK_FAIL_*)
+ *   bits 29..31  where the last ANCHOR failure came from (BR_CLOCK_ANCHOR_*), 0 if none yet
+ * An ANCHOR failure is the audio side losing its place on the timer, not the sender's clock. */
+#define BR_CLOCK_STOP_SUSPECT 5u      /* the count field of suspect pauses */
+#define BR_CLOCK_ANCHOR_MAP     1u    /* an event's arrival time could not be put on the audio timeline */
+#define BR_CLOCK_ANCHOR_EDGE    2u    /* an audio half began off its expected time, or its lead changed */
+#define BR_CLOCK_ANCHOR_INIT    3u    /* the timeline could not be set up */
+#define BR_CLOCK_ANCHOR_SERVICE 4u    /* the audio service asked: a skipped half, a render that was not OK,
+                                       * pipeline mode, a contained worker fault */
+#define BR_CLOCK_ANCHOR_FROM(reason) (((reason) >> 8) & 7u)   /* carried above the flags in br_clock_fail's reason */
+#define BR_CLOCK_ANCHOR_AT(from) ((uint32_t)(from) << 8)
 #endif

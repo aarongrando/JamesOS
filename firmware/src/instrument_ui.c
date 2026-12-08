@@ -683,14 +683,11 @@ static uint8_t br_badge_model_target;
 #endif
 static uint32_t br_open(void)                 /* is there room left in this pass? (sent: 0 outside passes) */
 {
-    BR_UIT_REGION_ASK();
     if (br_pass.sent < BR_PASS_BYTES && (!br_pass.drawn || !br_pass.on ||
         (!BR_INPUT_WAITING() && (uint32_t)(BR_DRAW_NOW() - br_pass.t0) < BR_PASS_TICKS))) {
         br_pass.drawn = 1u;
-        if (br_pass.on) BR_UIT_REGION_OPEN();
         return 1u;
     }
-    if (br_pass.sent < BR_PASS_BYTES) BR_UIT_PASS_TIMED();
     br_pass.more = 1u;
     return 0u;
 }
@@ -916,8 +913,8 @@ static const char *br_build_text(void)
     return text;
 }
 
-/* The line under the TEMPO screen: "V1.0 BUILD 3514", the package version (up to its first hyphen) and the
- * build number from the identity. Both products. */
+/* The line under the TEMPO screen: "V1.0.1 BUILD 3590", the package version (up to its first hyphen, at most
+ * eight characters) and the build number from the identity. Both products. */
 static const char *br_version_text(void)
 {
     static char text[24];
@@ -930,7 +927,7 @@ static const char *br_version_text(void)
     br_text_append(text, " ", sizeof text);
     br_text_append(text, br_build_text(), sizeof text);
 #else
-    br_text_copy(text, "V1.0 BUILD HOST", sizeof text);
+    br_text_copy(text, "V1.0.1 BUILD HOST", sizeof text);
 #endif
     return text;
 }
@@ -2984,7 +2981,6 @@ static uint32_t br_note_lag_frames;
 static void br_note_played(uint32_t arrival, uint32_t now)
 {
     uint32_t lag = now - arrival;
-    BR_UIT_NOTE(arrival, now);
     if ((int32_t)lag < 0 || lag > 200u * 24000u) lag = 0u;   /* beyond 200 ms: a stale stamp, not a stall */
     br_note_lag_frames = lag * (FS / 100u) / 240000u;
     br_engine_note_arrival(arrival);
@@ -3361,14 +3357,28 @@ static uint32_t br_arp_latched(uint32_t p)
     return br_hold_on;
 }
 
-/* Physical keys currently held for track p, routed to the arp or not. */
+/* A MIDI note that went into the arpeggiator is marked in its route entry (the targets' top bit). */
+#define BR_MIDI_ARP_BIT 0x80u
+/* Held MIDI notes in track p's arpeggiator; note 128 counts every pitch. */
+static uint32_t br_midi_arp_held(uint32_t p, uint32_t note)
+{
+    uint32_t i, count = 0u;
+    for (i = 0u; i < BR_MIDI_ROUTE_NOTES; ++i) {
+        const br_midi_route_note_t *e = &br_midi_routes.note[i];
+        if (e->channel && (e->targets & BR_MIDI_ARP_BIT) && (e->targets & (1u << p)) &&
+            (note > 127u || e->note == note)) ++count;
+    }
+    return count;
+}
+
+/* Physical keys currently held for track p, routed to the arp or not (to the arp: MIDI notes count too). */
 static uint32_t br_keys_held(uint32_t p, uint32_t arp)
 {
     uint32_t k, count = 0u;
     for (k = 0u; k < BR_PLAY_KEYS; ++k)
         if (br_ui.held_note[k] && br_ui.held_part[k] == p && !br_ui.held_arp[k] == !arp)
             ++count;
-    return count;
+    return arp ? count + br_midi_arp_held(p, 128u) : count;
 }
 
 static void br_arp_publish(uint32_t p, const uint8_t *notes, uint32_t count)
@@ -3425,6 +3435,12 @@ static void br_arp_release_unheld(uint32_t p)
                  )) {
                 notes[count++] = br_arp_keys[p].notes[i]; break;
             }
+    for (i = 0u; i < br_arp_keys[p].count; ++i) {      /* notes a MIDI key still holds stay too */
+        uint32_t j, have = 0u;
+        if (!br_midi_arp_held(p, br_arp_keys[p].notes[i])) continue;
+        for (j = 0u; j < count; ++j) have |= notes[j] == br_arp_keys[p].notes[i];
+        if (!have) notes[count++] = br_arp_keys[p].notes[i];
+    }
     br_arp_publish(p, notes, count);
 }
 
@@ -3442,6 +3458,14 @@ static void br_arp_toggle(void)
     br_message(br_arp_on ? "ARP ON" : "ARP OFF");
 }
 
+#if BR_POLY_UI
+/* Held notes on synth track p sound together without whole-unit polyphony (the sequencer plays): the track is
+ * POLY, its engine can run as a chord voice and the arpeggiator does not take the keys. */
+static uint32_t br_poly_live_now(uint32_t p)
+{
+    return !br_poly_mode_active() && !br_arp_on && br_poly_live_ready(p);
+}
+#endif
 static uint32_t br_midi_output_destination(uint32_t part, uint32_t note)
 {
     return part < BR_SYNTH_PARTS ? part : BR_SYNTH_PARTS + br_drum_lane(note);
@@ -3509,6 +3533,9 @@ static void br_chord_start(br_chord_voices_t *c, uint32_t key, uint32_t p, uint3
 #if BR_POLY_UI
     if (br_poly_mode_active()) {
         for (i = 0u; i < c->n; ++i) BR_POLY_NOTE_ON(p, c->notes[i], c->vel, key + 1u);
+        c->flags = BR_CHORD_SYNTH_ALL;
+    } else if (br_poly_live_now(p)) {          /* the lowest note last: it keeps the track's voice if no other is free */
+        for (i = c->n; i-- > 0u; ) BR_POLY_NOTE_ON(p, c->notes[i], c->vel, key + 1u);
         c->flags = BR_CHORD_SYNTH_ALL;
     } else
 #endif
@@ -3672,21 +3699,28 @@ static void br_midi_output_release_destination(uint32_t destination)
     }
 }
 
+/* End the note HOLD sustains on one key. A key pressed again ends its sustained note before the new one
+ * starts: the engine counts holds of a note, and the press would otherwise add a second hold that the
+ * one note-off at the end of HOLD does not take away. */
+static void br_hold_release_key(uint32_t k)
+{
+    uint32_t note, p;
+    if (k >= BR_PLAY_KEYS || !br_ui.sustain_note[k]) return;
+    note = br_ui.sustain_note[k]; p = br_ui.sustain_part[k];
+#if BR_PRODUCT_SMK37
+    if ((*br_chord_at(k, 1u)).n) { br_chord_sustain_drop(k); return; }
+#endif
+    if (br_ui.sustain_gen[k]) br_record_note_finish(p, note - 1u, br_ui.sustain_gen[k]);
+    BR_POLY_NOTE_OFF(p, note - 1u, k + 1u);
+    if (br_midi_out_sustain[k]) midi_send(0x80u | p, note - 1u, 0);
+    br_midi_out_sustain[k] = 0u;
+    br_ui.sustain_note[k] = 0u; br_ui.sustain_gen[k] = 0u;
+}
+
 static void br_hold_release_all(void)
 {
     uint32_t k;
-    for (k = 0u; k < BR_PLAY_KEYS; ++k) {
-        uint32_t note = br_ui.sustain_note[k], p = br_ui.sustain_part[k];
-        if (!note) continue;
-#if BR_PRODUCT_SMK37
-        if ((*br_chord_at(k, 1u)).n) { br_chord_sustain_drop(k); continue; }
-#endif
-        if (br_ui.sustain_gen[k]) br_record_note_finish(p, note - 1u, br_ui.sustain_gen[k]);
-        BR_POLY_NOTE_OFF(p, note - 1u, k + 1u);
-        if (br_midi_out_sustain[k]) midi_send(0x80u | p, note - 1u, 0);
-        br_midi_out_sustain[k] = 0u;
-        br_ui.sustain_note[k] = 0u; br_ui.sustain_gen[k] = 0u;
-    }
+    for (k = 0u; k < BR_PLAY_KEYS; ++k) br_hold_release_key(k);
 }
 
 #if BR_PRODUCT_SMK37
@@ -3955,6 +3989,9 @@ static void br_play_key(uint32_t key, int held, uint32_t p, uint32_t note, uint3
             if (br_poly_mode_active()) {
                 for (uint32_t i = 0u; i < n; ++i) BR_POLY_NOTE_ON(p, notes[i], velocity, key + 1u);
                 c->flags = BR_CHORD_SYNTH_ALL;
+            } else if (br_poly_live_now(p)) {  /* the sequencer plays: the lowest note last (br_chord_start) */
+                for (uint32_t i = n; i-- > 0u; ) BR_POLY_NOTE_ON(p, notes[i], velocity, key + 1u);
+                c->flags = BR_CHORD_SYNTH_ALL;
             } else
 #endif
             { BR_POLY_NOTE_ON(p, chord_root, velocity, key + 1u); c->flags = BR_CHORD_SYNTH_ROOT; }   /* no polyphony: the root only */
@@ -3977,6 +4014,7 @@ static void br_play_key(uint32_t key, int held, uint32_t p, uint32_t note, uint3
     }
     /* HOLD sustains until the next key pressed with no other key down. */
     if (br_hold_on && !br_smk_pedal_down && !br_keys_held(p, 0u)) br_hold_release_all();
+    br_hold_release_key(key);
     br_ui.held_note[key] = note + 1u; br_ui.held_part[key] = p;
     BR_POLY_NOTE_ON(p, note, velocity, key + 1u);
     br_midi_out_held[key] = br_midi_channels[br_midi_output_destination(p, note)] != 0u;
@@ -4103,6 +4141,7 @@ static void br_key_down(uint32_t key, int held)
     }
     /* HOLD sustains until the next key pressed with no other key down. */
     if (br_hold_on && !br_keys_held(p, 0u)) br_hold_release_all();
+    br_hold_release_key(key);
     br_ui.held_note[key] = note + 1u; br_ui.held_part[key] = p;
     BR_POLY_NOTE_ON(p, note, 100, key + 1u);
     br_midi_out_held[key] = br_midi_channels[br_midi_output_destination(p, note)] != 0u;
@@ -4184,7 +4223,7 @@ static void br_key_up(uint32_t key)
             memset(&(*br_chord_at(key, 0u)), 0, sizeof (*br_chord_at(key, 0u)));
         } else
 #endif
-        if (!br_arp_latched(p)) br_arp_remove(p, note - 1u);
+        if (!br_arp_latched(p) && !br_midi_arp_held(p, note - 1u)) br_arp_remove(p, note - 1u);
         br_ui.redraw = 1;
         return;
     }
@@ -4248,10 +4287,25 @@ static void br_key_up(uint32_t key)
     br_ui.redraw = 1;
 }
 
+/* Take the held MIDI notes of these parts out of the arpeggiator, latched or not: for the paths that
+ * end MIDI notes without a note-off. Call before the routes are invalidated. */
+static void br_midi_arp_drop(uint32_t parts)
+{
+    uint32_t i, p;
+    for (i = 0u; i < BR_MIDI_ROUTE_NOTES; ++i) {
+        br_midi_route_note_t *e = &br_midi_routes.note[i];
+        if (!e->channel || !(e->targets & BR_MIDI_ARP_BIT)) continue;
+        for (p = 0u; p < BR_SYNTH_PARTS; ++p)
+            if (e->targets & parts & (1u << p)) br_arp_remove(p, e->note);
+    }
+}
+
 static void br_midi_channel_set(uint32_t destination, uint8_t channel)
 {
     if (destination < 7u && channel == 0u && br_midi_channels[destination] != 0u)
         br_midi_output_release_destination(destination);
+    if (destination < BR_SYNTH_PARTS && br_midi_channels[destination] != channel)
+        br_midi_arp_drop(1u << destination);
     uint32_t affected = br_midi_route_set(&br_midi_routes, br_midi_channels, destination, channel);
     for (uint32_t p = 0u; p < BR_PARTS; ++p) if (affected & (1u << p)) {
         br_engine_part_off(p);
@@ -4271,6 +4325,7 @@ static void br_midi_before_session_restore(void)
         parts |= targets & 7u;
         if (targets & BR_MIDI_DRUM_BITS) parts |= 8u;
     }
+    br_midi_arp_drop(7u);
     br_midi_route_invalidate(&br_midi_routes, 15u);
     for (uint32_t p = 0u; p < BR_PARTS; ++p) if (parts & (1u << p)) {
         br_engine_part_off(p);
@@ -4296,6 +4351,7 @@ static void br_mpe_set(uint32_t zone)
         parts |= targets & 7u;
         if (targets & BR_MIDI_DRUM_BITS) parts |= 8u;
     }
+    br_midi_arp_drop(7u);
     br_midi_route_invalidate(&br_midi_routes, 15u);
     for (uint32_t p = 0u; p < BR_PARTS; ++p) if (parts & (1u << p)) {
         br_engine_part_off(p);
@@ -4305,6 +4361,19 @@ static void br_mpe_set(uint32_t zone)
     br_mpe_part = (uint8_t)zone;
 }
 
+static void br_midi(uint8_t status, uint8_t d1, uint8_t d2);
+/* The sender is gone (Active Sensing lost, midi_sensing.h): every note held from MIDI is let go, as if its key
+ * came up (with its release, through HOLD and the arpeggiator as usual), and no note-off is owed any more. */
+static void br_midi_release_all(void)
+{
+    for (uint32_t i = 0u; i < BR_MIDI_ROUTE_NOTES; ++i) {
+        br_midi_route_note_t *e = &br_midi_routes.note[i];
+        if (!e->channel) continue;
+        e->stale = 0u;
+        if (e->targets) br_midi((uint8_t)(0x80u | (e->channel - 1u)), e->note, 0u);
+    }
+    br_midi_route_forget_all(&br_midi_routes);
+}
 static void br_midi(uint8_t status, uint8_t d1, uint8_t d2)
 {
     uint32_t channel = (status & 15u) + 1u, cmd = status & 0xF0u;
@@ -4329,7 +4398,18 @@ static void br_midi(uint8_t status, uint8_t d1, uint8_t d2)
     uint8_t mpe_channels[7] = {0u, 0u, 0u, 0u, 0u, 0u, 0u};
     const volatile uint8_t *channels = br_midi_channels;
     if (mpe) { mpe_channels[mpe - 1u] = (uint8_t)channel; channels = mpe_channels; }
-    if (cmd == 0x90u && d2) targets = br_midi_route_on(&br_midi_routes, channels, channel, d1);
+    if (cmd == 0x90u && d2) {
+        /* A note-on for a note that still sounds from an earlier strike (two sources on one channel, or a
+         * note-off that never came): that strike's voice ends here, so the engine holds the note once and
+         * the next note-off ends it. A strike that went to the arpeggiator has no voice of its own. */
+        uint8_t earlier = br_midi_route_held(&br_midi_routes, (uint8_t)channel, d1);
+        if (!(earlier & BR_MIDI_ARP_BIT))
+            for (uint32_t p = 0u; p < BR_SYNTH_PARTS; ++p) if (earlier & (1u << p)) {
+                br_record_note_midi_off(p, d1);
+                BR_POLY_NOTE_OFF(p, d1, 256u + channel * 128u + d1);
+            }
+        targets = br_midi_route_on(&br_midi_routes, channels, channel, d1);
+    }
     else if (cmd == 0x80u || cmd == 0x90u) targets = br_midi_route_off(&br_midi_routes, channel, d1);
     else targets = br_midi_route_targets(channels, channel);
     if (cmd == 0xE0u) {                                  /* pitch bend: no redraw, nothing on screen moves */
@@ -4346,10 +4426,23 @@ static void br_midi(uint8_t status, uint8_t d1, uint8_t d2)
             uint32_t p = i < BR_SYNTH_PARTS ? i : BR_DRUM_PART;
             uint32_t note = i < BR_SYNTH_PARTS ? d1 : br_drum_lane_note(i - BR_SYNTH_PARTS);
             if (p == BR_DRUM_PART && !br_is_kit(br_part[p].sound.preset)) continue;
-            if (cmd == 0x90u && d2) {
+            if (cmd == 0x90u && d2 && br_arp_on && p < BR_SYNTH_PARTS && !br_is_kit(br_part[p].sound.preset)) {
+                br_midi_route_note_t *e = br_midi_route_find(&br_midi_routes, (uint8_t)channel, d1);
+                /* As on the keys: a latched set is replaced by the first note of a new gesture. */
+                br_arp_add(p, note, br_arp_latched(p) && !br_keys_held(p, 1u));
+                if (e) e->targets |= BR_MIDI_ARP_BIT;
+            } else if (cmd == 0x90u && d2) {
+#if BR_POLY_UI
+                if (p != br_ui.part) br_engine_poly_yield();   /* POLY on the selected track makes room for it */
+#endif
                 BR_POLY_NOTE_ON(p, note, d2, 256u + channel * 128u + d1);
                 if (br_recording) (void)br_record_note_begin(p, note, d2, p == BR_DRUM_PART,
                                                              p == BR_DRUM_PART ? i - BR_SYNTH_PARTS : 0u, 1u);
+            } else if ((targets & BR_MIDI_ARP_BIT) && p < BR_SYNTH_PARTS) {
+                uint32_t k, key = 0u;          /* stays if latched, or if a key or MIDI still holds it */
+                for (k = 0u; k < BR_PLAY_KEYS; ++k)
+                    key |= br_ui.held_arp[k] && br_ui.held_part[k] == p && br_ui.held_note[k] == note + 1u;
+                if (!br_arp_latched(p) && !key && !br_midi_arp_held(p, note)) br_arp_remove(p, note);
             } else {
                 br_record_note_midi_off(p, note);
                 BR_POLY_NOTE_OFF(p, note, 256u + channel * 128u + d1);
@@ -4365,6 +4458,8 @@ static void br_midi(uint8_t status, uint8_t d1, uint8_t d2)
     } else if (cmd == 0xB0u) {
         if (d1 == 123u || d1 == 120u) {
             uint32_t parts = (targets & 7u) | ((targets & BR_MIDI_DRUM_BITS) ? 8u : 0u);
+            for (uint32_t p = 0u; p < BR_SYNTH_PARTS; ++p)
+                if (parts & (1u << p)) br_arp_publish(p, 0, 0u);
             br_midi_route_invalidate(&br_midi_routes, (uint8_t)parts);
             br_midi_route_forget_channel(&br_midi_routes, (uint8_t)channel);
             for (uint32_t p = 0u; p < BR_PARTS; ++p) if (parts & (1u << p)) {
@@ -6152,6 +6247,17 @@ static void br_draw_poly_cue(const char *text, uint16_t ink)
 #endif
 
 /* The kit navigation messages reference the HOME and SEQ buttons explicitly. */
+/* "HOLD [ARP] ARP ON/OFF" on the ARP page, ARP drawn as a button. */
+static void br_draw_arp_hold_cue(const char *rest)
+{
+    int32_t hold = br_widget_text_width("HOLD"), key = 22;   /* square, as SEL and REC */
+    int32_t x = (240 - (hold + 5 + key + 5 + br_widget_text_width(rest))) / 2;
+    br_widget_text(x, 8, "HOLD", C_WHITE); x += hold + 5;
+    hdc_key(x, 1, key, key);
+    hdc_key_text(x + (key - br_widget_text_width("ARP")) / 2, 8, "ARP", C_WHITE);
+    br_widget_text(x + key + 5, 8, rest, C_WHITE);
+}
+
 static uint32_t br_draw_kit_button_message(const char *text, int32_t y, uint32_t compact)
 {
     uint32_t h = br_hash_text(text);
@@ -6378,6 +6484,8 @@ static const char *br_oct_hint(void)
 #endif
     if (br_retrig_page()) return "HOLD STEP: EDIT";
     if (br_sound_mod_page()) return "SCALES ALL MODULATION";   /* LFO DEPTHS: what the page is for */
+    if (br_ui.page == BR_PAGE_PATTERN && br_ui.part != BR_DRUM_PART)
+        return br_arp_on ? "HOLD [ARP] ARP OFF" : "HOLD [ARP] ARP ON";
 #ifdef BR_PATTERN_SONG
     if (br_ui.page == BR_PAGE_PS)
 #if BR_ARR_UI
@@ -6397,8 +6505,8 @@ static const char *br_oct_hint(void)
         (br_part[br_ui.part].sound.voice_mode == 2u ||
          (br_part[br_ui.part].sound.voice_mode == 0u && !br_poly_user_off))) {
         if (!br_is_plaits(br_part[br_ui.part].sound.preset)) return "MONO: MODEL LIMIT";
-        if (br_playing) return "MONO: SEQUENCER RUNNING";
         if (br_arp_on) return "MONO: ARP ON";
+        if (br_playing && !br_poly_live_ready(br_ui.part)) return "MONO: MODEL LIMIT";
     }
 #endif
     if (br_ui.page == BR_PAGE_HOME && !br_ui.screen[BR_PAGE_HOME] && br_ui.part < BR_SYNTH_PARTS &&
@@ -6463,6 +6571,8 @@ static void br_draw_status(uint32_t force)
                   else if (alt) br_draw_oct_cue("OCT-/+: STEP BANK", 0, 0u, BR_DIM); else br_draw_shift_cue(0); }
             else if (text[0] == 'O' && text[1] == 'C' && text[2] == 'T' && text[3] == '-')
                 br_draw_oct_cue(text, 0, 0u, dim ? BR_DIM : BR_GLOBAL_ACC);
+            else if (dim && br_ui.page == BR_PAGE_PATTERN && !br_retrig_page())
+                br_draw_arp_hold_cue(text + 11);     /* past "HOLD [ARP] " */
             else if (!br_draw_kit_button_message(text, 0, 0u))
                 br_widget_text((240 - br_widget_text_width(text)) / 2, 8, text,
                                dim ? BR_DIM : BR_GLOBAL_ACC);
@@ -8077,7 +8187,7 @@ static void br_draw_page_route_badge(uint32_t force, uint32_t part)
 #else
         home_voices = 6u;
 #endif
-    }
+    } else if (br_ui.page == BR_PAGE_HOME && br_poly_live_now(part)) home_voices = 16u;   /* POLY, no fixed count */
 #endif
     uint32_t hash = (((bit + part * 7u) * 131u + br_ui.page) * 31u + screen) ^ br_badge_pulse_key(part, bits);
     uint32_t arp_badge = br_ui.page == BR_PAGE_PATTERN && !br_retrig_page() && br_arp_on;
@@ -8111,7 +8221,8 @@ static void br_draw_page_route_badge(uint32_t force, uint32_t part)
     if (br_ui.page == BR_PAGE_HOME && part < BR_SYNTH_PARTS) {
         char label[24], number[8];
         br_text_copy(label, home_voices ? "POLY: " : "MONO", sizeof label);
-        if (home_voices) {
+        if (home_voices == 16u) br_text_copy(label, "POLY", sizeof label);   /* the sequencer plays: as many as the load allows */
+        else if (home_voices) {
             br_number(number, (int32_t)home_voices); br_text_append(label, number, sizeof label);
             br_text_append(label, " VOICES", sizeof label);
         }
@@ -9069,12 +9180,9 @@ static void br_draw(void)
  * the frame as fits. 1: the frame is not complete yet; call again on the next pass. */
 static uint32_t br_draw_pass_with(void (*draw)(void))
 {
-    BR_UIT_DRAW_BEGIN();
     br_pass.on = 1u; br_pass.sent = 0u; br_pass.more = 0u; br_pass.drawn = 0u; br_pass.t0 = BR_DRAW_NOW();
     if (cv_held) { cv_send_held(BR_PASS_BYTES / 2u / cv_w); br_pass.more = 1u; }   /* the rest: next pass */
     else draw();
-    BR_UIT_REGION_CLOSE();
     br_pass.on = 0u; br_pass.sent = 0u;
-    BR_UIT_DRAW_END(br_pass.more);
     return br_pass.more;
 }

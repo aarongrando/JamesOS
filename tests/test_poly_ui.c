@@ -77,8 +77,8 @@ static void check_home_voice_badge(uint32_t voices)
     br_draw_page_route_badge(1u, br_ui.part);
     memcpy(actual, fb + 38u * 240u, sizeof actual);
     cv_begin(240u, 36u, BR_BACKGROUND); cv_oy = 8;   /* as br_draw_page_route_badge: the badge 8 px down */
-    br_text_copy(text, voices ? "POLY: " : "MONO", sizeof text);
-    if (voices) {
+    br_text_copy(text, voices == 16u ? "POLY" : voices ? "POLY: " : "MONO", sizeof text);   /* 16: POLY while playing */
+    if (voices && voices != 16u) {
         br_number(number, (int32_t)voices); br_text_append(text, number, sizeof text);
         br_text_append(text, " VOICES", sizeof text);
     }
@@ -218,8 +218,8 @@ int main(void)
     keys(CHORD);
     tap(BTN_PLAY);
     assert(!br_poly_mode_active() && br_playing && !br_fx_poly_loan_active());
-    check_home_voice_badge(0u);
-    assert(!hint_is("POLYPHONY OFF DURING PLAYBACK"));   /* the cue is gone (owner, 23 Nov 2026) */
+    check_home_voice_badge(16u);                         /* a POLY track stays POLY while it plays (owner, 5 Dec 2026) */
+    assert(!hint_is("POLYPHONY OFF DURING PLAYBACK") && !hint_is("MONO: SEQUENCER RUNNING"));   /* the cue is gone (owner, 23 Nov 2026) */
     ticks(200); assert(!br_poly_mode_active());
     tap(BTN_PLAY); ticks(20); assert(!br_playing);
     ticks(200); assert(!br_poly_mode_active());          /* keys still held */

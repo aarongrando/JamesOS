@@ -7,6 +7,10 @@ import time
 import rtmidi
 import fm1_install
 
+def _base(name):
+    """a port name without the index this adapter appends"""
+    return re.sub(r' \[index \d+\]$', '', name)
+
 class IndexedLink:
     def __init__(self, backend, name, index, output_index):
         self.backend, self.name = backend, name
@@ -27,7 +31,10 @@ class IndexedLink:
             self.q.put(message)
     @property
     def lost(self):
-        return self.name not in self.backend.input_names()
+        # The index in the name moves when another unit comes or goes, while this endpoint stays open, so
+        # the link counts as lost only when no port of its name is left at all.
+        base = _base(self.name)
+        return not any(_base(n) == base for n in self.backend.input_names())
     def send(self, packet):
         try:
             self.out.send_message(list(packet))

@@ -6,11 +6,13 @@
  * get the current timer timestamp; song position is forwarded for the same
  * fail-closed handling as USB. Other system messages and SysEx are ignored. */
 #include "../hal/fm1_uart.h"   /* registers; relative, so the host tests find it too */
+#include "midi_sensing.h"
 
 #define UM_RING 128u
 static volatile uint8_t um_ring[UM_RING] __attribute__((aligned(16)));
 static volatile uint32_t midi_in_overflow;
 static volatile uint32_t uart_midi_paused;
+static br_midi_sensing_t br_midi_sensing;          /* Active Sensing (midi_sensing.h) */
 static struct {
     uint32_t rd, pend;
     volatile uint32_t bytes, drops, msgs;          /* TIMER5 writes; read-only CDC diagnostics */
@@ -43,6 +45,7 @@ static int uart_midi_enqueue(uint32_t pkt)
 static void um_byte(uint32_t b)
 {
     if (b >= 0xF8u) {
+        if (b == 0xFEu) { br_midi_sensing.on = 1u; return; }   /* Active Sensing: this sender says when it is gone */
         if (b == 0xF8u || b == 0xFAu || b == 0xFBu || b == 0xFCu) {
             if (uart_midi_enqueue(0xFu | b << 8))
                 um.msgs++;
@@ -81,6 +84,7 @@ static void um_byte(uint32_t b)
 
 static void uart_midi_take(uint32_t n)
 {
+    if (n) br_midi_sensing_rx(&br_midi_sensing, fm1_ms, 0);
     um.pend += n;
     if (um.pend > UM_RING) {
         um.drops += um.pend - UM_RING;
@@ -101,4 +105,5 @@ static void uart_midi_poll(void)                   /* TIMER5 ISR, same context a
 {
     if (uart_midi_paused) return;
     uart_midi_take(fm1_uart1_rx_take());
+    if (!um.pend) br_midi_sensing_check(&br_midi_sensing, fm1_ms);   /* nothing left to read: the wire is silent */
 }

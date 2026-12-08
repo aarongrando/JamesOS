@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Compare real four-way kit finalizer jobs with the single-key path off/on."""
+"""Compare real four-way kit finalizer jobs with the single-key path off/on.
+
+Only the fusion-only build (BR_AUDIO_FUSION_ONLY_BUILD=1, what both products are) is run. With the
+switch off, br_audio_source_graph_layout is compiled to refuse every graph, so a joined partial
+frame cannot be accepted there and this fixture has nothing to compare."""
 import argparse
 from pathlib import Path
 import platform
@@ -42,10 +46,8 @@ def main():
                         '-o', str(planner)], cwd=ROOT, stdout=log,
                        stderr=subprocess.STDOUT, check=True)
         linker = '-Wl,-dead_strip' if platform.system() == 'Darwin' else '-Wl,--gc-sections'
-        for fusion_only in (1, 0):
+        for fusion_only in (1,):
             config = [f'-DBR_AUDIO_FUSION_ONLY_BUILD={fusion_only}']
-            if not fusion_only:
-                config += ['-DBR_FX_MASTER_FRAME_INLINE_FINISH=0', '-DBR_FX_FINISH_MASTER_STREAM=0']
             for value in (0, 1):
                 subprocess.run(['c++', '-x', 'c', *FLAGS, *INCLUDES, *config,
                                 f'-DBR_AUDIO_KIT_FINALIZE_SINGLE_KEY={value}',
@@ -53,7 +55,7 @@ def main():
                                 str(planner), *map(str, objects), linker,
                                 '-o', str(out / f'test_{fusion_only}_{value}')], cwd=ROOT,
                                stdout=log, stderr=subprocess.STDOUT, check=True)
-    for fusion_only in (1, 0):
+    for fusion_only in (1,):
         for kit in (76,):
             for lane in range(4):
                 for pattern in (0, 1):
@@ -70,8 +72,7 @@ def main():
                         if outputs[0] != outputs[1]:
                             raise SystemExit(f'single-key differential mismatch: fusion={fusion_only} case={case}')
                     print(f'PASS fusion={fusion_only} kit={kit} lane={lane} pattern={pattern}, clean and poisoned')
-    print('single-key finalizer: PCM/key reference and baseline/candidate frames match, '
-          'including pipeline fallback')
+    print('single-key finalizer: PCM/key reference and baseline/candidate frames match')
 
 
 if __name__ == '__main__':

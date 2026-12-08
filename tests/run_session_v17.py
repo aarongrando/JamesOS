@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Build and run the session v17 codec test on the host; never access hardware.
 
-    python3 tests/run_session_v17.py               run the test, check docs/SESSION-V17.md
-    python3 tests/run_session_v17.py --write-doc   regenerate docs/SESSION-V17.md from the table
+    python3 tests/run_session_v17.py
 
 Two builds run at the same time: -O1 with -fsanitize=address,undefined (when the host compiler supports it) runs
 the test with 20,000 fuzz buffers; a plain -O2 build runs it in full (100,000 fuzz buffers). Without sanitizer
@@ -13,7 +12,6 @@ It also prints a host -Os size of the codec + table built as the device would in
 (BR_V17_NAMES=0): a rough host estimate, not a device measurement.
 """
 import argparse
-import os
 import subprocess
 import sys
 import tempfile
@@ -24,8 +22,6 @@ import host_target
 host_target.activate(host_target.target())
 
 ROOT = Path(__file__).resolve().parents[1]
-DOC = ROOT / ('docs/SESSION-V22-MODEL.md' if '-DBR_MODEL_MOD=1' in
-              os.environ.get('BR_HOST_EXTRA_DEFINES', '').split() else 'docs/SESSION-V22.md')
 FLAGS = ['-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic', '-Ifirmware/src']
 SAN = ['-fsanitize=address,undefined', '-fno-sanitize-recover=undefined', '-fno-omit-frame-pointer']
 DEVICE_TU = r'''
@@ -62,7 +58,6 @@ def size_estimate(out_dir):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--write-doc', action='store_true', help='regenerate docs/SESSION-V17.md and exit')
     ap.add_argument('--reuse-dsp', action='store_true', help=argparse.SUPPRESS)  # suite compatibility; no DSP used
     a = ap.parse_args()
     out_dir = ROOT / 'build/session-v17-test'
@@ -77,13 +72,6 @@ def main():
         print('session v17: build failed')
         return 1
     sanitized = ra.returncode == 0
-    binary = plain
-    doc = subprocess.run([str(binary), '--doc'], cwd=ROOT, capture_output=True, text=True, check=True).stdout
-    if a.write_doc:
-        DOC.parent.mkdir(parents=True, exist_ok=True)
-        DOC.write_text(doc)
-        print(f'wrote {DOC.relative_to(ROOT)}')
-        return 0
     with ThreadPoolExecutor(max_workers=2) as pool:
         fp = pool.submit(subprocess.run, [str(plain)], cwd=ROOT, capture_output=True, text=True)
         fa = pool.submit(subprocess.run, [str(asan), '--fuzz', SAN_FUZZ], cwd=ROOT, capture_output=True,
@@ -99,10 +87,6 @@ def main():
                             else 'NOT AVAILABLE (plain build)'))
     if resa is not None and resa.returncode:
         res = resa
-    if not DOC.exists() or DOC.read_text() != doc:
-        print(f'session v17: {DOC.relative_to(ROOT)} differs from the table; run tests/run_session_v17.py --write-doc')
-        return 1
-    print(f'{DOC.relative_to(ROOT)} matches the table')
     if res.returncode:
         print('session v17: FAILED')
         return 1

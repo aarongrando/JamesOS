@@ -45,5 +45,38 @@ int main(void) {
  fm1_in.notes=0; br_app_tick(); audio();
  assert(br_live_count[0]==1 && br_live_notes[0][0].count==1);
  br_midi(0x80,53,0); audio(); assert(br_live_count[0]==0);
+ /* Two note-ons of one MIDI note before its note-offs: the first strike ends when the second begins,
+    and nothing stays held when both note-offs have come. */
+ br_engine_part_off(0); audio();
+ br_midi(0x90,60,80); audio(); br_midi(0x90,60,80); audio();
+ assert(br_live_count[0]==1 && br_live_notes[0][0].count==1);
+ br_midi(0x80,60,0); audio(); br_midi(0x80,60,0); audio();
+ assert(br_live_count[0]==0);
+ /* A MIDI note whose note-off never came: the next press of that key ends it, and its own note-off ends the press. */
+ br_midi(0x90,61,80); audio();
+ br_midi(0x90,61,80); audio(); br_midi(0x80,61,0); audio();
+ assert(br_live_count[0]==0);
+ br_midi(0x90,61,80); audio(); br_midi(0x80,61,0); audio();
+ assert(br_live_count[0]==0);
+ /* HOLD: a key pressed again while another key is down must not leave a hold behind when HOLD goes off. */
+ br_ui.page=BR_PAGE_HOME; br_ui.part=0; br_arp_on=0; br_hold_on=1;
+ br_key_down(0,1); audio(); br_key_down(2,1); audio(); br_key_up(2); audio();
+ br_key_down(2,1); audio(); br_key_up(2); audio(); br_key_up(0); audio();
+ br_hold_toggle(); audio();
+ assert(!br_hold_on && br_live_count[0]==0);
+ /* A MIDI note that sounds, then ARP is switched on and the same note is struck again without a
+    note-off in between: the two note-offs must leave no voice sounding and nothing in the arpeggiator. */
+ br_ui.part=0; assert(!br_arp_on);
+ br_midi(0x90,57,80); audio(); assert(br_live_count[0]==1);
+ br_arp_toggle(); assert(br_arp_on);
+ br_midi(0x90,57,80); audio(); assert(br_arp_keys[0].count==1);
+ br_midi(0x80,57,0); audio();
+ br_midi(0x80,57,0); audio();
+ assert(br_arp_keys[0].count==0);
+ assert(br_live_count[0]==0);
+ /* A note that only ever went to the arpeggiator still leaves it on its note-off, and sounds no voice. */
+ br_midi(0x90,59,80); audio(); assert(br_arp_keys[0].count==1 && br_live_count[0]==0);
+ br_midi(0x80,59,0); audio(); assert(br_arp_keys[0].count==0 && br_live_count[0]==0);
+ br_arp_toggle(); assert(!br_arp_on);
  puts("PASS: mono last-note priority, duplicates, reset, MIDI and keyboard"); return 0;
 }

@@ -269,6 +269,23 @@ int main(void)
     br_midi_channels[0] = 0u; pad_up(2);
     br_part[0].sound.voice_mode = 2u; assert(wait_poly(1u, 4000u));
 
+    /* 11b. The sequencer plays (owner, 5 Dec 2026): a POLY track still sounds the whole chord, each note on a
+     * voice of its own; the key's release ends them all. */
+    clear();
+    tap(BTN_PLAY); ticks(20); assert(br_playing && !br_poly_mode_active());
+    br_chord_voice_room = 7u;                            /* the room the device foreground would give */
+    pad_down(2);
+    keys(K(7)); ticks(12);
+    assert((*br_chord_at(7u, 0u)).n == 3u && ((*br_chord_at(7u, 0u)).flags & BR_CHORD_SYNTH_ALL));
+    { uint32_t extra = 0u;
+      for (uint32_t v = 0u; v < BR_CHORD_VOICES; ++v) extra += br_chord_voice[v].part == 0u;
+      if (br_live_count[0] != 3u || extra != 2u) fprintf(stderr, "live %u extra %u ready %u room %u\n", br_live_count[0], extra, br_poly_live_ready(0u), br_chord_voice_room);
+      assert(br_live_count[0] == 3u && extra == 2u); }
+    keys(0u); ticks(12); assert(br_live_count[0] == 0u);
+    pad_up(2);
+    tap(BTN_PLAY); ticks(20); assert(!br_playing && wait_poly(1u, 8000u));
+    printf("the whole chord while the sequencer plays ok\n");
+
     /* 12. Track change and Chord mode off let every chord go. */
     clear();
     pad_down(2); keys(K(7)); assert(sounding() == 3u);

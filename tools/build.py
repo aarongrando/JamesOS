@@ -58,7 +58,6 @@ BRAIDS_CPP = [
 APP_C = [FW / "src" / "audio_fixed8_plan_unit.c"]
 PATTERN_TARGET_EXPERIMENT = False
 PATTERN_DEVICE_CANDIDATE = False
-PATTERN_NAMESPACE_TARGET_EXPERIMENT = False
 PATTERN_PROJECT_UI_TARGET_EXPERIMENT = False
 POLY_RECORDED = False               # FM-1 with polyphony: build-settings.json records "polyphony": true
 POLY_SIZE_CONSTRAINED = False       # = firmware/product.h BR_POLY_SIZE_CONSTRAINED (FM-1 with polyphony)
@@ -112,7 +111,7 @@ TARGETS = {
         "product_define": "BR_PRODUCT_ID_FM1",     # -DBR_PRODUCT=..., see firmware/product.h
         "identity_prefix": "FM-1_",                 # --product must be prefix + digits
         "default_product": "FM-1_9261389",          # private hybrid source/FX scheduling diagnostic
-        "version": "1.0",
+        "version": "1.0.1",
         "package_name": "fm1-braids-plaits-{version}.fwsc",
         "release_package_name": "fm1-braids-plaits-{release}.fwsc",
         "app_slot": 0x8DFBC,                        # = XIP LENGTH in firmware/app.ld
@@ -133,7 +132,7 @@ TARGETS = {
         "product_define": "BR_PRODUCT_ID_SMK37",
         "identity_prefix": "SMK-37 Pro_",
         "default_product": "SMK-37 Pro_9650001",  # JamesOS-K prefix 965, four-digit build number
-        "version": "1.0",
+        "version": "1.0.1",
         "package_name": "JamesOS-K-SMK-37-Pro.fwsc",
         "release_package_name": "JamesOS-K-SMK-37-Pro-{release}.fwsc",
         "app_slot": 0x97400,                        # XIP LENGTH substituted into app.ld
@@ -556,10 +555,6 @@ def build_app(optimization, dsp_optimization):
     extra_link = (["-u", "fm1_project_adapter_save", "-u", "fm1_project_adapter_load",
                    "-u", "br_ps_target_project_begin", "-u", "br_ps_target_project_end", "-u", "br_ps_target_project_store"]
                   if PATTERN_TARGET_EXPERIMENT and not PATTERN_DEVICE_CANDIDATE else [])
-    if PATTERN_NAMESPACE_TARGET_EXPERIMENT:
-        for symbol in ("pns_provision", "pns_open_pair", "pns_rotate", "pns_recover_rotation",
-                       "pns_retire_peer", "pns_claim", "pns_owned", "pns_revoke_erase", "pns_sha256_digest"):
-            extra_link.extend(("-u", symbol))
     tc("pi32v2/bin/ld", "--gc-sections", *extra_link, "-e", "_start", "-T", app_linker_script(), OUT / "crt0.o", OUT / "fm1_vec.o",
        OUT / "fm1_isr.o", OUT / "dinghy.o", OUT / "instrument_audio_unit.o",
        *(OUT / (src.stem + ".o") for src in APP_C),
@@ -1529,7 +1524,7 @@ def resolved_config(a, capture, polyphony, package_name, packaged, missing):
 
 def main():
     global PRODUCT, VERSION, OUT, GEN, LDR, PATTERN_TARGET_EXPERIMENT
-    global PATTERN_NAMESPACE_TARGET_EXPERIMENT, PATTERN_PROJECT_UI_TARGET_EXPERIMENT, PATTERN_DEVICE_CANDIDATE
+    global PATTERN_PROJECT_UI_TARGET_EXPERIMENT, PATTERN_DEVICE_CANDIDATE
     global TARGET, APP_SLOT, POLY_RECORDED, POLY_SIZE_CONSTRAINED
     ap = argparse.ArgumentParser()
     ap.add_argument("--target", choices=sorted(TARGETS), default="fm1",
@@ -1571,14 +1566,8 @@ def main():
                     help="REMOVED: the build without polyphony was retired (29 Nov 2026); this flag is an error")
     ap.add_argument("--pattern-target-experiment", action="store_true",
                     help="build-only unshippable pattern owner RAM/link experiment")
-    ap.add_argument("--pattern-namespace-target-experiment", action="store_true",
-                    help="force-link namespace prototype; never provision or install")
     ap.add_argument("--pattern-project-ui-target-experiment", action="store_true",
                     help="link gated, policy-unbound project UI; never install")
-    ap.add_argument("--pattern-provision-target-experiment", action="store_true",
-                    help="link unbound provisioning protocol for offline tests; never install")
-    ap.add_argument("--pattern-provisional-pin", type=Path,
-                    help="private provisional identity pin for gated link-only build")
     ui_opt = ap.add_mutually_exclusive_group()
     ui_opt.add_argument("--ui-hd", action="store_true",
                         help="the HD interface (-DBR_UI_HD=1), the only interface (accepted, changes nothing)")
@@ -1587,9 +1576,7 @@ def main():
     a = ap.parse_args()
     # The instrument build (the "device candidate" of every release since 1.0b) is the default. Only the
     # link-only experiments below ask for something else.
-    if not (a.pattern_target_experiment or a.pattern_namespace_target_experiment or
-            a.pattern_project_ui_target_experiment or a.pattern_provision_target_experiment or
-            a.pattern_provisional_pin):
+    if not (a.pattern_target_experiment or a.pattern_project_ui_target_experiment):
         a.pattern_device_candidate = True
     if a.app_opt is None:
         a.app_opt = "Oz" if a.pattern_device_candidate else "Os"
@@ -1627,7 +1614,6 @@ def main():
     if polyphony:                   # kept on the command line of the instrument build; product.h fixes it at 1
         CFLAGS.append("-DBR_CAP_POLY=1")
     if a.diagnostics == "distribution" and (a.runtime_profile or a.pattern_sector_test or a.pattern_panel_test or
-            a.pattern_namespace_target_experiment or a.pattern_provision_target_experiment or a.pattern_provisional_pin or
             (a.pattern_target_experiment and not a.pattern_device_candidate) or
             (a.pattern_project_ui_target_experiment and not a.pattern_device_candidate)):
         ap.error("distribution diagnostics cannot be combined with profiling or experimental test modes")
@@ -1646,36 +1632,19 @@ def main():
     if a.pattern_panel_test and not a.pattern_device_candidate:
         ap.error("pattern panel test requires a device candidate")
     if a.pattern_device_candidate:
-        if a.pattern_namespace_target_experiment or a.pattern_provision_target_experiment or a.pattern_provisional_pin:
-            ap.error("the instrument build cannot use namespace, provisioning or identity flags")
         if a.app_opt != "Oz" or a.dsp_opt != "O3":
             ap.error("pattern device candidate requires explicit --app-opt Oz and default O3 DSP")
         PATTERN_DEVICE_CANDIDATE = True
         a.pattern_target_experiment = True
         a.pattern_project_ui_target_experiment = True
-    if a.pattern_provisional_pin and not (a.pattern_provision_target_experiment and a.pattern_project_ui_target_experiment):
-        ap.error("provisional pin requires provisioning and project UI experiments")
-    if a.pattern_provisional_pin and (a.app_opt != "Os" or a.dsp_opt != "O3" or a.runtime_profile or a.product != PRODUCT):
-        ap.error("provisional pin requires the default private-build recipe")
-    if a.pattern_provision_target_experiment and not a.pattern_namespace_target_experiment:
-        ap.error("pattern provisioning experiment requires --pattern-namespace-target-experiment")
-    if (a.pattern_namespace_target_experiment or a.pattern_project_ui_target_experiment) and not a.pattern_target_experiment:
-        ap.error("pattern namespace/UI experiments require --pattern-target-experiment")
+    if a.pattern_project_ui_target_experiment and not a.pattern_target_experiment:
+        ap.error("the pattern UI experiment requires --pattern-target-experiment")
     if a.pattern_target_experiment:
         if a.release and not PATTERN_DEVICE_CANDIDATE:
             ap.error("pattern target experiment cannot be a release")
         PATTERN_TARGET_EXPERIMENT = True
         out_name = "pattern-device-candidate" if PATTERN_DEVICE_CANDIDATE else "pattern-target-experiment"
         OUT = SRC / "build" / (out_name + ("-distribution" if a.diagnostics == "distribution" else ""))
-        if a.pattern_provisional_pin:
-            # The generated header, preprocessed compiler output and binary
-            # contain the per-build secret. Never reuse public build outputs.
-            os.umask(0o077)
-            private_root = SRC / "build" / "pattern-private"
-            private_root.mkdir(mode=0o700, parents=True, exist_ok=True)
-            if private_root.is_symlink() or not private_root.is_dir() or private_root.stat().st_mode & 0o077:
-                raise SystemExit("private pattern build directory is not private")
-            OUT = Path(tempfile.mkdtemp(prefix="fm1-", dir=private_root))
         GEN = OUT / "gen"
         LDR = OUT / "loader"
         CFLAGS.extend(["-DFM1_PATTERN_TARGET=1", "-DFM1_PATTERN_AUDIO_IRQ=1",
@@ -1696,29 +1665,12 @@ def main():
             # (firmware/product.h). The sizing diagnostic stays an option and needs no further source.
             APP_C.append(FW / "src" / "project_delete_gate.c")
             APP_C.append(FW / "src" / "project_delete_protocol.c")
-        if a.pattern_namespace_target_experiment:
-            PATTERN_NAMESPACE_TARGET_EXPERIMENT = True
-            CFLAGS.append("-DFM1_PATTERN_NAMESPACE_TARGET_EXPERIMENT=1")
-            APP_C.extend(FW / "src" / name for name in ("pattern_namespace.c", "pattern_namespace_sha256.c", "pattern_journal_gate.c"))
-            if not PATTERN_DEVICE_CANDIDATE:
-                APP_C.append(FW / "src" / "pattern_sha256.c")
-        if a.pattern_provision_target_experiment:
-            CFLAGS.append("-DFM1_PATTERN_PROVISION_EXPERIMENT=1")
-            APP_C.append(FW / "src" / "pattern_provision_protocol.c")
-        if a.pattern_provisional_pin:
-            from fm1_pattern_identity import write_header
-            from fm1_pattern_provision import ProvisionError
-            try:
-                write_header(a.pattern_provisional_pin, GEN, SRC)
-            except ProvisionError as exc:
-                raise SystemExit(f"provisional identity: {exc}")
-            CFLAGS.extend(["-DFM1_PATTERN_IDENTITY_PINNED=1", "-I"+str(GEN.relative_to(SRC))])
         if a.pattern_project_ui_target_experiment:
             PATTERN_PROJECT_UI_TARGET_EXPERIMENT = True
             CFLAGS.append("-DFM1_PATTERN_PROJECT_TARGET=1")
             if not PATTERN_DEVICE_CANDIDATE:
                 APP_C.append(FW / "src" / "pattern_project_target_bridge.c")
-    if TARGET["out_suffix"] and not a.pattern_provisional_pin:
+    if TARGET["out_suffix"]:
         suffix = TARGET["out_suffix"]
         OUT = OUT / suffix if OUT == SRC / "build" else OUT.parent / (OUT.name + "-" + suffix)
         GEN = OUT / "gen"
@@ -1823,13 +1775,6 @@ def main():
         print("  FAIL ", e)
     if errors:
         raise SystemExit("build: checks failed")
-    if a.pattern_provisional_pin:
-        try:
-            write_header(a.pattern_provisional_pin, GEN, SRC)
-        except ProvisionError as exc:
-            for filename in ("dinghy.elf", "dinghy.bin", "dinghy.dis", "dinghy.symbols"):
-                (OUT / filename).unlink(missing_ok=True)
-            raise SystemExit(f"provisional identity: source changed during build: {exc}")
     if PATTERN_TARGET_EXPERIMENT and not PATTERN_DEVICE_CANDIDATE:
         print("pattern target experiment: link/check only; no installable package generated")
         return

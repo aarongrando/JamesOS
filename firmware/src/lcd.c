@@ -7,7 +7,6 @@
  * while the last strip of a frame goes out. */
 /* pins and SPI1: hal/fm1_lcd_hw.h (SMK-37 Pro: other pins, and the RGB pad LEDs below, BR_CAP_PADS) */
 #include "../product.h"
-#include "ui_timing_diag.h"            /* diagnostic builds only (BR_UI_TIMING_DIAG); else nothing */
 /* The SPI write clock is lsb / (LCD_BAUD + 1), lsb = 60 MHz (4 = 12 MHz; FM1_PADLED_BAUD 8 = 6.67 MHz):
  *   LCD_BAUD 4: 12 MHz, 1.5 MB/s, a 240 x 240 screen in 77 ms  (the default)
  *   LCD_BAUD 3: 15 MHz, 1.9 MB/s, 61 ms   (the ST7789V's rated serial write cycle, 66 ns: about 15 MHz)
@@ -25,21 +24,17 @@ static void lcd_sync(void)          /* finish the running transfer (before touch
 {
     if (!lcd_busy)
         return;
-    BR_UIT_LCD_BEGIN();
     fm1_lcd_wait();
     fm1_lcd_deselect();
     lcd_busy = 0;
-    BR_UIT_LCD_END();
 }
 
 static void lcd_cmd(uint8_t c)
 {
     lcd_sync();
-    BR_UIT_LCD_BEGIN();
     fm1_lcd_send_cmd(c);
     fm1_lcd_wait();
     fm1_lcd_deselect();
-    BR_UIT_LCD_END();
 }
 
 static void lcd_data(const void *p, uint32_t n)
@@ -47,10 +42,8 @@ static void lcd_data(const void *p, uint32_t n)
     if (!n)
         return;                    /* SPI_CNT = 0 never completes */
     lcd_sync();
-    BR_UIT_LCD_BEGIN();
     fm1_lcd_send_data(p, n);
     lcd_busy = 1;                  /* completed by lcd_sync */
-    BR_UIT_LCD_END();
 }
 
 static void lcd_window(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
@@ -83,7 +76,6 @@ static void lcd_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)
     if (y + h > 240u)
         h = 240u - y;
     lcd_sync();
-    BR_UIT_LCD_BYTES(w * h * 2u);
     k = 240u / w * w;                       /* whole rows per transfer (narrow fills: one DMA) */
     for (i = 0; i < k; i++)
         lcd_fillbuf[i] = (uint16_t)sw;
@@ -99,7 +91,6 @@ static void lcd_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint1
 {
     if (!w || !h)
         return;
-    BR_UIT_LCD_BYTES(w * h * 2u);
     lcd_window(x, y, x + w - 1u, y + h - 1u);
     lcd_data(px, w * h * 2u);
 }

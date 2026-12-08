@@ -14,7 +14,7 @@
  *         14 an M field saturated, 15 FX meter enabled
  *   8 u16 jobs: bit j (0..11) = job j ran on CPU1; bits 12..15 = job count (max 15)
  *  10 i16 block period error: (stamp0 - previous stamp0 - half budget) >> 2, saturating (IRQ entry jitter)
- *  12 u16 LCD bytes sent since the previous block (BR_UI_TIMING_DIAG builds, else 0)
+ *  12 u16 LCD bytes sent since the previous block (always 0: the diagnostic that counted them was removed)
  *  14 T   LCD ticks (waiting on / starting transfers) since the previous block (likewise)
  *  16 M x12  CPU0 control spans: start->engine entry, comp_key clear, first build loop, clock+events,
  *            pattern+transport, arp+seq, second build pass, sends/level/comp/kit controls, FX prepare,

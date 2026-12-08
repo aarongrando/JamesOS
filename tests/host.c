@@ -28,6 +28,12 @@
 #define HALF_FRAMES FM1_AUDIO_HALF_FRAMES
 
 static volatile uint32_t fm1_ms;
+#if BR_CAP_DIN_MIDI
+/* The MIDI in jack's Active Sensing (midi_sensing.h): a test says when a byte arrives on the wire. */
+#include "../firmware/src/midi_sensing.h"
+static br_midi_sensing_t br_midi_sensing;
+static void host_sensing_byte(uint8_t b) { br_midi_sensing_rx(&br_midi_sensing, fm1_ms, b == 0xFEu); }
+#endif
 static int32_t host_battery_raw = 600; /* deterministic full-battery preview */
 static int32_t fm1_battery_level(void) { return fm1_battery_bars_from_adc(host_battery_raw); }
 static struct { uint32_t notes, buttons; } fm1_in;
@@ -109,7 +115,6 @@ static void lcd_sync(void) {}
 static void lcd_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)
 {
     uint32_t i, j;
-    BR_UIT_LCD_BYTES((x < 240u && y < 240u) ? (x + w > 240u ? 240u - x : w) * (y + h > 240u ? 240u - y : h) * 2u : 0u);
     for (j = y; j < y + h && j < 240u; j++)
         for (i = x; i < x + w && i < 240u; i++)
             fb[j * 240u + i] = c;
@@ -121,7 +126,6 @@ static void lcd_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint1
 {
     uint32_t i, j;
     if (x + w > 240u || y + h > 240u) { fprintf(stderr, "out of bounds blit %u %u %u %u\n", x,y,w,h); abort(); }
-    BR_UIT_LCD_BYTES(w * h * 2u);
 #ifdef UI_CUE_FLICKER_TEST
     if (y < 216u && y + h > 216u) ++host_blits_cross_cue;
     if (y == 216u && h == 24u) ++host_cue_blits;

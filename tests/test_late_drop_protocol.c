@@ -33,7 +33,7 @@ int main(void)
     uint8_t page = 0u;
     br_app_init();
     /* The audio load counters answer at every build level. */
-    assert(fm1_app_command(0x60u, 0, 0u, reply, &n) && n == 40u);
+    assert(fm1_app_command(0x60u, 0, 0u, reply, &n) && n == 44u);
     assert(fm1_app_command(0x61u, body, 4u, reply, &n) && n == 1u);
     br_playing = 1u;
     br_audio_late_drop_count = 4u;

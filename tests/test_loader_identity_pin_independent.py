@@ -13,7 +13,8 @@ class Device:
 u = fm.Updater(None)
 writes = []
 u.write = lambda device, image, step: writes.append(device.id.text)
-u.verify = lambda product, step: product
+u.verify = lambda product, step, *rest, **kw: product
+u.census = lambda model, skip=None, steady=True: []       # no other unit connected (Updater(None) has no backend)
 old = Device('ota-FM-1_900', 'ota-FM-1')
 try:
     u.install(old, b'x', 'FM-1_9261904', 'ota-FM-1_904')

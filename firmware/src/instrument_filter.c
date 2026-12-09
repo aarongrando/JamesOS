@@ -146,9 +146,19 @@ static int32_t br_filter_ladder_mul(int32_t g, int32_t x)
 
 /* Control 0..62 -> stage gain: the table places the resonance-0 -3 dB point
  * geometrically from 20 Hz to the top of the rate (tools/gen_filter_ladder.py). */
-static int32_t br_filter_ladder_target(uint32_t control)
+/* Between two positions: `fine`/256 of the way to the next table entry (-128..127; nothing past either end of
+ * the table). The entries are 1/6 octave apart, so the straight line between them is within 3 cents of the
+ * geometric curve. Fine 0 is the table entry itself. */
+static int32_t br_filter_target_fine(const int32_t *table, uint32_t i, int32_t fine)
 {
-    return br_filter_ladder_g[control];
+    int32_t g = table[i];
+    if (fine > 0 && i < 62u) g += ((table[i + 1u] - g) >> 8) * fine;
+    else if (fine < 0 && i) g += ((g - table[i - 1u]) >> 8) * fine;
+    return g;
+}
+static int32_t br_filter_ladder_target(uint32_t control, int32_t fine)
+{
+    return br_filter_target_fine(br_filter_ladder_g, control, fine);
 }
 
 /* Resonance 0..127 -> a value interpolated linearly between nodes at
@@ -275,12 +285,12 @@ BR_FILTER_INLINE int32_t br_filter_ladder_poles(int32_t u, int32_t g, int32_t po
 /* Low-pass controls, and the fade out of a low-pass to dry (before bypass or a
  * high-pass). The ladder (re)starts from f->low (the dry signal after bypass,
  * the low-pass part of the outgoing high-pass) whenever it enters at dry. */
-static int32_t br_filter_ladder(br_filter_t *f, int32_t input, uint32_t control,
-                                uint32_t resonance)
+static int32_t br_filter_ladder_fine(br_filter_t *f, int32_t input, uint32_t control,
+                                     uint32_t resonance, int32_t fine)
 {
     int32_t target_g = f->ladder_g, u, y, *s = f->ladder_s;
     if (resonance > 127u) resonance = 127u;
-    if (control < 63u) target_g = br_filter_ladder_target(control);
+    if (control < 63u) target_g = br_filter_ladder_target(control, fine);
     if (!f->mix || !f->ladder_tick) {
         s[0] = s[1] = s[2] = s[3] = f->low * 2048;
         f->extra_s[0] = f->extra_s[1] = f->low * 2048;
@@ -325,9 +335,9 @@ static int32_t br_filter_ladder(br_filter_t *f, int32_t input, uint32_t control,
  * intermediate fits int32. Silence walks the states to zero. */
 #define BR_FILTER_HP_STATE_LIMIT (1 << 26)
 
-static int32_t br_filter_hp_target(uint32_t position)
+static int32_t br_filter_hp_target(uint32_t position, int32_t fine)
 {
-    return br_filter_hp_g[position];
+    return br_filter_target_fine(br_filter_hp_g, position, fine);
 }
 
 /* Runs only when g or the resonance moves, at most once per 16 samples. */
@@ -397,15 +407,18 @@ BR_FILTER_INLINE int32_t br_filter_hp_poles(int32_t kinv, int32_t dinv, int32_t 
     return hp;
 }
 
+static int32_t br_filter_ladder(br_filter_t *f, int32_t input, uint32_t control, uint32_t resonance)
+{ return br_filter_ladder_fine(f, input, control, resonance, 0); }
+
 /* High-pass controls, and the fade out of a high-pass to dry. Entered at dry,
  * it starts with its low state at the dry signal, so its output starts at 0. */
 static int32_t br_filter_hp(br_filter_t *f, int32_t input, uint32_t control,
-                            uint32_t resonance)
+                            uint32_t resonance, int32_t fine)
 {
     int32_t target_g = f->ladder_g, target_mix = control > 64u ? -32767 : 0;
     int32_t *s = f->ladder_s, hp, low;
     if (resonance > 127u) resonance = 127u;
-    if (control > 64u) target_g = br_filter_hp_target(control - 65u);
+    if (control > 64u) target_g = br_filter_hp_target(control - 65u, fine);
     if (!f->mix) {
         s[0] = s[2] = s[3] = 0;
         f->extra_s[0] = f->extra_s[1] = 0;
@@ -438,12 +451,12 @@ static int32_t br_filter_hp(br_filter_t *f, int32_t input, uint32_t control,
 }
 
 static int32_t br_filter_run(br_filter_t *f, int32_t input, uint32_t control,
-                             uint32_t resonance)
+                             uint32_t resonance, int32_t fine)
 {
     if (control < 63u ? f->mix >= 0 : f->mix > 0)
-        return br_filter_ladder(f, input, control, resonance);
+        return br_filter_ladder_fine(f, input, control, resonance, fine);
     if (control > 64u || f->mix)
-        return br_filter_hp(f, input, control, resonance);
+        return br_filter_hp(f, input, control, resonance, fine);
     if (input > 262144) input = 262144;
     if (input < -262144) input = -262144;
     f->low = input;
@@ -453,7 +466,7 @@ static int32_t br_filter_run(br_filter_t *f, int32_t input, uint32_t control,
 /* Resonance 0 (the engine's path when resonance and key tracking are off). */
 static int32_t br_filter_process(br_filter_t *f, int32_t input, uint32_t control)
 {
-    return br_filter_run(f, input, control, 0u);
+    return br_filter_run(f, input, control, 0u, 0);
 }
 
 static int32_t br_filter_process_controls(br_filter_t *f, int32_t input,
@@ -464,7 +477,7 @@ static int32_t br_filter_process_controls(br_filter_t *f, int32_t input,
 {
     if (control > 127u) control = 127u;
     if (keytrack) control = br_filter_keytrack(control, note, keytrack);
-    return br_filter_run(f, input, control, resonance);
+    return br_filter_run(f, input, control, resonance, 0);
 }
 
 /* ---- Block API ---------------------------------------------------------------------------------------------
@@ -550,24 +563,24 @@ static void br_filter_hp_chunk(br_filter_t *f, int32_t *row, uint32_t n)
 }
 
 static __attribute__((noinline)) void br_filter_block_run(br_filter_t *f, int32_t *row, uint32_t n, uint32_t control,
-                                                          uint32_t resonance)
+                                                          uint32_t resonance, int32_t fine)
 {
     int32_t target_g;
     if (resonance > 127u) resonance = 127u;
     /* Settle first: until the mix has reached its end value, one sample at a time. */
     if (control < 63u) {
         while (n && !(f->mix == 32767 && f->ladder_tick)) {
-            *row = br_filter_run(f, *row, control, resonance);
+            *row = br_filter_run(f, *row, control, resonance, fine);
             ++row; --n;
         }
     } else if (control > 64u) {
         while (n && !(f->mix == -32767 && f->ladder_tick)) {
-            *row = br_filter_run(f, *row, control, resonance);
+            *row = br_filter_run(f, *row, control, resonance, fine);
             ++row; --n;
         }
     } else {
         while (n && f->mix) {
-            *row = br_filter_run(f, *row, control, resonance);
+            *row = br_filter_run(f, *row, control, resonance, fine);
             ++row; --n;
         }
         /* Bypass: the clamp and the restart point for the next low-pass. */
@@ -580,7 +593,7 @@ static __attribute__((noinline)) void br_filter_block_run(br_filter_t *f, int32_
         if (n) f->low = row[n - 1u];
         return;
     }
-    target_g = control < 63u ? br_filter_ladder_target(control) : br_filter_hp_target(control - 65u);
+    target_g = control < 63u ? br_filter_ladder_target(control, fine) : br_filter_hp_target(control - 65u, fine);
     while (n) {
         uint32_t c;
         if (f->ladder_tick == 1u) { /* this sample is a tick: update, then 15 more on the same coefficients */
@@ -606,9 +619,9 @@ static __attribute__((noinline)) void br_filter_block_run(br_filter_t *f, int32_
  * restart point f->low is that zero output. The row is tested first, so a signal ends the test at its first sample.
  * br_filter_block_run is a separate function so that its loops are compiled as before. */
 static __attribute__((noinline)) void br_filter_block_silent(br_filter_t *f, uint32_t n, uint32_t control,
-                                                             uint32_t resonance)
+                                                             uint32_t resonance, int32_t fine)
 {
-    int32_t target_g = control < 63u ? br_filter_ladder_target(control) : br_filter_hp_target(control - 65u);
+    int32_t target_g = control < 63u ? br_filter_ladder_target(control, fine) : br_filter_hp_target(control - 65u, fine);
     if (resonance > 127u) resonance = 127u;
     while (n) {
         uint32_t c;
@@ -631,15 +644,19 @@ static __attribute__((noinline)) void br_filter_block_silent(br_filter_t *f, uin
 #ifndef BR_IDLE_SKIP_FILTER_BYPASS
 #define BR_IDLE_SKIP_FILTER_BYPASS 1
 #endif
-static void br_filter_block(br_filter_t *f, int32_t *row, uint32_t n, uint32_t control,
-                            uint32_t resonance)
+/* A control with a fraction of a position for the block functions: bits 0..7 the position 0..127, bits 8..15 the
+ * fraction in 1/256 of a position (-128..127). A plain 0..127 control is the position alone. */
+#define BR_FILTER_FINE(control, fine) ((uint32_t)(control) | (uint32_t)(uint8_t)(fine) << 8)
+
+static void br_filter_block_fine(br_filter_t *f, int32_t *row, uint32_t n, uint32_t control,
+                                 uint32_t resonance, int32_t fine)
 {
     uint32_t k = 0u;
     while (k < n && !row[k]) ++k;
     if (n && k == n && f->ladder_tick &&
         (control < 63u ? f->mix == 32767 && !(f->ladder_s[2] | f->ladder_s[3]) : control > 64u && f->mix == -32767) &&
         !(f->ladder_s[0] | f->ladder_s[1] | f->extra_s[0] | f->extra_s[1])) {
-        br_filter_block_silent(f, n, control, resonance);
+        br_filter_block_silent(f, n, control, resonance, fine);
         return;
     }
     /* Neutral (63/64) with the mix at 0 and a silent row: the bypass of br_filter_block_run clamps every sample
@@ -648,13 +665,19 @@ static void br_filter_block(br_filter_t *f, int32_t *row, uint32_t n, uint32_t c
         f->low = 0;
         return;
     }
-    br_filter_block_run(f, row, n, control, resonance);
+    br_filter_block_run(f, row, n, control, resonance, fine);
+}
+static void br_filter_block(br_filter_t *f, int32_t *row, uint32_t n, uint32_t control, uint32_t resonance)
+{
+    br_filter_block_fine(f, row, n, control & 255u, resonance, (int8_t)(control >> 8));
 }
 
 static void br_filter_block_controls(br_filter_t *f, int32_t *row, uint32_t n, uint32_t control,
                                      uint32_t resonance, uint32_t keytrack, uint32_t note)
 {
+    int32_t fine = (int8_t)(control >> 8);
+    control &= 255u;
     if (control > 127u) control = 127u;
     if (keytrack) control = br_filter_keytrack(control, note, keytrack);
-    br_filter_block(f, row, n, control, resonance);
+    br_filter_block_fine(f, row, n, control, resonance, fine);
 }

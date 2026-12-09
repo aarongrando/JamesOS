@@ -105,8 +105,8 @@ int main(void)
     }
     br_ui.screen[BR_PAGE_MIX]=2u; br_midi_clock_enabled=0u;
     { br_control_t c=br_control(2u); assert(!strcmp(c.label,"CLOCK SOURCE") && !strcmp(c.text,"OFF")); }
-    br_control_turn(2u,1);
-    { br_control_t c=br_control(2u); assert(br_midi_clock_enabled && !strcmp(c.text,"USB/MIDI")); }
+    br_control_turn(2u,2);   /* past CLOCK (the tempo only) to CLOCK/PLAY */
+    { br_control_t c=br_control(2u); assert(br_midi_clock_enabled && !br_midi_clock_hand && !strcmp(c.text,"CLK/PLAY")); }
     br_ui.screen[BR_PAGE_MIX]=8u;
     /* Capture a clean MIDI 2 page and compare the incremental 1 -> 2
      * transition. Verify every lane label and knob badge has visible ink. */

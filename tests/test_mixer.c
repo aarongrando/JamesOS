@@ -71,7 +71,7 @@ int main(void) {
     assert(!strcmp(br_control(0).label,"BPM"));
     assert(!strcmp(br_control(1).label,"SWING"));
     assert(strcmp(br_control(2).label,"DRUM SNAP"));   /* POLY (or empty without polyphony) */
-    assert(!strcmp(br_control(3).label,"MONITOR"));
+    assert(!strcmp(br_control(3).label, BR_USB_AUDIO_FULL ? "USB AUDIO" : ""));   /* MONITOR is on GLOBAL / FILTER */
     uint32_t mute_before=br_part[br_ui.part].sound.mute;
     br_control_turn(2,1);
     br_control_turn(3,1);

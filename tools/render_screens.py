@@ -4,7 +4,7 @@
 reviews. No hardware is touched.
 
     python3 tools/render_screens.py OUTDIR [--scale 2] [--only name,name] [--target fm1|smk37]
-                                    [--seq2x8 0|1] [--work NAME] [--poly]
+                                    [--seq2x8 0|1] [--work NAME] [--poly] [--pixel-icons 0|1]
 
 Each screen is a small script of button presses and encoder turns, then a screenshot.
 --target smk37 (alias --smk-preview) renders the SMK-37 Pro labels and its screen list
@@ -55,7 +55,7 @@ SCREENS = {
     'p0-glo-0-signal': [('btn', 'glo'), ('keys', 1 << 7)],
     'p0-glo-1': [('btn', 'glo')] * 3,
     'p0-glo-2': GLO_LONG,
-    'p0-glo-2-monitor': GLO_LONG + [('enc', 'knob4', 1)],
+    'p0-glo-1-monitor': [('btn', 'glo')] * 3 + [('enc', 'knob4', 1)],
     'p0-glo-hold-cue': [('btn', 'env'), ('buttons', 1 << 7)],          # GLO held 0.9 s: the long-press cue
     'p0-glo-2-poly-off': GLO_LONG + [('enc', 'knob3', -1)],
     'p0-glo-long-midi-1': GLO_LONG + [('btn', 'glo')],
@@ -407,7 +407,7 @@ static void seqlook_seed_hook(void)
 # implementation has its own tests.
 SMK_BASE = ('p0-sound-0', 'p0-env-0', 'p0-fx-0', 'p0-fx-1', 'p0-fx-3', 'punch-loop', 'punch-echo', 'punch-filter',
             'punch-tremolo', 'dk-seq-0', 'p0-fx-2', 'p0-fx-4', 'p0-glo-0', 'p0-glo-0-signal', 'p0-glo-1', 'p0-glo-2',
-            'p0-glo-2-monitor', 'p0-glo-long-midi-1', 'p0-glo-long-midi-2', 'p0-glo-3', 'p0-glo-4', 'p0-glo-5', 'p0-glo-6', 'p0-seq-0', 'p0-sel-0', 'p0-lfo-0',
+            'p0-glo-1-monitor', 'p0-glo-long-midi-1', 'p0-glo-long-midi-2', 'p0-glo-3', 'p0-glo-4', 'p0-glo-5', 'p0-glo-6', 'p0-seq-0', 'p0-sel-0', 'p0-lfo-0',
             'p0-arp-0', 'p0-edit-2', 'dk-retrig-edit', 'dk-arp-message', 'dk-sound-0', 'dk-kit-solo', 'dk-kit-mute',
             'dk-kit-level', 'dk-sel-0', 'dk-braids', 'dk-plaits', 'dk-80s', 'dk-90s',
             'p0-fx-1-bias-50', 'p0-fx-2-tone-0', 'p0-fx-3-feedback-100', 'p0-fx-4-pre-1-8')
@@ -678,12 +678,18 @@ def main():
     ap.add_argument('--poly', action='store_true', help='FM-1 with polyphony (the POLY switch on TEMPO)')
     ap.add_argument('--smk-preview', action='store_true', help='alias for --target smk37 (SMK-37 Pro labels and all modules)')
     ap.add_argument('--fm1-build', type=int, help='show the specified FM-1 build in the Tempo badge')
+    ap.add_argument('--pixel-icons', choices=('0', '1'), default='',
+                    help='BR_PIXEL_ICONS: 1 the control pictures as pixel art, 0 the HD pictures (default: the firmware default)')
     a = ap.parse_args()
     if a.smk_preview: a.target = 'smk37'
     smk = a.target == 'smk37'
     if a.seq2x8: FLAGS.append('-DBR_SEQ_2X8=' + a.seq2x8)
+    if a.pixel_icons:
+        import os
+        FLAGS.append('-DBR_PIXEL_ICONS=' + a.pixel_icons)
+        os.environ['BR_HOST_EXTRA_DEFINES'] = (os.environ.get('BR_HOST_EXTRA_DEFINES', '') + ' -DBR_PIXEL_ICONS=' + a.pixel_icons).strip()   # (the arranger views build through host_target)
     if a.fm1_build is not None:
-        FLAGS.extend([f'-DFELUCCA_ID="FM-1_967{a.fm1_build}"', '-DAPP_VER="1.0.1"'])
+        FLAGS.extend([f'-DFELUCCA_ID="FM-1_967{a.fm1_build}"', '-DAPP_VER="1.1 PTR"'])
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     work = ROOT / ('build/render-screens' + ('-smk37' if smk else '') + ('-' + a.work if a.work else '')); work.mkdir(parents=True, exist_ok=True)
     binary = work / 'dinghy'

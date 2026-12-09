@@ -34,10 +34,32 @@ int main(void)
 {
     static const event_t prefix[] = {
         {EVENT_INIT, 0u, 0u}, {EVENT_DELAY, 80u, 0u},
+#if BR_PRODUCT_SMK37
         {EVENT_COMMAND, 0x01u, 0u}, {EVENT_DELAY, 150u, 0u},
         {EVENT_COMMAND, 0x11u, 0u}, {EVENT_DELAY, 120u, 0u},
         {EVENT_COMMAND, 0x3au, 0u}, {EVENT_DATA, 1u, 0x55u},
         {EVENT_COMMAND, 0x36u, 0u}, {EVENT_DATA, 1u, 0u},
+#else
+        /* FM-1: M-VAVE's register values in M-VAVE's order (the newer FM-1s' screens need them) */
+        {EVENT_COMMAND, 0x01u, 0u}, {EVENT_DELAY, 150u, 0u},
+        {EVENT_COMMAND, 0x28u, 0u}, {EVENT_DELAY, 100u, 0u},
+        {EVENT_COMMAND, 0x11u, 0u}, {EVENT_DELAY, 120u, 0u},
+        {EVENT_COMMAND, 0xb2u, 0u}, {EVENT_DATA, 5u, 0x0cu},
+        {EVENT_COMMAND, 0xb7u, 0u}, {EVENT_DATA, 1u, 0x56u},
+        {EVENT_COMMAND, 0xbbu, 0u}, {EVENT_DATA, 1u, 0x18u},
+        {EVENT_COMMAND, 0xc0u, 0u}, {EVENT_DATA, 1u, 0x2cu},
+        {EVENT_COMMAND, 0xc2u, 0u}, {EVENT_DATA, 1u, 0x01u},
+        {EVENT_COMMAND, 0xc3u, 0u}, {EVENT_DATA, 1u, 0x1fu},
+        {EVENT_COMMAND, 0xc4u, 0u}, {EVENT_DATA, 1u, 0x20u},
+        {EVENT_COMMAND, 0xc6u, 0u}, {EVENT_DATA, 1u, 0x0fu},
+        {EVENT_COMMAND, 0xd0u, 0u}, {EVENT_DATA, 2u, 0xa6u},
+        {EVENT_COMMAND, 0xe0u, 0u}, {EVENT_DATA, 14u, 0xd0u},
+        {EVENT_COMMAND, 0xe1u, 0u}, {EVENT_DATA, 14u, 0xd0u},
+        {EVENT_COMMAND, 0x36u, 0u}, {EVENT_DATA, 1u, 0u},
+        {EVENT_COMMAND, 0x3au, 0u}, {EVENT_DATA, 1u, 0x55u},
+        {EVENT_COMMAND, 0xe7u, 0u}, {EVENT_DATA, 1u, 0u},
+        {EVENT_COMMAND, 0x51u, 0u}, {EVENT_DATA, 1u, 0xffu},
+#endif
         {EVENT_COMMAND, 0x21u, 0u}, {EVENT_COMMAND, 0x13u, 0u},
         {EVENT_BAUD, 4u, 0u}
     };
@@ -51,9 +73,9 @@ int main(void)
     }
     for (i = 0u; i < event_count; ++i)
         if (events[i].kind == EVENT_DELAY) ++delays;
-    assert(delays == 3u);
+    assert(delays == (BR_PRODUCT_SMK37 ? 3u : 4u));
     assert(events[event_count - 1u].kind == EVENT_COMMAND &&
            events[event_count - 1u].value == 0x29u);
-    puts("LCD startup command order and 80/150/120 ms waits: passed");
+    puts("LCD startup command order and waits: passed");
     return 0;
 }

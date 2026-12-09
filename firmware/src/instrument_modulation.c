@@ -19,7 +19,12 @@ typedef struct {
 #if BR_CAP_WHEELS
     int32_t lfo_rate_wheel[BR_LFOS];     /* SMK-37 mod wheel's push on an LFO RATE (Q8), set by br_build_effective */
 #endif
+    /* What rounding the modulated control to its knob step left over, in 1/256 of a step (-128..127), set by
+     * br_mod_effective beside the rounded value. A consumer that can use it adds it; one that cannot ignores it
+     * and has the value it always had. All zero without modulation. */
+    int8_t fine[4];
 } br_mod_state_t;
+enum { BR_FINE_TIMBRE, BR_FINE_COLOR, BR_FINE_HARMONICS, BR_FINE_FILTER };
 
 enum { BR_MOD_ENV_OFF, BR_MOD_ENV_ATTACK, BR_MOD_ENV_DECAY,
        BR_MOD_ENV_SUSTAIN, BR_MOD_ENV_RELEASE };
@@ -334,13 +339,14 @@ BR_COLD_SIZE static void br_mod_u7_range(uint32_t *value, int32_t delta_q8, int3
 }
 BR_COLD_SIZE static void br_mod_u7(uint32_t *value, int32_t delta_q8)
 { br_mod_u7_range(value, delta_q8, 0, 127); }
-
-/* The filter control is bipolar (0..62 low-pass, 63/64 open, 65..127
- * high-pass). Modulation sweeps through the open center and clamps at the
- * endpoints, without altering the stored control. */
-static void br_mod_filter(uint32_t *value, int32_t delta_q8)
+/* The same value, and what the rounding dropped: value + fine/256 is the unrounded control. */
+BR_COLD_SIZE static int8_t br_mod_u7_fine(uint32_t *value, int32_t delta_q8)
 {
-    br_mod_u7(value, delta_q8);
+    int32_t x = (int32_t)br_mod_clamp_u7(*value) * 256 + delta_q8, whole;
+    x = x < 0 ? 0 : x > BR_MOD_Q8_FULL ? BR_MOD_Q8_FULL : x;
+    whole = (x + 128) >> 8;
+    *value = (uint32_t)whole;
+    return (int8_t)(x - whole * 256);
 }
 
 BR_COLD_SIZE static void br_mod_effective(br_mod_state_t *state, const br_mod_config_t *config,
@@ -388,9 +394,11 @@ BR_COLD_SIZE static void br_mod_effective(br_mod_state_t *state, const br_mod_co
     for (target = 1; target < BR_TARGET_COUNT; ++target)
         amount[target] = amount[target] < -BR_MOD_Q8_FULL ? -BR_MOD_Q8_FULL :
                          amount[target] > BR_MOD_Q8_FULL ? BR_MOD_Q8_FULL : amount[target];
-    br_mod_u7(&sound->timbre, amount[BR_TARGET_TIMBRE]);
-    br_mod_u7(&sound->color, amount[BR_TARGET_COLOR]);
-    br_mod_filter(&sound->filter, amount[BR_TARGET_FILTER]);
+    state->fine[BR_FINE_TIMBRE] = br_mod_u7_fine(&sound->timbre, amount[BR_TARGET_TIMBRE]);
+    state->fine[BR_FINE_COLOR] = br_mod_u7_fine(&sound->color, amount[BR_TARGET_COLOR]);
+    /* The filter control is bipolar (0..62 low-pass, 63/64 open, 65..127 high-pass). Modulation sweeps through
+     * the open center and clamps at the endpoints, without altering the stored control. */
+    state->fine[BR_FINE_FILTER] = br_mod_u7_fine(&sound->filter, amount[BR_TARGET_FILTER]);
     br_mod_u7(&sound->filter_resonance, amount[BR_TARGET_RESONANCE]);
     br_mod_u7(&sound->attack, amount[BR_TARGET_ATTACK]);
     br_mod_u7(&sound->sustain, amount[BR_TARGET_SUSTAIN]);
@@ -422,7 +430,7 @@ BR_COLD_SIZE static void br_mod_effective(br_mod_state_t *state, const br_mod_co
     br_mod_u7(&sound->delay, amount[BR_TARGET_DELAY]);
     br_mod_u7(&sound->reverb, amount[BR_TARGET_REVERB]);
     br_mod_u7(&fx->mod_mix, amount[BR_TARGET_MOD]);
-    br_mod_u7(&sound->plaits_harmonics, amount[BR_TARGET_HARMONICS]);
+    state->fine[BR_FINE_HARMONICS] = br_mod_u7_fine(&sound->plaits_harmonics, amount[BR_TARGET_HARMONICS]);
     br_mod_u7(&sound->plaits_aux, amount[BR_TARGET_OUTPUT]);
     for (i = 0; i < BR_LFOS; ++i) state->lfo_rate_mod[i] = amount[BR_TARGET_LFO1_RATE + i];
     /* 127 units = 24 st, so Q8 units * 12/127 = Q7 semitones (0.78 cent). */

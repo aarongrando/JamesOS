@@ -173,7 +173,7 @@ static br_click_t br_click;
 static br_punch_keys_t br_punch_ks;
 static br_punch_cfg_t br_punch_cfg = BR_PUNCH_CFG_DEFAULTS;
 static br_punch_dsp_t br_punch_dsp;
-static uint8_t br_punch_echo_part;
+static uint8_t br_punch_echo_asked;     /* ECHO is held, or ended with its line still to give back */
 static uint32_t br_punch_return_page, br_punch_return_screen;
 #if BR_PRODUCT_SMK37
 #define BR_PLAY_KEYS 64u /* physical keys plus separate sequencer audition slots */
@@ -422,10 +422,6 @@ static int32_t br_project_diag_knob1,br_project_diag_knob2;
 #if defined(FM1_PATTERN_PANEL_TEST) && FM1_PATTERN_PANEL_TEST
 static uint32_t br_pattern_diag_key;
 #endif
-/* br_engine_init() rebuilds every track's engine in br_dsp. While polyphony is on, its voices lie over that
- * same memory, so whoever is about to rebuild the engines outside the main loop's own transition (a USB
- * project command, a session upload) leaves polyphony first. 0: it could not be left now, do not go on. */
-static int br_poly_before_engine_init(void);
 #ifdef DINGHY_EMULATOR_SAVE
 #include "../../tools/ui_save_emulator.c"
 #elif defined(DINGHY_DEVICE_SAVE_TEST)
@@ -996,7 +992,7 @@ static uint32_t app_audio(int32_t *out, uint32_t n)
         }
         if (!br_cpu1_lost) {
             br_cpu1_lost = 1u;
-            br_poly_user_off = 1u;   /* six voices need both cores: leave, never re-enter */
+            /* polyphony stays: the load balancer gives fewer voices on one core */
             br_diagnostic_disarm();
             br_diagnostic_abort = 3u;
         }
@@ -1141,7 +1137,7 @@ static uint32_t app_audio(int32_t *out, uint32_t n)
         br_tail_stamp[BR_TAIL_FX_START] = start;
 #endif
         br_fx_output_gain_q12 = master_q12;
-        br_fx_output_scale_request = 1u;
+        br_fx_output_scale_request = !fm1_usb_audio_full_now();   /* FULL: CPU0 taps USB before the gain */
         br_fx_output_prescaled = 0u;
 #endif
 #if !BR_AUDIO_FUSION_ONLY_BUILD
@@ -1209,20 +1205,28 @@ static uint32_t app_audio(int32_t *out, uint32_t n)
         /* Punch-in filter and trem work on the finished mix; with no effect held
          * this only notes the state change and costs a few instructions. */
         {
-            uint32_t bpm = br_bpm < BR_BPM_MIN ? BR_BPM_MIN : br_bpm > BR_BPM_MAX ? BR_BPM_MAX : br_bpm;
             uint32_t effect = br_punch_effect;
-            if (effect == BR_PUNCH_ECHO && br_punch_dsp.last != BR_PUNCH_ECHO) {
-                /* Borrow the buffer of the last track with no delay send. */
-                uint32_t p = BR_PARTS;
-                while (p-- > 1u && br_part[p].sound.delay) {}
-                br_punch_echo_part = (uint8_t)p;
-                br_punch_dsp.line = br_fx_echo_line(p, &br_punch_dsp.line_len);
+            /* The engine's quarter note: the tempo, or the MIDI clock's when it leads. */
+            uint32_t quarter = effect ? br_engine_quarter_frames() : 0u;
+            if (effect == BR_PUNCH_ECHO) {
+                /* Borrow a delay line no chord voice holds; when they hold every one, the engine has one
+                 * given up and the echo starts when it comes (br_engine_punch_echo_line). */
+                br_punch_echo_asked = 1u;
+                if (!br_punch_dsp.line) br_punch_dsp.line = br_engine_punch_echo_line(&br_punch_dsp.line_len);
             }
             if (effect) BR_IDLE_OUT_ZERO_CLEAR();   /* the punch effect writes into the buffer */
             {   /* the running effect's mode is the live one, not the settings page's */
                 br_punch_cfg_t live = br_punch_live_cfg(&br_punch_cfg, effect, br_punch_mode);
+                /* Trem follows the sequencer's beat while it plays. */
+                br_punch_dsp.beat_at = effect == BR_PUNCH_TREM && br_playing ?
+                    br_punch_beat_at(br_engine_metro_frames(), quarter, size,
+                                     br_engine_pipeline_mode_get() ? 1u : 0u) : 0u;
                 br_punch_process(&br_punch_dsp, &live, effect,
-                                 out + 2u * off, size, FS * 60u / bpm);
+                                 out + 2u * off, size, quarter);
+            }
+            if (effect != BR_PUNCH_ECHO && br_punch_echo_asked) {   /* the echo ended, its line zeroed above */
+                br_punch_echo_asked = 0u; br_punch_dsp.line = 0;
+                br_engine_punch_echo_end();
             }
         }
 #if (defined(FM1_DEVICE) && defined(BR_CPU1_AUDIO)) || defined(BR_SOURCE_QUEUE_TEST)
@@ -1345,6 +1349,7 @@ static void br_app_init(void)
     if(br_project_recover(&es.current)==PS_OK && es.current>=0)es_scan_slot(es.current);
 #endif
 #endif
+    br_saved_sound_take();   /* until a project is recovered or loaded, the sounds the instrument starts with */
     if (br_engine_pipeline_uncontained_fault_get()) {
         br_quiescent_transaction_end();
         return;
@@ -1446,102 +1451,33 @@ static int br_ps_tick_service(void)
 #define br_ps_tick_service() ((void)0)
 #define br_ps_tick_transport() ((void)0)
 #endif
-#if defined(FM1_DEVICE) && defined(FM1_PATTERN_TARGET) && FM1_PATTERN_TARGET
-/* The normal callback is muted and CPU1 fenced before either layout can own
- * the DSP pool. A failed park/resume remains muted and contains the worker. */
-static int br_poly_foreground_transition(uint32_t part, uint32_t suspend)
-{
-    uint32_t action = br_poly_transition_needed(part, suspend);
-    int fence, changed;
-    if (!action) return 1;
-    if (!br_quiescent_transaction_begin()) return 0;
-    fence = fm1_cpu1_worker_project_fence_acquire();
-    if (fence > 0) { br_quiescent_transaction_end(); return 0; }   /* busy: retry later */
-    if (fence < 0) {
-        (void)fm1_cpu1_worker_abort_hold_reset();
-        goto worker_failed;
-    }
-    /* A contained (held) C1 passes both: it runs nothing and owns nothing. */
-    if (fm1_cpu1_worker_park(FM1_CPU1_WORKER_TIMEOUT_TICKS) != FM1_CPU1_WORKER_OK ||
-        !fm1_cpu1_worker_project_parked()) {
-        (void)fm1_cpu1_worker_abort_hold_reset();
-        goto worker_failed;
-    }
-    if (action == 1u && !br_punch_effect) {
-        br_punch_dsp.line = 0;
-        br_punch_dsp.line_len = 0;
-        br_punch_dsp.last = BR_PUNCH_NONE;
-    }
-    changed = br_poly_transition_commit(action, part);
-    if (changed < 0) {
-        (void)fm1_cpu1_worker_abort_hold_reset();
-        return 0;
-    }
-    if (fm1_cpu1_worker_project_authorize_resume() ||
-        fm1_cpu1_worker_project_resume(FM1_CPU1_WORKER_TIMEOUT_TICKS) != FM1_CPU1_WORKER_OK ||
-        fm1_cpu1_worker_project_fence_release()) {
-        (void)fm1_cpu1_worker_abort_hold_reset();
-        changed = 0;
-        goto worker_failed;
-    }
-    br_quiescent_transaction_end();
-    return changed;
-worker_failed:
-    /* The worker failed and was aborted. With C1 contained (held in
-     * reset) audio may resume on CPU0: drop the fence and end the transaction.
-     * Before, these paths left the transaction open, so a single worker fault
-     * followed by any poly switch froze the UI and gated every diagnostic.
-     * An uncontained C1 keeps the fence; the uncontained gate stops audio. */
-    if (fm1_cpu1_worker_contained()) {
-        (void)fm1_cpu1_worker_project_authorize_resume();
-        (void)fm1_cpu1_worker_project_fence_release();
-    }
-    if (!fm1_cpu1_worker_project_fence_held()) br_quiescent_transaction_end();
-    return 0;
-}
-static int br_poly_before_update(void)
-{
-    /* A contained (held) worker no longer blocks the transition, so updates,
-     * recovery and SAVE take the ordinary path with audio on CPU0. */
-    return br_poly_foreground_transition(br_ui.part, 1u);
-}
-#elif BR_POLY_UI
-/* Host model of the transition above, for split host builds only: the host has no CPU1 to park and
- * renders audio between ticks, so the same commit runs directly. */
-static int br_poly_foreground_transition(uint32_t part, uint32_t suspend)
-{
-    uint32_t action = br_poly_transition_needed(part, suspend);
-    int changed;
-    if (!action) return 1;
-    if (action == 1u && !br_punch_effect) {
-        br_punch_dsp.line = 0;
-        br_punch_dsp.line_len = 0;
-        br_punch_dsp.last = BR_PUNCH_NONE;
-    }
-    changed = br_poly_transition_commit(action, part);
-    if (changed < 0) return 0;
-    return changed;
-}
-#endif
-static int br_poly_before_engine_init(void)
-{
-#if BR_POLY_UI
-    if (!br_poly_mode_active()) return 1;
-    return br_poly_foreground_transition(br_ui.part, 1u) && !br_poly_mode_active();
-#else
-    return 1;
-#endif
-}
 
+#if defined(FM1_DEVICE) && BR_CAP_DIN_MIDI
+#define BR_MIDI_IN_OVERFLOW() midi_in_overflow
+#define BR_MIDI_IN_OVERFLOW_CLEAR() (midi_in_overflow = 0u)
+#else
+#define BR_MIDI_IN_OVERFLOW() 0u
+#define BR_MIDI_IN_OVERFLOW_CLEAR() ((void)0)
+#endif
+/* Every waiting MIDI message, each under the foreground guard. The guard is taken before the message is:
+ * taken first, a message was lost when the guard refused (audio halted, a restore under way). */
+#define BR_FOREGROUND_MIDI(handler) for (;;) { \
+    uint32_t br_midi_irq_state; \
+    if (!br_foreground_mutation_begin(&br_midi_irq_state)) return; \
+    if (!midi_get(&status, &d1, &d2)) { br_foreground_irq_restore(br_midi_irq_state); break; } \
+    handler(status, d1, d2); \
+    br_foreground_mutation_end(br_midi_irq_state); \
+    if (br_engine_pipeline_uncontained_fault_get()) return; \
+}
 static void br_app_tick_inner(void)
 {
     if (br_engine_pipeline_uncontained_fault_get() ||
         br_diagnostic_restore_in_progress) return;
-#if defined(FM1_DEVICE) && BR_CAP_DIN_MIDI
-    if (midi_in_overflow) {
+#if defined(FM1_DEVICE)
+    if (BR_MIDI_IN_OVERFLOW() || midi_in_stalled) {   /* stalled: platform_poll dropped what waited (midi_in_stall.h) */
         uint32_t irq_state;
         if (!br_foreground_mutation_begin(&irq_state)) return;
-        mi_r = mi_w; midi_in_overflow = 0u;
+        mi_r = mi_w; BR_MIDI_IN_OVERFLOW_CLEAR(); midi_in_stalled = 0u;
         br_midi_before_session_restore();
         br_midi_route_forget_all(&br_midi_routes);   /* the note-offs may have gone with the flush */
         br_foreground_mutation_end(irq_state);
@@ -1575,24 +1511,14 @@ static void br_app_tick_inner(void)
 #endif
     uint32_t released, keys, handled_down = 0u;
     uint32_t buttons = fm1_input_edges(&released);
-#if BR_POLY_UI
-    static uint32_t br_poly_deferred_buttons;
-    buttons |= br_poly_deferred_buttons;
-    br_poly_deferred_buttons = 0u;
-    uint32_t suspend_poly =
+    /* OCT- held and SAVE pressed: every track's sound goes back to the saved project's. Taken here so the
+     * press does not open the SAVE menu. */
+    uint32_t reload_sounds = 0u;
 #if defined(DINGHY_EMULATOR_SAVE) || defined(FM1_DEVICE) || defined(DINGHY_DEVICE_SAVE_TEST)
-        es.mode ||                             /* host builds without a SAVE screen have no es */
-#endif
-        br_save_pending || br_recording ||
-#if defined(FM1_DEVICE)
-        (!es_project_boot_state && !br_ps_external_restore_completed && br_pp_target_ready()) ||
-#endif
-        !BR_POLY_KEYS_PAGE() ||
-        (buttons & ((1u << BTN_SAVE) | (1u << BTN_PLAY)));
-    if (!br_poly_foreground_transition(br_ui.part, suspend_poly) &&
-        br_poly_transition_needed(br_ui.part, 1u) == 2u) {
-        br_poly_deferred_buttons = buttons & ((1u << BTN_SAVE) | (1u << BTN_PLAY));
-        buttons &= ~br_poly_deferred_buttons;
+    if ((buttons & (1u << BTN_SAVE)) && !es.mode && !es.rec_pending && !(fm1_in.buttons & (1u << BTN_REC)) &&
+        ((fm1_in.buttons & (1u << BTN_OCT_DOWN)) || br_ui.midi_oct_pending || br_ui.fx_snap_pending)) {
+        buttons &= ~(1u << BTN_SAVE);
+        reload_sounds = 1u;
     }
 #endif
 #if defined(FM1_DEVICE) && FM1_DIAG_PANEL_EDGES
@@ -1648,6 +1574,11 @@ static void br_app_tick_inner(void)
         BR_FOREGROUND_MUTATE(br_chord_entry_octave(shift));
     }
 #endif
+    if (reload_sounds && !locked_at_start) {   /* OCT- was the shift key: its own action does not follow */
+        buttons &= ~(1u << BTN_OCT_DOWN);
+        br_ui.midi_oct_pending = br_ui.fx_snap_pending = br_ui.fx_snap_used = 0u;
+        br_sounds_reload();
+    }
 #ifdef BR_PATTERN_SONG
     /* Consume both edges of OCT- + SEQ before the ordinary deferred gestures. */
     if (!save_active && !locked_at_start &&
@@ -1900,7 +1831,7 @@ static void br_app_tick_inner(void)
 #if defined(DINGHY_EMULATOR_SAVE) || defined(FM1_DEVICE) || defined(DINGHY_DEVICE_SAVE_TEST)
     if (es_input(&buttons, &released, keys)) {
         if (buttons & (1u << BTN_PLAY)) BR_FOREGROUND_MUTATE(br_buttons(1u << BTN_PLAY));
-        while (midi_get(&status, &d1, &d2)) BR_FOREGROUND_MUTATE(br_midi_played(status, d1, d2));
+        BR_FOREGROUND_MIDI(br_midi_played)
         br_ps_tick_transport();
         br_ps_tick_release();
         br_ps_tick_service();
@@ -2126,8 +2057,7 @@ static void br_app_tick_inner(void)
 #endif
         }
     }
-    while (midi_get(&status, &d1, &d2))
-        BR_FOREGROUND_MUTATE(br_midi_played(status, d1, d2));
+    BR_FOREGROUND_MIDI(br_midi_played)
     BR_FOREGROUND_MUTATE(br_arp_record_drain());
     br_ps_tick_transport();
     br_ps_tick_release();
@@ -2168,16 +2098,32 @@ static void br_app_tick(void)
     }
     br_cpu_warning_poll();
 #endif
+#if defined(FM1_DEVICE)
+    /* Audio halted for good (a fault that is not contained, a polyphony change that could not be undone):
+     * nothing below runs again, so nothing was ever drawn and the unit only seemed dead. Say it once. */
+    static uint32_t halted_since;
+    static uint8_t halted_said;
+#endif
     if (br_engine_pipeline_uncontained_fault_get() || br_diagnostic_restore_in_progress) {
 #if defined(BR_PATTERN_SONG) && defined(BR_PATTERN_OWNER_HOST) && \
     defined(FM1_PATTERN_TICK_CLAIM) && FM1_PATTERN_TICK_CLAIM
         br_ps_selection_pending=0u;
+#endif
+#if defined(FM1_DEVICE)
+        if (!halted_since) halted_since = fm1_ms | 1u;
+        else if (!halted_said && (uint32_t)(fm1_ms - halted_since) >= 2000u) {
+            halted_said = 1u;
+            es_storage_feedback("AUDIO OFF: RESTART");
+        }
 #endif
 #if defined(FM1_PATTERN_PANEL_TEST) && FM1_PATTERN_PANEL_TEST
         if (br_pattern_diag_key) { br_ui.ps_held_used=1u; br_pattern_diag_key=0u; }
 #endif
         return;
     }
+#if defined(FM1_DEVICE)
+    halted_since = 0u; halted_said = 0u;
+#endif
 #if defined(FM1_PATTERN_TICK_CLAIM) && FM1_PATTERN_TICK_CLAIM
     /* Retire completed pattern swaps before processing more input. */
     br_ps_tick_service();
@@ -2227,7 +2173,7 @@ static void app_main(void)
             int ready=br_pp_target_ready();
             if(br_pattern_boot_should_try(&project_recovery,ready,fm1_ms)) {
                 int rc;
-                if (!br_engine_quiet() || !br_poly_before_update()) rc=FM1_PROJECT_BUSY;
+                if (!br_engine_quiet()) rc=FM1_PROJECT_BUSY;
                 else
                     rc=br_project_target_recover();
                 int status=br_pattern_boot_result(&project_recovery,fm1_ms,rc,br_ps_target_project_faulted());

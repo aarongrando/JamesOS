@@ -111,7 +111,7 @@ TARGETS = {
         "product_define": "BR_PRODUCT_ID_FM1",     # -DBR_PRODUCT=..., see firmware/product.h
         "identity_prefix": "FM-1_",                 # --product must be prefix + digits
         "default_product": "FM-1_9261389",          # private hybrid source/FX scheduling diagnostic
-        "version": "1.0.1",
+        "version": "1.1",
         "package_name": "fm1-braids-plaits-{version}.fwsc",
         "release_package_name": "fm1-braids-plaits-{release}.fwsc",
         "app_slot": 0x8DFBC,                        # = XIP LENGTH in firmware/app.ld
@@ -132,7 +132,7 @@ TARGETS = {
         "product_define": "BR_PRODUCT_ID_SMK37",
         "identity_prefix": "SMK-37 Pro_",
         "default_product": "SMK-37 Pro_9650001",  # JamesOS-K prefix 965, four-digit build number
-        "version": "1.0.1",
+        "version": "1.1",
         "package_name": "JamesOS-K-SMK-37-Pro.fwsc",
         "release_package_name": "JamesOS-K-SMK-37-Pro-{release}.fwsc",
         "app_slot": 0x97400,                        # XIP LENGTH substituted into app.ld
@@ -154,6 +154,14 @@ TARGETS = {
 TARGET = TARGETS["fm1"]
 PRODUCT = TARGET["default_product"]
 VERSION = TARGET["version"]
+# The channel this line is published on. `v1.1.x` is the PTR (public test realm): the unit's version line and its
+# screen-reader identity say "1.1 PTR". A release without a suffix (--release 1.1) is the stable release and drops it;
+# --release 1.1-ptr keeps it. Empty on a stable line.
+CHANNEL = "PTR"
+
+
+def app_ver():
+    return f"{VERSION} {CHANNEL}" if CHANNEL else VERSION
 
 
 def toolchain():
@@ -506,7 +514,7 @@ def build_app(optimization, dsp_optimization):
                          ", ".join(sorted(missing_cold_sources)))
     # -DBR_UI_HD=1: the HD interface is the only one (the standard interface was removed; it is also
     # firmware/src/gfx_hd.h's default, kept explicit so the flags and bytes stay as they were).
-    common_flags = [*CFLAGS, "-DBR_ENABLE_PLAITS=1", "-Ifirmware/hal", "-Ifirmware/src", "-Ifirmware/gen", f'-DFELUCCA_ID="{PRODUCT}"', f'-DAPP_VER="{VERSION}"', "-DBR_UI_HD=1"]
+    common_flags = [*CFLAGS, "-DBR_ENABLE_PLAITS=1", "-Ifirmware/hal", "-Ifirmware/src", "-Ifirmware/gen", f'-DFELUCCA_ID="{PRODUCT}"', f'-DAPP_VER="{app_ver()}"', "-DBR_UI_HD=1"]
     flags = [*common_flags, "-" + optimization]
     dsp_flags = [*common_flags, "-" + dsp_optimization]
     if dsp_relaxed_fp():
@@ -1481,7 +1489,7 @@ def build_settings(a, capture, runtime_ram_settings, report):
 
 def resolved_config(a, capture, polyphony, package_name, packaged, missing):
     """--print-config: the resolved target configuration, nothing built."""
-    app_defines = [f'-DFELUCCA_ID="{PRODUCT}"', f'-DAPP_VER="{VERSION}"', "-DBR_UI_HD=1"]
+    app_defines = [f'-DFELUCCA_ID="{PRODUCT}"', f'-DAPP_VER="{app_ver()}"', "-DBR_UI_HD=1"]
     sdk = a.sdk or os.environ.get("AC79_SDK")
     sdk_pin = {}
     for rel, sha in SDK_SHA256.items():
@@ -1501,6 +1509,7 @@ def resolved_config(a, capture, polyphony, package_name, packaged, missing):
         "identity": PRODUCT,
         "identity_pattern": TARGET["identity_prefix"] + "[0-9]+",
         "version": VERSION,
+        "app_ver": app_ver(),
         "release": a.release,
         "app_slot": APP_SLOT,
         "app_slot_hex": f"0x{APP_SLOT:X}",
@@ -1523,7 +1532,7 @@ def resolved_config(a, capture, polyphony, package_name, packaged, missing):
 
 
 def main():
-    global PRODUCT, VERSION, OUT, GEN, LDR, PATTERN_TARGET_EXPERIMENT
+    global PRODUCT, VERSION, OUT, GEN, LDR, PATTERN_TARGET_EXPERIMENT, CHANNEL
     global PATTERN_PROJECT_UI_TARGET_EXPERIMENT, PATTERN_DEVICE_CANDIDATE
     global TARGET, APP_SLOT, POLY_RECORDED, POLY_SIZE_CONSTRAINED
     ap = argparse.ArgumentParser()
@@ -1688,6 +1697,8 @@ def main():
         if not m:
             raise SystemExit(f"--release {a.release}: use X.Y, X.Y.Z or X.Y-suffix, one digit each")
         VERSION = m[1] + "." + m[2] + (m[3] or "")
+        if not m[4]:
+            CHANNEL = ""            # a release without a suffix is the stable release
         name = TARGET["release_package_name"].format(release=a.release)
     packaged = not (PATTERN_TARGET_EXPERIMENT and not PATTERN_DEVICE_CANDIDATE) and \
         not (TARGET["package_requires_device_candidate"] and not PATTERN_DEVICE_CANDIDATE)

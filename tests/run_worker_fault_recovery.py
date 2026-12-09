@@ -67,9 +67,7 @@ assert "|| fm1_cpu1_worker_fault" not in app                   # no latched mute
 for before in app.split("render_result = FM1_AUDIO_RENDER_CONTAINED_FAULT;")[:-1]:
     tail = before[-260:]                                       # the contained branch: never a latched mute
     assert "\n            br_diagnostic_muted = 1u;" not in tail, tail
-transition = dinghy[dinghy.index("static int br_poly_foreground_transition(uint32_t part, uint32_t suspend)"):]
-transition = transition[:transition.index("static int br_poly_before_update(void)")]
-assert "worker_failed:" in transition and "br_quiescent_transaction_end();\n    return 0;" in transition
+# (The polyphony transition's worker_failed path was checked here; it went with whole-unit polyphony, 7 Dec 2026.)
 assert "fm1_cpu1_worker_project_parked()" in dinghy.split("static int br_ps_target_parked(void *ctx)")[1][:600]
 assert "        br_fx_stream_wait;" in fx                    # the device's master-stream wait
 wait = fx[fx.index("static __attribute__((noinline)) uint32_t br_fx_stream_wait("):]

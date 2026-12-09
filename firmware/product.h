@@ -83,9 +83,6 @@
 #ifndef BR_MODEL_MOD
 #define BR_MODEL_MOD 1                   /* MODEL as a modulation target */
 #endif
-#ifndef BR_ADAPTIVE_POLY
-#define BR_ADAPTIVE_POLY 1               /* polyphony that sheds voices under load */
-#endif
 #ifndef FM1_PATTERN_DELETE
 #define FM1_PATTERN_DELETE 1             /* delete a saved project */
 #endif

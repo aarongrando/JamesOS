@@ -76,9 +76,13 @@ int main(void)
     up(BTN_GLO); expect(BR_PAGE_MIX, 1u, "GLOBAL / FILTER", GLO_N, GLO_FILTER_AT);
     down(BTN_OCT_DOWN); down(BTN_GLO); up(BTN_GLO); up(BTN_OCT_DOWN);
     expect(BR_PAGE_MIX, 2u, "TEMPO", 3u, 0u);
-    /* TEMPO has BPM, SWING, CLOCK SOURCE and MONITOR. */
+    /* TEMPO has BPM, SWING, CLOCK SOURCE and USB AUDIO. MONITOR is knob 4 of GLOBAL / FILTER. */
     assert(!strcmp(br_control(0u).label, "BPM") && !strcmp(br_control(1u).label, "SWING") &&
-           !strcmp(br_control(2u).label, "CLOCK SOURCE") && !strcmp(br_control(3u).label, "MONITOR"));
+           !strcmp(br_control(2u).label, "CLOCK SOURCE") &&
+           !strcmp(br_control(3u).label, BR_USB_AUDIO_FULL ? "USB AUDIO" : ""));
+    br_ui.screen[BR_PAGE_MIX] = 1u;
+    assert(!strcmp(br_control(2u).label, "ENV DEPTH") && !strcmp(br_control(3u).label, "MONITOR"));
+    br_ui.screen[BR_PAGE_MIX] = 2u;
     /* Taps cycle inside the second group. */
     for (uint32_t i = 1u; i < 7u; ++i) {
         tap(BTN_GLO); expect(BR_PAGE_MIX, setup[i % 3u].screen, setup[i % 3u].title, 3u, i % 3u);

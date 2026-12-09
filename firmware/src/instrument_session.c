@@ -11,6 +11,7 @@ _Static_assert(sizeof(br_session_t) <= 4084u, "session fits settings sector");
 
 extern volatile uint8_t br_midi_channels[7];
 extern volatile uint8_t br_midi_clock_enabled;
+extern volatile uint8_t br_midi_clock_out, br_midi_clock_hand;
 static void br_monitor_set(uint32_t on);
 static uint32_t br_restore_preset(uint32_t part, uint32_t preset);
 static uint32_t br_monitor_on(void);
@@ -56,10 +57,10 @@ static uint32_t br_pattern_session_scratch_blocked(void)
 /* ---- Row bindings: one per table row, in table order. ---- */
 enum { BR_VB_NONE, BR_VB_PART, BR_VB_PEND, BR_VB_SEQDEF, BR_VB_RECQ, BR_VB_MASTER, BR_VB_KIT,
        BR_VB_PUNCH, BR_VB_MIDI, BR_VB_BPM, BR_VB_SWING, BR_VB_UIPART, BR_VB_OCTAVE, BR_VB_ARPON,
-       BR_VB_CLOCK, BR_VB_LEVELER, BR_VB_FADER_LINK, BR_VB_SPECIAL };
+       BR_VB_LEVELER, BR_VB_FADER_LINK, BR_VB_SPECIAL };
 enum { BR_VW_U8, BR_VW_S8, BR_VW_U16, BR_VW_WORD };        /* width of the runtime home */
 enum { BR_VS_POLY, BR_VS_MONITOR, BR_VS_REVERB_TYPE, BR_VS_PRESET, BR_VS_VOICE, BR_VS_LANE_MUTE, BR_VS_PLAY_A, BR_VS_PLAY_B,
-       BR_VS_CHORD_STYLE, BR_VS_CHORD_EXT, BR_VS_CHORD_SECRETS, BR_VS_GLOBAL_LFO_SYNC };
+       BR_VS_CHORD_STYLE, BR_VS_CHORD_EXT, BR_VS_CHORD_SECRETS, BR_VS_GLOBAL_LFO_SYNC, BR_VS_CLOCK };
 typedef struct { uint8_t base, type; uint16_t off; } br_v17_bind_t; /* type: width | element stride << 2 */
 #define BR_VBIND(b, w, o, stride) { (uint8_t)(b), (uint8_t)((w) | (stride) << 2), (uint16_t)(o) }
 #define BR_VPART(m) BR_VBIND(BR_VB_PART, BR_VW_WORD, offsetof(br_part_t, m), 0)
@@ -78,7 +79,7 @@ static const br_v17_bind_t br_v17_binds[BR_V17_ROW_COUNT] = {
     BR_VBIND(BR_VB_BPM, BR_VW_WORD, 0, 0), BR_VBIND(BR_VB_SWING, BR_VW_WORD, 0, 0),
     BR_VBIND(BR_VB_UIPART, BR_VW_WORD, 0, 0), BR_VBIND(BR_VB_OCTAVE, BR_VW_S8, 0, 0),
     BR_VBIND(BR_VB_ARPON, BR_VW_WORD, 0, 0), BR_VSPECIAL(BR_VS_POLY), BR_VSPECIAL(BR_VS_MONITOR),
-    BR_VBIND(BR_VB_CLOCK, BR_VW_U8, 0, 0),
+    BR_VSPECIAL(BR_VS_CLOCK),
     BR_VBIND(BR_VB_MIDI, BR_VW_U8, 0, 0), BR_VBIND(BR_VB_MIDI, BR_VW_U8, 1, 0), BR_VBIND(BR_VB_MIDI, BR_VW_U8, 2, 0),
     BR_VBIND(BR_VB_MIDI, BR_VW_U8, 3, 0), BR_VBIND(BR_VB_MIDI, BR_VW_U8, 4, 0), BR_VBIND(BR_VB_MIDI, BR_VW_U8, 5, 0),
     BR_VBIND(BR_VB_MIDI, BR_VW_U8, 6, 0), BR_VBIND(BR_VB_FADER_LINK, BR_VW_U8, 0, 0),
@@ -172,7 +173,6 @@ static volatile uint8_t *br_v17_home(const br_v17_bind_t *b, uint32_t rep, uint3
     case BR_VB_UIPART: p = (volatile uint8_t *)&br_ui.part; break;
     case BR_VB_OCTAVE: p = (volatile uint8_t *)&br_ui.octave; break;
     case BR_VB_ARPON: p = (volatile uint8_t *)&br_arp_on; break;
-    case BR_VB_CLOCK: p = &br_midi_clock_enabled; break;
     case BR_VB_FADER_LINK: p = &br_smk_fader_link; break;
     default: p = &br_leveler_on; break;                    /* BR_VB_LEVELER */
     }
@@ -213,6 +213,7 @@ static int32_t br_v17_get(uint32_t row, uint32_t rep, uint32_t k)
         case BR_VS_CHORD_STYLE: case BR_VS_CHORD_EXT: case BR_VS_CHORD_SECRETS:
             return (int32_t)br_v17_play_byte(2u + (b->off - BR_VS_CHORD_STYLE));
         case BR_VS_GLOBAL_LFO_SYNC: return (int32_t)br_global_lfo_sync_div;
+        case BR_VS_CLOCK: return br_midi_clock_enabled ? 1 : 0;   /* SEND and CLOCK are saved in their bits (BR_V17_CLOCK_SEND_BIT, _HAND_BIT): 1.0 takes a 2 here for 1 */
         default: return (int32_t)((br_kit_mute_mask >> k) & 1u);  /* BR_VS_LANE_MUTE */
         }
     }
@@ -249,6 +250,8 @@ static void br_v17_set(uint32_t row, uint32_t rep, uint32_t k, int32_t v)
         case BR_VS_PLAY_A: case BR_VS_PLAY_B: case BR_VS_CHORD_STYLE: case BR_VS_CHORD_EXT: case BR_VS_CHORD_SECRETS:
             break;   /* applied together after the walk, see br_restore */
         case BR_VS_GLOBAL_LFO_SYNC: br_global_lfo_sync_div = (uint8_t)v; break;
+        case BR_VS_CLOCK:   /* 2: a record of a 1.1 build up to 3575; CLOCK comes from its bit after the walk */
+            br_midi_clock_enabled = (uint8_t)(v == 1); br_midi_clock_out = (uint8_t)(v == 2); br_midi_clock_hand = 0u; break;
         default:
             br_kit_mute_mask = (br_kit_mute_mask & ~(1u << k)) | ((uint32_t)v << k);
             break;
@@ -419,13 +422,13 @@ static void br_v17_pattern_bytes_fix(uint8_t *p)
     }
 }
 
-static int br_capture(br_session_t *s)
+/* The header and the four field sections of a record at b. Returns where its PATTERN section starts. */
+static uint8_t *br_capture_fields(uint8_t *b)
 {
     uint8_t *o;
     uint32_t sec, rep, i, k;
-    if (!s) return 0;
     br_v17_clamps = 0u;
-    o = s->b;
+    o = b;
     br_v17_put(o, BR_V17_MAGIC & 0xffffu, 2u); br_v17_put(o + 2, BR_V17_MAGIC >> 16, 2u);
     br_v17_put(o + 4, BR_V17_VERSION, 2u); o[6] = BR_V17_HEADER_LEN; o[7] = 5u;
     br_v17_put(o + 8, BR_V17_TOTAL_LEN, 2u); br_v17_put(o + 10, 0u, 2u);
@@ -452,16 +455,39 @@ static int br_capture(br_session_t *s)
                 (((uint32_t)patch->amount & 255u) << 10u) | ((patch->enabled & 1u) << 18u);
             for (uint32_t n = 0u; n < 19u; ++n, ++bit) {
                 uint32_t pos = br_v17_wire_at(BR_V17_ROW(T, route_enabled), part, bit / 7u);
-                s->b[pos] |= (uint8_t)(((packed >> n) & 1u) << (1u + bit % 7u));
+                b[pos] |= (uint8_t)(((packed >> n) & 1u) << (1u + bit % 7u));
             }
         }
     }
+#if BR_USB_AUDIO_FULL
+    /* USB AUDIO = FULL: the first bit after track 1's two patches (BR_V17_USB_FULL_BIT). */
+    if (fm1_usb_audio_full)
+        b[br_v17_wire_at(BR_V17_ROW(T, route_enabled), 0u, BR_V17_USB_FULL_BIT / 7u)] |=
+            (uint8_t)(1u << (1u + BR_V17_USB_FULL_BIT % 7u));
+#endif
+    /* CLOCK SOURCE = SEND USB: the next bit (BR_V17_CLOCK_SEND_BIT); the clock row holds 0. */
+    if (br_midi_clock_out && !br_midi_clock_enabled)
+        b[br_v17_wire_at(BR_V17_ROW(T, route_enabled), 0u, BR_V17_CLOCK_SEND_BIT / 7u)] |=
+            (uint8_t)(1u << (1u + BR_V17_CLOCK_SEND_BIT % 7u));
+    /* CLOCK SOURCE = CLOCK: the bit after it (BR_V17_CLOCK_HAND_BIT), with the clock row at 1: 1.0 and earlier
+     * 1.1 builds read CLOCK/PLAY, the nearest they have. */
+    if (br_midi_clock_hand && br_midi_clock_enabled)
+        b[br_v17_wire_at(BR_V17_ROW(T, route_enabled), 0u, BR_V17_CLOCK_HAND_BIT / 7u)] |=
+            (uint8_t)(1u << (1u + BR_V17_CLOCK_HAND_BIT % 7u));
     for (uint32_t part = 0u; part < BR_SYNTH_PARTS; ++part) {
         uint32_t at = br_v17_wire_at(BR_V17_ROW(K, spare_kit), 0u, part * 2u);
         uint32_t amount = br_part[part].sound.portamento, mode = br_part[part].sound.glide_mode, amp = br_part[part].sound.amp_mode, gate = br_part[part].sound.lpg_gate;
-        s->b[at] = (uint8_t)(amount > 100u ? 100u : amount);
-        s->b[at + 1u] = (uint8_t)((mode > 2u ? 2u : mode) | ((amp ? 1u : 0u) << 2u) | ((gate > 31u ? 31u : gate) << 3u));
+        b[at] = (uint8_t)(amount > 100u ? 100u : amount);
+        b[at + 1u] = (uint8_t)((mode > 2u ? 2u : mode) | ((amp ? 1u : 0u) << 2u) | ((gate > 31u ? 31u : gate) << 3u));
     }
+    return o;
+}
+
+static int br_capture(br_session_t *s)
+{
+    uint8_t *o;
+    if (!s) return 0;
+    o = br_capture_fields(s->b);
     o = br_v17_section_header(o, BR_V17_SEC_PATTERN, BR_V17_PATTERN_BYTES);
     br_v17_capture_pattern(o);
     br_v17_pattern_bytes_fix(o);
@@ -611,6 +637,26 @@ static int br_restore_bytes(const uint8_t *in, uint32_t len)
         (void)ps;
 #endif
     }
+#if BR_USB_AUDIO_FULL
+    {   /* USB AUDIO: MASTER unless the record holds the bit (a record saved by 1.0 never does) */
+        uint32_t size, at = br_v17_row_at(2u, BR_V17_ROW(T, route_enabled), &size) + BR_V17_USB_FULL_BIT / 7u;
+        uint32_t stride = f.len[BR_V17_SEC_TRACKS] / BR_V17_TRACKS;
+        fm1_usb_audio_full = (uint8_t)(br_v17_rd16(in + 4) >= BR_V18_VERSION && f.p[BR_V17_SEC_TRACKS] && at < stride &&
+            ((f.p[BR_V17_SEC_TRACKS][at] >> (1u + BR_V17_USB_FULL_BIT % 7u)) & 1u));
+    }
+#endif
+    {   /* CLOCK SOURCE = SEND USB: its bit, with the clock row at off (the row's own 2 was applied in the walk) */
+        uint32_t size, at = br_v17_row_at(2u, BR_V17_ROW(T, route_enabled), &size) + BR_V17_CLOCK_SEND_BIT / 7u;
+        uint32_t stride = f.len[BR_V17_SEC_TRACKS] / BR_V17_TRACKS;
+        if (br_v17_rd16(in + 4) >= BR_V18_VERSION && f.p[BR_V17_SEC_TRACKS] && at < stride && !br_midi_clock_enabled &&
+            ((f.p[BR_V17_SEC_TRACKS][at] >> (1u + BR_V17_CLOCK_SEND_BIT % 7u)) & 1u)) br_midi_clock_out = 1u;
+    }
+    {   /* CLOCK SOURCE = CLOCK: its bit, with the clock row at 1 */
+        uint32_t size, at = br_v17_row_at(2u, BR_V17_ROW(T, route_enabled), &size) + BR_V17_CLOCK_HAND_BIT / 7u;
+        uint32_t stride = f.len[BR_V17_SEC_TRACKS] / BR_V17_TRACKS;
+        if (br_v17_rd16(in + 4) >= BR_V18_VERSION && f.p[BR_V17_SEC_TRACKS] && at < stride && br_midi_clock_enabled &&
+            ((f.p[BR_V17_SEC_TRACKS][at] >> (1u + BR_V17_CLOCK_HAND_BIT % 7u)) & 1u)) br_midi_clock_hand = 1u;
+    }
     for (p = 0u; p < BR_PARTS; ++p) {
         for (i = 0u; i < 2u; ++i) {
             volatile br_route_config_t *patch = &br_part[p].mod.route[BR_ROUTES + i];
@@ -661,6 +707,98 @@ static int br_restore_bytes(const uint8_t *in, uint32_t len)
 }
 static int br_restore(const br_session_t *s)
 { return s && br_restore_bytes(s->b, sizeof s->b); }
+
+/* ---- The saved sounds ----
+ * OCT- + SAVE puts every track's sound back as the project holds it, while the sequencer goes on. The
+ * project store is read only while nothing plays or rings, so the part of the record that holds the
+ * sounds is kept here from every save and load: its first 572 bytes, the header and the GLOBAL, MASTER,
+ * TRACKS and KIT sections, as br_capture writes them. */
+enum { BR_SAVED_SOUND_BYTES = BR_V17_TOTAL_LEN - BR_V17_SECTION_HEADER_LEN - BR_V17_PATTERN_BYTES };
+static uint8_t br_saved_sound[BR_SAVED_SOUND_BYTES];
+
+/* Call where the live settings are the saved ones: after a save, a load, a new project, the start. */
+static void br_saved_sound_take(void)
+{
+    uint32_t clamps = br_v17_clamps;
+    (void)br_capture_fields(br_saved_sound);
+    br_v17_clamps = clamps;
+}
+
+/* The rows a reload puts back: what the sound, envelope, LFO, PATCH, effect, mixer level and arpeggiator
+ * controls set, for the tracks, the kit and the master. Not the steps, a track's length and speed, the
+ * step defaults, mutes, tempo and swing, the voice mode, arpeggiator latch, MIDI or the play settings. */
+static uint32_t br_saved_sound_row(uint32_t i)
+{
+    if (i < BR_V17_ROW(G, global_lfo_wave)) return 0u;
+    if (i < BR_V17_ROW(T, preset)) return 1u;               /* the GLOBAL LFO and every MASTER row */
+    if (i < BR_V17_ROW(K, voice_choice))
+        return i != BR_V17_ROW(T, mute) && i != BR_V17_ROW(T, arp_latch) && i != BR_V17_ROW(T, voice_mode) &&
+            !(i >= BR_V17_ROW(T, seq_length) && i <= BR_V17_ROW(T, rec_quantize)) &&
+            !(i >= BR_V17_ROW(T, seq_def_note) && i <= BR_V17_ROW(T, seq_def_condition));
+    return i == BR_V17_ROW(K, voice_choice) || i == BR_V17_ROW(K, lane_level) || i == BR_V17_ROW(K, kit_gate) ||
+        i == BR_V17_ROW(K, drum_snap) || i == BR_V17_ROW(K, global_lfo_sync) ||
+        (i >= BR_V17_ROW(K, punch_echo_feedback) && i <= BR_V17_ROW(K, punch_trem_depth));
+}
+
+/* One block of a field section, as br_restore_bytes walks a record this firmware wrote. */
+static void br_saved_sound_rows(uint32_t sec, uint32_t rep)
+{
+    const br_v17_section_t *d = &br_v17_sections[sec];
+    const uint8_t *q = br_saved_sound + br_v17_wire_at(d->first_row, rep, 0u);
+    uint32_t i, k;
+    for (i = d->first_row; i < (uint32_t)d->first_row + d->rows; ++i) {
+        const br_v17_range_t *r = &br_v17_ranges[br_v17_rows[i].range];
+        uint32_t n = br_v17_range_size(r);
+        for (k = 0u; k < br_v17_rows[i].count; ++k, q += n) {
+            int32_t v;
+            if (br_v17_rows[i].range == BR_V17_R_SPARE || !br_saved_sound_row(i)) continue;
+            v = (int32_t)(n == 2u ? br_v17_rd16(q) : q[0]);
+            if (r->min < 0) v = n == 2u ? (int16_t)(uint16_t)v : (int8_t)(uint8_t)v;
+            if (i == BR_V17_ROW(T, route_enabled)) v &= 1;   /* its upper bits hold the two PATCH slots */
+            br_v17_set(i, rep, k, br_v17_clamp(v, r, 0));
+        }
+    }
+}
+
+/* One track. The caller holds a foreground mutation; the track's mute and voice mode stay as they are. */
+static void br_saved_sound_part(uint32_t p)
+{
+    const uint8_t *e = br_saved_sound + br_v17_wire_at(BR_V17_ROW(T, route_enabled), p, 0u);
+    uint32_t mute = br_part[p].sound.mute, voice = br_part[p].sound.voice_mode, i, n;
+    br_part[p].revision++;
+    br_saved_sound_rows(2u, p);      /* the preset's whole sound first, then each saved field, as a load does */
+    br_part[p].sound.mute = mute; br_part[p].sound.voice_mode = voice;
+    for (i = 0u; i < 2u; ++i) {
+        volatile br_route_config_t *patch = &br_part[p].mod.route[BR_ROUTES + i];
+        uint32_t packed = 0u;
+        for (n = 0u; n < 19u; ++n) {
+            uint32_t bit = i * 19u + n;
+            packed |= ((uint32_t)(e[bit / 7u] >> (1u + bit % 7u)) & 1u) << n;
+        }
+        patch->source = br_v17_clamp((int32_t)(packed & 31u), &br_v17_ranges[BR_V17_R_SOURCE], 0);
+        patch->target = br_v17_clamp((int32_t)((packed >> 5u) & 31u), &br_v17_ranges[BR_V17_R_TARGET], 0);
+        patch->amount = br_v17_clamp((int8_t)((packed >> 10u) & 255u), &br_v17_ranges[BR_V17_R_S7], 0);
+        patch->enabled = (packed >> 18u) & 1u;
+        if (!br_mod_source_active(patch->source)) patch->source = BR_SOURCE_OFF;
+    }
+    if (p < BR_SYNTH_PARTS) {
+        const uint8_t *g = br_saved_sound + br_v17_wire_at(BR_V17_ROW(K, spare_kit), 0u, p * 2u);
+        br_part[p].sound.portamento = g[0];
+        br_part[p].sound.glide_mode = g[1] & 3u;
+        br_part[p].sound.amp_mode = (g[1] >> 2u) & 1u;
+        br_part[p].sound.lpg_gate = g[1] >> 3u;
+    } else br_saved_sound_rows(3u, 0u);   /* the kit's lanes with its track, so no block hears half a kit */
+    RING_PUBLISH(); br_part[p].revision++;
+}
+
+/* The GLOBAL LFO and the master effects. The caller holds a foreground mutation. */
+static void br_saved_sound_master(void)
+{
+    br_master.revision++;
+    br_saved_sound_rows(0u, 0u);
+    br_saved_sound_rows(1u, 0u);
+    RING_PUBLISH(); br_master.revision++;
+}
 
 static void br_step_metadata_clear(void)
 {

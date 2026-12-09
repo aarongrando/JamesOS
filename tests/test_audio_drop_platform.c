@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "audio_render_status.h"
+#include "../firmware/src/midi_out_schedule.h"
 
 #define FM1_DEVICE 1
 #define BR_SPLIT_AUDIO 1
@@ -57,6 +58,9 @@ static void fm1_audio_ack_half(void)
     if (toggle_half_on_ack) free_half ^= 1u;
 }
 static void uac_render_start(void) { ++uac_start_count; }
+#if BR_MIDI_SEQ_OUT
+static fm1_midi_out_schedule_t br_midi_out_schedule;
+#endif
 static void br_engine_pipeline_source_deadline_set(uint32_t deadline)
 { (void)deadline; ++deadline_sets; }
 static void br_engine_pipeline_source_deadline_clear(void) { ++deadline_clears; }
@@ -74,6 +78,20 @@ static void br_audio_source_job_timing_reset(void) {}
 static void br_audio_late_drop_reset(void)
 { assert(irq_depth); engine_drop_count = 0u; ++engine_reset_count; }
 static void br_engine_note_clock(uint32_t tick) { (void)tick; }   /* played-note timing: not under test */
+#if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
+/* Following a MIDI clock (owner, 7 Dec 2026): which edges reach the clock anchor, and when the wrapper
+ * gives up on it. A dropped late block and the resync's repeated interrupts are ridden out (the anchor
+ * judges the next edge, fm1_mct_edge_late); faults and anything uncontained still invalidate it. */
+static volatile uint8_t br_midi_clock_enabled = 1u;
+static uint32_t clock_edges, clock_invalids;
+static uint32_t br_engine_pipeline_mode_get(void) { return 0u; }
+static void br_engine_clock_dma_edge(uint32_t tick, uint32_t half, uint32_t lead)
+{ (void)tick; (void)half; (void)lead; ++clock_edges; }
+static void br_engine_clock_dma_invalid(void) { ++clock_invalids; }
+#define CLOCK_EXPECT(edges, invalids) assert(clock_edges == (edges) && clock_invalids == (invalids))
+#else
+#define CLOCK_EXPECT(edges, invalids) ((void)0)
+#endif
 
 static void platform_audio_block_done(int32_t *out, uint32_t frames)
 {
@@ -138,6 +156,7 @@ int main(void)
     assert(fm1_audio_late_drops == 1u && fm1_audio_late_resync_active == 1u);
     assert(fm1_audio_late_over_one_half == 1u && fm1_audio_late_over_two_halves == 0u);
     assert(fm1_audio_late_resync_baseline == 1u && ack_count == 1u);
+    CLOCK_EXPECT(1u, 0u);   /* the edge reached the anchor; the dropped block did not invalidate it */
     assert(fm1_audio_metrics.window_max == 150u && fm1_audio_metrics.load_q6 == 150u);
     assert(fm1_audio_metrics.last_ticks == 150u && fm1_audio_metrics.worst_ticks == 150u);
     assert(fm1_audio_metrics.overruns == 1u && fm1_audio_metrics.blocks == 1u);
@@ -156,6 +175,7 @@ int main(void)
     fm1_alnk0_irq();
     assert(fm1_audio_late_resync_skips == 1u && fm1_audio_late_resync_active == 1u);
     assert(app_calls == 1u && commit_count == 0u && ack_count == 2u);
+    CLOCK_EXPECT(1u, 0u);   /* not an edge: neither reported nor invalidating */
     assert_canary(0u, 0u, 0u);
 
     /* A diagnostics reset must never clear an armed output phase guard. */
@@ -175,6 +195,7 @@ int main(void)
     fm1_alnk0_irq();
     assert(fm1_audio_late_resync_active == 0u && app_calls == 2u);
     assert(commit_count == 1u && uac_tap_count == 1u && ack_count == 3u);
+    CLOCK_EXPECT(2u, 0u);
     assert_canary(0u, 7u, 1u);
     assert(fm1_audio_metrics.last_ticks == 40u && fm1_audio_metrics.blocks == 1u);
     assert(fm1_audio_metrics.overruns_boot == 1u && !fm1_audio_metrics.overruns);
@@ -187,6 +208,7 @@ int main(void)
     fm1_alnk0_irq();
     assert_canary(1u, 7u, 0u);
     assert(commit_count == 1u && uac_tap_count == 1u); /* no fallback */
+    CLOCK_EXPECT(3u, 0u);
     assert(irq_seals == FM1_DEVELOPMENT_DIAGNOSTICS && trace_seals == 2u * FM1_DEVELOPMENT_DIAGNOSTICS && drum_seals == FM1_DEVELOPMENT_DIAGNOSTICS);
 
     /* Unknown status or a newly uncontained fault cannot reach output commit. */
@@ -198,14 +220,17 @@ int main(void)
     fm1_alnk0_irq();
     assert_canary(1u, 0u, 0u);
     assert(commit_count == 1u && fm1_audio_late_drops == 0u);
+    CLOCK_EXPECT(4u, 1u);   /* an unknown status is uncontained: the anchor is invalidated */
     pending = FM1_AUDIO_HALF;
     app_result = FM1_AUDIO_RENDER_DROP_LATE;
     app_fault = 1u;
     fm1_alnk0_irq();
     assert_canary(1u, 0u, 0u);
     assert(commit_count == 1u && fm1_audio_late_drops == 0u && fault == 1u);
+    CLOCK_EXPECT(5u, 2u);   /* a drop that became an ownership fault is not ridden out */
     pending = FM1_AUDIO_HALF;
     fm1_alnk0_irq(); /* sticky ownership fault excludes even the preclear */
+    CLOCK_EXPECT(5u, 3u);
     assert_canary(1u, 0u, 0u);
     assert(app_calls == 5u && commit_count == 1u && in_audio == 0u);
     assert(irq_seals == FM1_DEVELOPMENT_DIAGNOSTICS && trace_seals == 2u * FM1_DEVELOPMENT_DIAGNOSTICS && drum_seals == FM1_DEVELOPMENT_DIAGNOSTICS);
@@ -224,9 +249,11 @@ int main(void)
     assert(fm1_audio_late_over_one_half == 1u && fm1_audio_late_over_two_halves == 1u);
     assert(fm1_audio_late_resync_active == 1u && fm1_audio_late_resync_baseline == 0u);
     assert(commit_count == 1u && uac_tap_count == 1u);
+    CLOCK_EXPECT(6u, 3u);   /* a drop over two halves: the anchor judges the next edge's time */
     pending = FM1_AUDIO_HALF;
     fm1_alnk0_irq();
     assert(fm1_audio_late_resync_active == 1u && fm1_audio_late_resync_skips == 1u);
+    CLOCK_EXPECT(6u, 3u);
     assert_canary(0u, 0u, 0u);
     pending = FM1_AUDIO_HALF;
     free_half = 1u;
@@ -236,6 +263,7 @@ int main(void)
     assert(fm1_audio_late_resync_active == 0u);
     assert(fm1_audio_late_over_two_halves == 1u);
     assert_canary(1u, 7u, 1u);
+    CLOCK_EXPECT(7u, 3u);
 
     /* A contained, latched fault may also arrive after rollover. Keep its
      * count distinct from successful recovery and never write the old half. */
@@ -259,6 +287,7 @@ int main(void)
     assert(fm1_audio_metrics.last_ticks == 250u && fm1_audio_metrics.overruns == 1u);
     assert(ack_count == acks_before + 1u && fm1_audio_late_resync_active == 1u);
     assert(fm1_audio_late_resync_baseline == 1u);
+    CLOCK_EXPECT(8u, 4u);   /* a contained fault still invalidates the anchor */
 #if FM1_DEVELOPMENT_DIAGNOSTICS
     assert(fm1_audio_cpu1_join_valid == 0u);
 #endif
@@ -276,6 +305,7 @@ int main(void)
     assert(app_calls == calls_before + 1u && ack_count == acks_before + 2u);
     assert(fm1_audio_late_resync_skips == 1u && contained_latched == 1u);
     assert_canary(0u, 0u, 0u);
+    CLOCK_EXPECT(8u, 4u);
 
     /* A new uncontained ownership fault takes priority over contained status. */
     free_half = 0u;
@@ -285,6 +315,10 @@ int main(void)
     assert(fault == 1u && fm1_audio_late_contained_faults == 0u);
     assert(commit_count == commits_before && uac_tap_count == taps_before);
     assert_canary(0u, 0u, 0u);
+    CLOCK_EXPECT(9u, 5u);
+#if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
+    puts("PASS: following a MIDI clock, dropped blocks and resync repeats keep the clock anchor; faults end it");
+#endif
     puts(FM1_DEVELOPMENT_DIAGNOSTICS ?
          "PASS: platform late-drop, ownership, resync, metrics and development profile seals" :
          "PASS: distribution platform late-drop, ownership, resync and metrics");

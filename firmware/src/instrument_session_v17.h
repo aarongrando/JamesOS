@@ -42,6 +42,7 @@ static inline uint32_t br_v19_from_old_mod(uint32_t old)
     X(TRACK, 0, 3) \
     X(OCTAVE, -2, 2) \
     X(MIDI_CH, 0, 16) /* 0 = OFF */ \
+    X(CLOCK, 0, 3) /* 0 OFF, 1 CLOCK/PLAY (clock and START/STOP), 2 SEND, 3 CLOCK (clock only); written 0 or 1 only, as 1.0 reads it: SEND is BR_V17_CLOCK_SEND_BIT with the row 0 (a 2 in the row is read from records of 1.1 builds up to 3575), CLOCK is BR_V17_CLOCK_HAND_BIT with the row 1 */ \
     X(SMOOTH, 0, 100) \
     X(HEAT, 0, 2) \
     X(COMP_SRC, 0, 8) \
@@ -91,7 +92,7 @@ static inline uint32_t br_v19_from_old_mod(uint32_t old)
     S(arp_on, BOOL, 0) \
     S(poly_on, BOOL, 1) \
     S(monitor, BOOL, 0) \
-    S(midi_clock_in, BOOL, 0) \
+    S(midi_clock_in, CLOCK, 0) \
     S(midi_ch_t1, MIDI_CH, 1) \
     S(midi_ch_t2, MIDI_CH, 2) \
     S(midi_ch_t3, MIDI_CH, 3) \
@@ -316,11 +317,21 @@ typedef union { struct { BR_V17_GLOBAL_ROWS(BR_V17_MS, BR_V17_MA) }; int16_t v[B
 typedef union { struct { BR_V17_MASTER_ROWS(BR_V17_MS, BR_V17_MA) }; int16_t v[BR_V17_MASTER_SLOTS]; } br_v17_master_t;
 typedef union { struct { BR_V17_TRACK_ROWS(BR_V17_MS, BR_V17_MA) }; int16_t v[BR_V17_TRACK_SLOTS]; } br_v17_track_t;
 typedef union { struct { BR_V17_KIT_ROWS(BR_V17_MS, BR_V17_MA) }; int16_t v[BR_V17_KIT_SLOTS]; } br_v17_kit_t;
+/* The two patches take upper bits 0..37 of a track's eight route-enable bytes (seven upper bits a byte);
+ * bits 38..55 are written 0 and never read by 1.0. USB AUDIO = FULL is bit 38 of track 1 (byte 5, 0x10). */
+#define BR_V17_USB_FULL_BIT 38u
+/* CLOCK SOURCE = SEND USB is bit 39 of track 1 (byte 5, 0x20), with the clock row written 0: 1.0 reads the row
+ * as off or follow only, and would take a 2 there for follow. */
+#define BR_V17_CLOCK_SEND_BIT 39u
+/* CLOCK SOURCE = CLOCK (the clock without START and STOP) is bit 40 of track 1 (byte 5, 0x40), with the clock
+ * row written 1: 1.0 and 1.1 builds up to 3576 read it as following clock and transport, the nearest they have. */
+#define BR_V17_CLOCK_HAND_BIT 40u
 typedef struct {
     br_v17_global_t global;
     br_v17_master_t master;
     br_v17_track_t track[BR_V17_TRACKS];
     int16_t patch[BR_V17_TRACKS][2][4]; /* source, target, amount, enabled */
+    uint8_t usb_audio_full; /* 0 MASTER, 1 FULL: BR_V17_USB_FULL_BIT of track 1's route-enable bytes */
     uint8_t voice_extra[3][4]; /* portamento, glide mode, amp mode, LPG gate */
     br_v17_kit_t kit;
     uint8_t pattern[BR_V17_PATTERN_BYTES]; /* wire bytes, offsets BR_V17_PAT_* */
@@ -527,7 +538,7 @@ static uint32_t br_v17_encode(const br_session_v17_t *s, uint8_t *out, uint32_t 
                 const br_v17_range_t *r = &br_v17_ranges[row->range];
                 uint32_t n = br_v17_range_size(r);
                 for (k = 0u; k < row->count; ++k, ++slot, at += n)
-                    br_v17_wr(out + at, (uint32_t)br_v17_clamp(v[slot], r, clamps), n);
+                    br_v17_wr(out + at, (uint32_t)br_v17_clamp(!sec && i == BR_V17_GROW_midi_clock_in && (v[slot] == 2 || v[slot] == 3) ? v[slot] - 2 : v[slot], r, clamps), n);   /* SEND and CLOCK go in their bits */
             }
         }
     }
@@ -544,6 +555,9 @@ static uint32_t br_v17_encode(const br_session_v17_t *s, uint8_t *out, uint32_t 
             uint32_t packed = source | target << 5u | amount << 10u | enable << 18u;
             for (k = 0u; k < 19u; ++k, ++bit) out[base + bit / 7u] |= (uint8_t)(((packed >> k) & 1u) << (1u + bit % 7u));
         }
+        if (!rep && s->usb_audio_full) out[base + BR_V17_USB_FULL_BIT / 7u] |= (uint8_t)(1u << (1u + BR_V17_USB_FULL_BIT % 7u));
+        if (!rep && s->global.midi_clock_in == 2) out[base + BR_V17_CLOCK_SEND_BIT / 7u] |= (uint8_t)(1u << (1u + BR_V17_CLOCK_SEND_BIT % 7u));
+        if (!rep && s->global.midi_clock_in == 3) out[base + BR_V17_CLOCK_HAND_BIT / 7u] |= (uint8_t)(1u << (1u + BR_V17_CLOCK_HAND_BIT % 7u));
     }
     /* v19 uses six formerly reserved KIT bytes, two per synth track. */
     {
@@ -669,6 +683,12 @@ static int br_v17_decode(const uint8_t *in, uint32_t len, br_session_v17_t *out,
                 out->patch[rep][slot][2] = (int16_t)br_v17_clamp((int8_t)((packed >> 10u) & 255u), &br_v17_ranges[BR_V17_R_S7], clamps);
                 out->patch[rep][slot][3] = (int16_t)((packed >> 18u) & 1u);
             }
+            out->usb_audio_full = (uint8_t)(68u + BR_V17_USB_FULL_BIT / 7u < stride &&
+                ((p[68u + BR_V17_USB_FULL_BIT / 7u] >> (1u + BR_V17_USB_FULL_BIT % 7u)) & 1u));
+            if (68u + BR_V17_CLOCK_SEND_BIT / 7u < stride && !out->global.midi_clock_in &&
+                ((p[68u + BR_V17_CLOCK_SEND_BIT / 7u] >> (1u + BR_V17_CLOCK_SEND_BIT % 7u)) & 1u)) out->global.midi_clock_in = 2;
+            if (68u + BR_V17_CLOCK_HAND_BIT / 7u < stride && out->global.midi_clock_in == 1 &&
+                ((p[68u + BR_V17_CLOCK_HAND_BIT / 7u] >> (1u + BR_V17_CLOCK_HAND_BIT % 7u)) & 1u)) out->global.midi_clock_in = 3;
         }
     }
     if (br_v17_rd(in + 4, 2u) == BR_V17_LEGACY_VERSION)

@@ -303,6 +303,14 @@ int main(void)
       CHECK(request(0x01, hello, 8) == JCP_OK && (reply[10] & 0x10u));                     /* capability 0x100000 */
       CHECK(reply[11] & 0x02u);                                                            /* capability 0x2000000: engines and drum lane sounds */
       CHECK(request(0x50, 0, 0) == JCP_OK && reply[1] == 0 && reply[2] == 12 && reply_n == 3);
+      /* SILENCE: what SAVE does before it acts, so a held or stuck note cannot keep the store shut to USB */
+      CHECK(reply[11] & 0x04u);                                                            /* capability 0x4000000 */
+      CHECK(request(0x53, q, 1) == JCP_BAD_LENGTH);
+      br_key_down(0u, 1); run(30); CHECK(!br_engine_quiet());
+      br_playing = 1u; CHECK(request(0x53, 0, 0) == JCP_PLAYER_ACTIVE && !br_engine_quiet()); br_playing = 0u;
+      es.mode = 1; CHECK(request(0x53, 0, 0) == JCP_BUSY && !br_engine_quiet()); es.mode = 0;
+      CHECK(request(0x53, 0, 0) == JCP_OK && reply_n == 1 && br_engine_quiet() && br_fx_quiet() && !br_ui.held_note[0]);
+      CHECK(request(0x53, 0, 0) == JCP_OK); run(50);                                       /* nothing sounds: still OK */
       q[0] = 12; CHECK(request(0x51, q, 1) == JCP_BAD_ARGUMENT && request(0x52, q, 1) == JCP_BAD_ARGUMENT);
       q[0] = 4;  CHECK(request(0x51, q, 0) == JCP_BAD_LENGTH && request(0x51, q, 2) == JCP_BAD_LENGTH);
       q[1] = 'd'; CHECK(request(0x52, q, 7) == JCP_BAD_ARGUMENT); q[1] = 'D';              /* a character the panel cannot enter */

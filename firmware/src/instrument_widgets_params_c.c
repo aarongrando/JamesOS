@@ -180,7 +180,7 @@ static __attribute__((noinline)) void bw_clock_source(int32_t x, int32_t y, uint
 
 #else /* BR_PARAM_HOOKS */
 
-/* BR_PAGE_HOME (kit): SNAP. BR_PAGE_MIX: TEMPO (2) CLOCK SOURCE and MONITOR, COMPRESSOR (4)
+/* BR_PAGE_HOME (kit): SNAP. BR_PAGE_MIX: TEMPO (2) CLOCK SOURCE, COMPRESSOR (4)
  * THRESHOLD, RATIO, MAKEUP, COMP KNOBS (5) ATTACK, HOLD, RELEASE, HEAT (6)
  * AMOUNT. COMP MIX stays batch B's MIX; the
  * channel slots keep MIDI_CHANNEL (variant below). */
@@ -196,7 +196,7 @@ static uint32_t br_param_widget_c(uint32_t k, const br_control_t *c)
     if (br_ui.page == BR_PAGE_HOME && !page && k == 2u && br_part[br_ui.part].sound.preset != BR_KIT_PLAITS &&
         br_is_kit(br_part[br_ui.part].sound.preset)) return BR_WIDGET_SNAP;   /* the drum kit's SNAP */
     if (br_ui.page != BR_PAGE_MIX) return BR_WIDGET_NONE;
-    if (page == 2u) return k == 2u ? BR_WIDGET_CLOCK_SOURCE : k == 3u ? BR_WIDGET_MONITOR : BR_WIDGET_NONE;
+    if (page == 2u) return k == 2u ? BR_WIDGET_CLOCK_SOURCE : BR_WIDGET_NONE;
     return page - 4u < 4u ? kind[page - 4u][k & 3u] : BR_WIDGET_NONE;
 }
 /* HEAT AMOUNT: the heat type; COMP TIME: the knob and the three times; the

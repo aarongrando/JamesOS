@@ -21,6 +21,7 @@
  *   3A BLOCK_READ 3B BLOCK_WRITE                a block's mutes, fill span, SONG A and SONG B
  *   44 MODES                                    what a button combination sets on the panel: polyphony, Chord mode
  *   50 PROJECT_INFO  51 PROJECT_LOAD  52 PROJECT_SAVE   the loaded slot; load a slot; save to a slot (capability 0x100000)
+ *   53 SILENCE                                  ends every note and effect tail while stopped, as SAVE does first (capability 0x4000000)
  *   75 KNOB_GET_MANY  76 KNOB_SET_MANY          many knobs in one exchange (capability 0x200000)
  *   36 STEPS_SPARSE                             every step that is on, in lanes chosen, streamed as several replies (0x400000)
  *   45 ENGINE  46 ENGINE_SET                    a track's engine, by its place in the list of engines the track takes (capability 0x2000000)
@@ -660,9 +661,6 @@ static uint32_t jcp_project(uint32_t save, uint32_t slot, const uint8_t *text, u
     }
     if (jcp_hands_on()) { o[0] = JCP_BUSY; return 1u; }
     if (br_playing) { o[0] = JCP_PLAYER_ACTIVE; return 1u; }
-    /* The SAVE button takes the unit out of polyphony before the menu acts; so does this. Without it the
-     * silencing below rebuilt the tracks' engines under the poly voices (the crash of build 3506). */
-    if (!br_poly_before_engine_init()) { o[0] = JCP_BUSY; return 1u; }
     if (!es_silence_for_save()) { o[0] = JCP_BUSY; return 1u; }
     es.error[0] = 0;
     if (!es_slot_ready((int)slot)) {                                /* the menu reads a slot before it acts on it */
@@ -712,7 +710,7 @@ static void jcp_handle(uint32_t head, uint32_t seq, uint32_t cmd, const uint8_t 
         o[1] = b[0]; o[2] = b[1]; o[3] = 1u; o[4] = 1u;             /* token, client 1, version 1 */
         o[5] = BR_PRODUCT_SMK37 ? 2u : 1u;
         o[6] = (uint8_t)JCP_SESSION_FORMAT; o[7] = 0u;
-        jcp_w32(o + 8u, (0xFF3BDu & ~0x280u) | JCP_PROJECTS << 20 | 0xE00000u | JCP_STORED << 24 | 1u << 25);   /* 0x2000000: a track's engine and a drum lane's sound, read and set */   /* 0x1000000: steps of any pattern; 0x280: bits 7, 9 had no command (spec 5.2); 0x100 session read, 0x200000 knob batches, 0x400000 sparse steps, 0x800000 PING counters */                                  /* parameters by position, steps, patterns, arrangement, transport, chord steps, playhead and panel (0x2000), sounds of the bank (0x4000), mixer (0x8000), notices of what changes on the unit (0x10000, asked for with flag 2 of HELLO), modes (0x20000), transport start at a song block (0x40000), block settings (0x80000), project slots (0x100000) */
+        jcp_w32(o + 8u, (0xFF3BDu & ~0x280u) | JCP_PROJECTS << 20 | 0xE00000u | JCP_STORED << 24 | 1u << 25 | JCP_PROJECTS << 26);   /* 0x4000000: SILENCE */   /* 0x2000000: a track's engine and a drum lane's sound, read and set */   /* 0x1000000: steps of any pattern; 0x280: bits 7, 9 had no command (spec 5.2); 0x100 session read, 0x200000 knob batches, 0x400000 sparse steps, 0x800000 PING counters */                                  /* parameters by position, steps, patterns, arrangement, transport, chord steps, playhead and panel (0x2000), sounds of the bank (0x4000), mixer (0x8000), notices of what changes on the unit (0x10000, asked for with flag 2 of HELLO), modes (0x20000), transport start at a song block (0x40000), block settings (0x80000), project slots (0x100000) */
         jcp_w32(o + 12u, 0);                                        /* registry hash: none yet */
         o[16] = BR_PARTS; o[17] = BR_SYNTH_PARTS; o[18] = BR_DRUM_LANES; o[19] = BR_STEPS;
 #ifdef BR_PATTERN_SONG
@@ -869,8 +867,15 @@ static void jcp_handle(uint32_t head, uint32_t seq, uint32_t cmd, const uint8_t 
         br_ui.edit_key = 0xFFFFFFFFu; br_ui.redraw = 1u;
     } else if (cmd == 0x40u) {                                      /* TRANSPORT: 0 stop, 1 start */
         if ((n != 1u && n != 2u) || b[0] > 1u || (n == 2u && !b[0])) { o[0] = JCP_BAD_ARGUMENT; goto send; }
-        if (br_midi_clock_enabled) { o[0] = JCP_NOT_ALLOWED; goto send; }
+        if (br_midi_clock_enabled && !(br_midi_clock_hand && n == 1u)) { o[0] = JCP_NOT_ALLOWED; goto send; }
         if (jcp_hands_on()) { o[0] = JCP_BUSY; goto send; }
+#if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
+        if (br_midi_clock_enabled) {                                /* CLOCK: as PLAY by hand */
+            if (!b[0]) br_engine_midi_transport(0xFCu);
+            else if (br_playing || !br_engine_clock_hand_start()) { o[0] = br_playing ? JCP_OK : JCP_NOT_ALLOWED; goto send; }
+            o[0] = JCP_OK; br_ui.redraw = 1u; goto send;
+        }
+#endif
 #ifdef BR_ARRANGER
         if (n == 2u) {                                              /* start the song at block b[1] (capability 0x40000) */
             int r = br_arranger_play(b[1]);
@@ -1041,6 +1046,14 @@ static void jcp_handle(uint32_t head, uint32_t seq, uint32_t cmd, const uint8_t 
         if (!n || (cmd == 0x51u && n != 1u)) { o[0] = JCP_BAD_LENGTH; goto send; }
         len = jcp_project(cmd == 0x52u, b[0], b + 1u, n - 1u, o);
         if (cmd == 0x51u && o[0] == JCP_OK) jcp_watch.primed = 0u;  /* everything changed: notices start again from here */
+    } else if (cmd == 0x53u) {                                      /* SILENCE: every note and effect tail ends, as the SAVE button does before it acts */
+        /* The store is read only while nothing sounds (project read, project list, the delete review), and a
+         * held, latched or stuck note or a tail that does not die away kept it shut with no remedy over USB. */
+        if (n) { o[0] = JCP_BAD_LENGTH; goto send; }
+        if (jcp_hands_on()) { o[0] = JCP_BUSY; goto send; }
+        if (br_playing) { o[0] = JCP_PLAYER_ACTIVE; goto send; }
+        if (!es_silence_for_save()) o[0] = JCP_BUSY;
+        br_ui.redraw = 1u;
 #endif
     } else o[0] = JCP_UNKNOWN_COMMAND;
 send:

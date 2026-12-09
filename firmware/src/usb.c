@@ -200,6 +200,14 @@ static uint32_t midi_in_time_q[MQ];
 #define MIDI_INPUT_TIMESTAMP(i) ((void)0)
 #endif
 static volatile uint32_t mi_w, mi_r, mo_w, mo_r;
+#ifndef FELUCCA_LOADER
+/* 1: the foreground has stopped emptying the ring (midi_in_stall.h). Notes and clock from USB are dropped
+ * here until its tick runs again; SysEx (JCP, the update request) is never held up by them. */
+static volatile uint32_t midi_in_stalled;
+#define MIDI_IN_RING_OPEN() (!midi_in_stalled)
+#else
+#define MIDI_IN_RING_OPEN() 1
+#endif
 static void midi_out_event(uint32_t pkt)            /* from the audio ISR */
 {
     if (usb.config && mo_w - mo_r < MQ) {
@@ -807,7 +815,7 @@ static void midi_in_event(uint32_t pkt)
         (cin == 0x3u && st == 0xF2u && !((pkt >> 16) & 0x80u) && !(pkt & 0x80000000u)) ||
 #endif
         (cin == 0xFu && (st == 0xF8u || st == 0xFAu || st == 0xFBu || st == 0xFCu))) {
-        if (mi_w - mi_r < MQ) {
+        if (MIDI_IN_RING_OPEN() && mi_w - mi_r < MQ) {
             MIDI_INPUT_TIMESTAMP(mi_w);
             MIDI_INPUT_GENERATION(mi_w);
             midi_in_q[mi_w % MQ] = cin == 0x3u ? pkt : 0xFu | st << 8;
@@ -818,7 +826,7 @@ static void midi_in_event(uint32_t pkt)
     }
     if (cin >= 8u && cin <= 0xEu && (st >> 4) == cin && !((pkt >> 16) & 0x80u) &&
         (cin == 0xCu || cin == 0xDu || !(pkt & 0x80000000u))) {
-        if (mi_w - mi_r < MQ) {
+        if (MIDI_IN_RING_OPEN() && mi_w - mi_r < MQ) {
             MIDI_INPUT_TIMESTAMP(mi_w);
             MIDI_INPUT_GENERATION(mi_w);
             midi_in_q[mi_w % MQ] = pkt;
@@ -938,14 +946,58 @@ static void ota_frame_done(void)
 }
 #endif
 
+/* The app's timed MIDI output (midi_out_schedule.h); the loader has none. */
+#ifdef FM1_MIDI_OUT_SCHEDULE
+#define EP1_SCHEDULED_PENDING() fm1_midi_out_pending(FM1_MIDI_OUT_SCHEDULE)
+#else
+#define EP1_SCHEDULED_PENDING() 0
+#endif
+
+#ifdef FM1_MIDI_OUT_SCHEDULE
+/* TIMER5, 2 kHz, nested in the render (as uac_service): sends the timed MIDI output that is due and
+ * nothing else. Outside a render usb_poll's ep1_tx sends it. Without this the sequencer's notes and
+ * the clock left only when a render had ended, about once per audio block on a loaded project. */
+static void midi_out_service(void)
+{
+    uint32_t csr, n = 0, pkt, now;
+    if (!usb.up || !usb.config)
+        return;
+#if FELUCCA_OTA
+    if (sx_busy || so_r != so_w)
+        return;                                         /* a SysEx is going out: never split it */
+#endif
+    now = FM1_MIDI_TIMESTAMP();
+    if (!fm1_midi_out_due(FM1_MIDI_OUT_SCHEDULE, now))
+        return;
+    sie_wr(S_INDEX, 1);
+    csr = sie_rd(S_TXCSR1);
+    if (csr & 0x01u)
+        return;                                         /* previous packet still pending */
+    if (csr & 0x80u)
+        sie_wr(S_TXCSR1, csr & ~0x80u);
+    while (n < 64u && fm1_midi_out_pop(FM1_MIDI_OUT_SCHEDULE, now, &pkt)) {
+        ep1tx[n] = (uint8_t)pkt;
+        ep1tx[n + 1] = (uint8_t)(pkt >> 8);
+        ep1tx[n + 2] = (uint8_t)(pkt >> 16);
+        ep1tx[n + 3] = (uint8_t)(pkt >> 24);
+        n += 4u;
+    }
+    if (!n)
+        return;
+    fm1_usb_ep_send(1, ep1tx, n);
+    sie_wr(S_TXCSR1, sie_rd(S_TXCSR1) | 0x01u);
+    usb.tx_pkts++;
+}
+#endif
+
 static void ep1_tx(void)
 {
     uint32_t csr, n = 0;
 #if FELUCCA_OTA
-    if (mo_w == mo_r && so_w == so_r)
+    if (mo_w == mo_r && so_w == so_r && !EP1_SCHEDULED_PENDING())
         return;
 #else
-    if (mo_w == mo_r)
+    if (mo_w == mo_r && !EP1_SCHEDULED_PENDING())
         return;
 #endif
     sie_wr(S_INDEX, 1);
@@ -964,6 +1016,21 @@ static void ep1_tx(void)
         n += 4u;
         so_r++;
     }
+    if (!sx_busy && so_r == so_w)
+#endif
+    {
+#ifdef FM1_MIDI_OUT_SCHEDULE
+        uint32_t pkt, now = FM1_MIDI_TIMESTAMP();       /* clock and sequencer notes first: they are timed */
+        while (n < 64u && fm1_midi_out_pop(FM1_MIDI_OUT_SCHEDULE, now, &pkt)) {
+            ep1tx[n] = (uint8_t)pkt;
+            ep1tx[n + 1] = (uint8_t)(pkt >> 8);
+            ep1tx[n + 2] = (uint8_t)(pkt >> 16);
+            ep1tx[n + 3] = (uint8_t)(pkt >> 24);
+            n += 4u;
+        }
+#endif
+    }
+#if FELUCCA_OTA
     while (!sx_busy && so_r == so_w && mo_r != mo_w && n < 64u) {
 #else
     while (mo_r != mo_w && n < 64u) {
@@ -1071,8 +1138,11 @@ static __attribute__((noinline)) void uac_render_start(void)   /* audio ISR, bef
     }
 }
 
-/* platform_audio_block_done is the sole tap caller and clamps every sample
- * to [-32767,32767] before entering this function. Retain the output clamp
+/* platform_audio_block_done is the sole tap caller. With USB AUDIO = MASTER it
+ * clamps every sample to [-32767,32767] before entering this function. With
+ * USB AUDIO = FULL (BR_USB_AUDIO_FULL) it taps the block before the MASTER gain
+ * and its clamp, so the input is clamped here, to the same interval: the
+ * recording is then what the gain pass gives at 4096. Retain the output clamp
  * after the 48k FIR, whose sum can exceed that input interval. */
 
 static inline int32_t uac_s16(int32_t v)
@@ -1082,7 +1152,11 @@ static inline int32_t uac_s16(int32_t v)
 
 static inline int32_t uac_input_s16(int32_t v)
 {
+#if defined(BR_USB_AUDIO_FULL) && BR_USB_AUDIO_FULL
+    return v > 32767 ? 32767 : v < -32767 ? -32767 : v;
+#else
     return v;
+#endif
 }
 
 #if FELUCCA_UAC_48K
@@ -1373,6 +1447,10 @@ static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
         ep1_rx();
     if (usb.config)
         ep1_tx();
+#ifdef FM1_MIDI_OUT_SCHEDULE
+    else
+        fm1_midi_out_drop(FM1_MIDI_OUT_SCHEDULE);
+#endif
 #if FELUCCA_CDC
     if (usb.config) {
         if (ir & 0x08u)

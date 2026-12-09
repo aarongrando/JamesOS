@@ -102,13 +102,14 @@ int main(void)
         assert(br_session_valid(&saved) && br_restore(&saved) && br_master.fx.smooth == 100u);
     }
 
-    /* Screens: FILTER, RESONANCE, ENV DEPTH; the fourth control is unused. */
+    /* Screens: FILTER, RESONANCE, ENV DEPTH; the fourth control is the CPU MONITOR switch. */
     setup();
     br_ui.page = BR_PAGE_MIX; br_ui.screen[BR_PAGE_MIX] = 1u;
     assert(br_screen_count() == 9u);   /* screen IDs 0-8; GLO shows six, then TEMPO / MIDI */
-    assert(!strcmp(br_control(2u).label, "ENV DEPTH") && !br_control(3u).label[0]);
+    assert(!strcmp(br_control(2u).label, "ENV DEPTH") && !strcmp(br_control(3u).label, "MONITOR") && br_control(3u).high == 1);
     br_control_turn(2u, -30); br_control_turn(3u, 55);
-    assert(br_master.fx.env_depth == -30 && br_master.fx.smooth == 0u);
+    assert(br_master.fx.env_depth == -30 && br_master.fx.smooth == 0u && br_monitor_on());
+    br_control_turn(3u, -1); assert(!br_monitor_on());
     br_ui.screen[BR_PAGE_MIX] = 6u;
     assert(!strcmp(br_header_title(), "GLOBAL / HEAT") && !strcmp(br_control(0u).label, "HEAT TYPE") && !strcmp(br_control(1u).label, "AMOUNT"));
     br_control_turn(0u, 1); br_control_turn(1u, 40);

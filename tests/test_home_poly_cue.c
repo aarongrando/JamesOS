@@ -43,22 +43,6 @@ int main(void)
     br_widget_text((240 - br_widget_text_width("POLYPHONY ON")) / 2, 8, "POLYPHONY ON", BR_GLOBAL_ACC);
     cv_blit(0u, 216u);
     assert(!memcmp(actual, fb + 216u * 240u, sizeof actual));
-#if defined(BR_ADAPTIVE_POLY) && BR_ADAPTIVE_POLY
-    {   /* The real HOME badge reads the allocator's model-specific limit. */
-        static uint16_t badge[240u * 28u];
-        for (uint32_t voices = 3u; voices <= 8u; ++voices) {
-            char label[24], n[8];
-            br_poly_scheduler_enabled = 1u; br_poly_scheduler.source.allocator.limit = voices;
-            br_ui_accent = br_track_color(0u); br_draw_page_route_badge(1u, 0u);
-            memcpy(badge, fb + 38u * 240u, sizeof badge);
-            cv_begin(240u, 28u, BR_BACKGROUND); br_text_copy(label, "POLY: ", sizeof label);
-            br_number(n, (int32_t)voices); br_text_append(label, n, sizeof label);
-            br_text_append(label, " VOICES", sizeof label); br_draw_page_badge(label, br_track_color(0u));
-            cv_blit(0u, 38u); assert(!memcmp(badge, fb + 38u * 240u, sizeof badge));
-        }
-        br_poly_scheduler_enabled = 0u;
-    }
-#endif
     br_part[0].sound.voice_mode = 2u; br_playing = 1u;
     /* No "POLYPHONY OFF DURING PLAYBACK" cue (owner, 23 Nov 2026): playing shows the ordinary status, no warning. */
     br_message("TEMPORARY STATUS"); br_draw_status(1u);

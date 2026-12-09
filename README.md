@@ -10,18 +10,19 @@ A [Gjelly](https://gjelly.com/JamesOS) project by Aaron Grando, a.k.a. James Os.
 
 **[Install or update](https://gjelly.com/JamesOS/install)** · **[FM-1 manual](https://gjelly.com/JamesOS/manual)** · **[SMK-37 Pro manual](https://gjelly.com/JamesOS/manual-k)** · **[What's new](https://gjelly.com/JamesOS/whats-new)** · **[Command line](https://github.com/aarongrando/jamesos-cli)**
 
-## Current release
+## Public Test Realm
 
-**1.0.1 · Build 3597 · December 8, 2026**
+This is the `ptr` branch: the source of the JamesOS Public Test Realm, where changes reach JamesOS first while they are still moving. The stable release, JamesOS 1.0.1, is on [`main`](https://github.com/aarongrando/JamesOS/tree/main).
+
+**1.1 PTR · Build 3606**
 
 | Product | Device | Firmware identity |
 | --- | --- | --- |
-| JamesOS | M-VAVE FM-1 | `FM-1_9673597` |
-| JamesOS-K | SMK-37 family keyboards | `SMK-37 Pro_9653597` |
+| JamesOS | M-VAVE FM-1 | `FM-1_9673606` |
 
-Both products share this source tree. Each has its own firmware packages and control layout. The browser [Project Editor](https://gjelly.com/editor) works with the FM-1.
+This build is for the FM-1. **Back up your projects before you install it:** what you save on a Public Test Realm build may not open on JamesOS 1.0.
 
-[Release notes](docs/RELEASE-1.0.md) · [Firmware and source downloads](https://github.com/aarongrando/JamesOS/releases/tag/v1.0.1)
+[What's in it](https://gjelly.com/JamesOS/ptr) · [Firmware and source downloads](https://github.com/aarongrando/JamesOS/releases/tag/v1.1-ptr-3606)
 
 ## Screens
 
@@ -71,15 +72,15 @@ See the [release notes](docs/RELEASE-1.0.md) for details.
 ## Install or update
 
 1. Save your work into a named slot on the instrument.
-2. Open the [installer](https://gjelly.com/JamesOS/install) in Chrome or Edge on a desktop computer.
+2. Open the [Public Test Realm installer](https://gjelly.com/JamesOS/install/ptr) in Chrome or Edge on a desktop computer.
 3. Connect your instrument with a USB data cable and follow the installer. It chooses the right package for your instrument.
 4. Keep it switched on and connected until the installer reports that it is done.
 
-1.0 installs over JamesOS 1.0b and over M-VAVE's original firmware. A first install also replaces the bootloader with m-bootloader 3.0, and the installer asks you to confirm first; after that it cannot put 1.0b back. Changing firmware can overwrite saved data, and an interrupted update can leave the instrument unresponsive.
+This build installs on an FM-1 over JamesOS 1.0, a released 1.0b build or M-VAVE's original V15 firmware. A first install also replaces the bootloader with m-bootloader 3.0, and the installer asks you to confirm first; after that it cannot put 1.0b back. Changing firmware can overwrite saved data, and an interrupted update can leave the instrument unresponsive.
 
 ### Existing projects
 
-The update keeps the saved projects where they are, and projects saved with 1.0b load in 1.0. Projects saved with 1.0 cannot be opened by 1.0b. An FM-1 coming from the original V16 firmware starts with twelve empty slots. An FM-1 that still runs 1.0a cannot take 1.0 directly: return it to the original firmware first.
+The install keeps the saved projects where they are. A project saved on a Public Test Realm build may not open on JamesOS 1.0, and taking it back to 1.0 is not promised. An FM-1 on the original V16 firmware takes [JamesOS 1.0](https://gjelly.com/JamesOS/install) first. An FM-1 that still runs 1.0a returns to the original V15 firmware first. To go back to the release, install JamesOS 1.0 from [its installer](https://gjelly.com/JamesOS/install).
 
 ## Accessibility
 
@@ -87,17 +88,13 @@ The [FM-1 Screen Reader](https://charlesvestal.github.io/fm1-reader/) reads page
 
 ## Known issues
 
-- The click track setting and the MPE track are not saved. Both are off at power-on.
-- The click has no count-in under an external MIDI clock.
-- With external clock, JamesOS can join two to three beats late if a master starts clock and playback together.
-- Tracks with different step rates can drift at some tempos.
-- Drum retrigger repeats can land up to 4.9 ms early.
+What is known about this build is under [Known for now](https://gjelly.com/JamesOS/ptr#known) on the Public Test Realm page.
 
-To [report a problem](https://github.com/aarongrando/JamesOS/issues), include your device, firmware build, the steps that lead to it and what happened.
+To [report a problem](https://github.com/aarongrando/JamesOS/issues), put PTR and the build number from the TEMPO screen in the title, and include your device, the steps that lead to it and what happened.
 
 ## Build from source
 
-See [Build instructions](docs/BUILD.md) for the build-3597 commands and the host tests. Both products are built with the open pi32v2 LLVM compiler and the pinned AC79 SDK. The Plaits engines are a git submodule: run `git submodule update --init firmware/plaits` after cloning.
+See [Build instructions](docs/BUILD.md) for the build-3606 commands and the host tests. Both products are built with the open pi32v2 LLVM compiler and the pinned AC79 SDK. The Plaits engines are a git submodule: run `git submodule update --init firmware/plaits` after cloning.
 
 | Directory | Contents |
 | --- | --- |
@@ -112,6 +109,6 @@ See [Build instructions](docs/BUILD.md) for the build-3597 commands and the host
 
 JamesOS firmware is **GPL-3.0-only**; see [LICENSE](LICENSE). Third-party components keep their own terms, listed in [Third-party notices](docs/legal/THIRD-PARTY-NOTICES.md).
 
-Built on [Dinghy](https://github.com/zvenson/dinghy) by zvenson and [Felucca](https://github.com/hugelton/Felucca) by Leo Kuroshita and Hügelton Instruments, with [SLOOP](https://github.com/isod89/sloop-fm1) contributions. The JamesOS Plaits package is GPL-3.0-only as a whole; the Plaits, Braids and stmlib files by Emilie Gillet keep their MIT notices. [m-bootloader](https://github.com/jvitkauskas/m-bootloader) is MIT. JamesOS-K's SMK-37 input and display support derive from M. Geisler's Felucca SMK-37 port. The HD interface uses Chakra Petch under the SIL Open Font License; see the [font notice](docs/legal/HD-FONT-NOTICE.md).
+Built on [Dinghy](https://github.com/zvenson/dinghy) by zvenson and [Felucca](https://github.com/hugelton/Felucca) by Leo Kuroshita and Hügelton Instruments, with [SLOOP](https://github.com/isod89/sloop-fm1) contributions. MIDI out and the USB AUDIO setting began in [HomoHabilis's fork of JamesOS](https://github.com/HomoHabilis/JamesOS). The JamesOS Plaits package is GPL-3.0-only as a whole; the Plaits, Braids and stmlib files by Emilie Gillet keep their MIT notices. [m-bootloader](https://github.com/jvitkauskas/m-bootloader) is MIT. JamesOS-K's SMK-37 input and display support derive from M. Geisler's Felucca SMK-37 port. The HD interface uses Chakra Petch under the SIL Open Font License; see the [font notice](docs/legal/HD-FONT-NOTICE.md).
 
 JamesOS and JamesOS-K are independent community projects, unaffiliated with M-VAVE or Mutable Instruments.

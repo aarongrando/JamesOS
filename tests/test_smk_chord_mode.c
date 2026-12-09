@@ -12,11 +12,13 @@
 static int32_t blk[2u * HALF_FRAMES];
 static void tick(void)
 {
+    br_chord_voice_room = 7u;                   /* the room the device foreground gives an idle unit */
     ++fm1_ms; br_app_tick();
     memset(blk, 0, sizeof blk); app_audio(blk, HALF_FRAMES);
 }
 static void ticks(uint32_t n) { while (n--) tick(); }
-static void keys(uint32_t mask) { host_note_pressed |= mask & ~fm1_in.notes; fm1_in.notes = mask; ticks(3); }
+/* (12 ticks: the balancer starts a chord's notes over the next blocks, one cold start a block) */
+static void keys(uint32_t mask) { host_note_pressed |= mask & ~fm1_in.notes; fm1_in.notes = mask; ticks(12); }
 static void tap(uint32_t button)
 {
     fm1_in.buttons |= 1u << button; host_pressed |= 1u << button; tick();
@@ -29,25 +31,32 @@ static void long_press(uint32_t button)
 }
 #define K(k) (1u << (k))
 #define PAD(p) (1u << (p))
-static uint32_t held(void) { return br_poly_scheduler_events.count; }
+/* Polyphony is the voice load balancer's (owner, 7 Dec 2026): a held note is the track's own voice or one
+ * of the balancer's. These read both, over the three synth tracks. A voice index: 0..2 a track's own, 8 + v
+ * the balancer's voice v. A voice waiting for its start block counts as sounding. */
+static uint32_t held(void) { return (uint32_t)br_live_count[0] + br_live_count[1] + br_live_count[2]; }
+static int chord_live(const br_chord_voice_t *c)
+{ return c->part < BR_SYNTH_PARTS && !c->late_off && (c->pending || (c->env.stage != BR_ENV_OFF && c->env.stage != BR_ENV_RELEASE)); }
+static int own_live(uint32_t p) { return br_env[p].stage != BR_ENV_OFF && br_env[p].stage != BR_ENV_RELEASE; }
 static uint32_t sounding(void)
 {
     uint32_t n = 0;
-    for (uint32_t i = 0; i < BR_POLY_VOICES; ++i)
-        n += br_poly_scheduler.envelope[i].stage != BR_ENV_OFF && br_poly_scheduler.envelope[i].stage != BR_ENV_RELEASE;
+    for (uint32_t p = 0; p < BR_SYNTH_PARTS; ++p) n += (uint32_t)own_live(p);
+    for (uint32_t v = 0; v < BR_CHORD_VOICES; ++v) n += (uint32_t)chord_live(&br_chord_voice[v]);
     return n;
 }
 static int voice_with_note(uint32_t note)
 {
-    for (uint32_t i = 0; i < BR_POLY_VOICES; ++i)
-        if (br_poly_scheduler.envelope[i].stage != BR_ENV_OFF && br_poly_scheduler.envelope[i].stage != BR_ENV_RELEASE &&
-            br_poly_scheduler.envelope[i].note == note) return (int)i;
+    for (uint32_t p = 0; p < BR_SYNTH_PARTS; ++p) if (own_live(p) && br_env[p].note == note) return (int)p;
+    for (uint32_t v = 0; v < BR_CHORD_VOICES; ++v)
+        if (chord_live(&br_chord_voice[v]) && br_chord_voice[v].note == note) return (int)(8u + v);
     return -1;
 }
+/* 1: the selected track's held notes sound together; 0: one voice. (Once: whole-unit polyphony on or off.) */
 static uint32_t wait_poly(uint32_t want, uint32_t limit)
 {
-    while (limit-- && br_poly_mode_active() != want) tick();
-    return br_poly_mode_active() == want;
+    while (limit-- && (br_ui.part < BR_SYNTH_PARTS && br_poly_live_now(br_ui.part)) != want) tick();
+    return (br_ui.part < BR_SYNTH_PARTS && br_poly_live_now(br_ui.part)) == want;
 }
 /* a pad press (and, with hold, it stays down) */
 static void pad_down(uint32_t pad) { br_smk_chord_pads((uint16_t)PAD(pad), (uint16_t)(PAD(pad) | br_smk_chord_pads_down)); }
@@ -56,7 +65,7 @@ static void pad_tap(uint32_t pad) { pad_down(pad); pad_up(pad); }
 static uint32_t stage_of(uint32_t note)     /* the envelope stage of the voice sounding this note (0 if none) */
 {
     int v = voice_with_note(note);
-    return v < 0 ? 0u : br_poly_scheduler.envelope[v].stage;
+    return v < 0 ? 0u : v < 8 ? br_env[v].stage : br_chord_voice[v - 8].pending ? 255u : br_chord_voice[v - 8].env.stage;
 }
 static void notes_are(const uint8_t *want, uint32_t n)   /* the arpeggiator's notes, any order */
 {
@@ -272,7 +281,7 @@ int main(void)
     /* 11b. The sequencer plays (owner, 5 Dec 2026): a POLY track still sounds the whole chord, each note on a
      * voice of its own; the key's release ends them all. */
     clear();
-    tap(BTN_PLAY); ticks(20); assert(br_playing && !br_poly_mode_active());
+    tap(BTN_PLAY); ticks(20); assert(br_playing);
     br_chord_voice_room = 7u;                            /* the room the device foreground would give */
     pad_down(2);
     keys(K(7)); ticks(12);

@@ -31,6 +31,8 @@
 #define BR_CLOCK_ANCHOR_INIT    3u    /* the timeline could not be set up */
 #define BR_CLOCK_ANCHOR_SERVICE 4u    /* the audio service asked: a skipped half, a render that was not OK,
                                        * pipeline mode, a contained worker fault */
+#define BR_CLOCK_ANCHOR_LATE    5u    /* 1.1: more late or unobserved halves in a row than the ride-out allows
+                                       * (BR_CLOCK_LATE_HALVES); EDGE is then a half off by more than a late one */
 #define BR_CLOCK_ANCHOR_FROM(reason) (((reason) >> 8) & 7u)   /* carried above the flags in br_clock_fail's reason */
 #define BR_CLOCK_ANCHOR_AT(from) ((uint32_t)(from) << 8)
 #endif

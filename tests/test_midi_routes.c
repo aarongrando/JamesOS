@@ -1,4 +1,5 @@
 #include "../firmware/src/instrument_midi_routes.h"
+#include "../firmware/src/midi_in_stall.h"
 #include <assert.h>
 int main(void)
 {
@@ -43,5 +44,18 @@ int main(void)
     br_midi_route_invalidate(&s, 1u);
     br_midi_route_forget_all(&s);                /* input flushed: the old note-off is not waited for */
     assert(br_midi_route_on(&s,ch,16,42)==1u && br_midi_route_off(&s,16,42)==1u);
+    {   /* the input ring is not being emptied: found short of room on eight passes over a second */
+        fm1_midi_in_stall_t st = {0, 0}; uint32_t t = 5000u, k;
+        for (k = 0; k < 100u; ++k) assert(!fm1_midi_in_stalled(&st, 24u, 24u, t += 50u));   /* room: never */
+        for (k = 0; k < 7u; ++k) assert(!fm1_midi_in_stalled(&st, 3u, 24u, t += 400u));     /* a second gone, too few passes */
+        assert(!fm1_midi_in_stalled(&st, 40u, 24u, t += 1u));                               /* a tick emptied it */
+        for (k = 0; k < 20u; ++k) assert(!fm1_midi_in_stalled(&st, 3u, 24u, t += 50u));     /* passes enough, 950 ms */
+        assert(fm1_midi_in_stalled(&st, 3u, 24u, t += 50u));                                /* 1000 ms: stalled */
+        assert(!fm1_midi_in_stalled(&st, 0u, 24u, t += 1u));                                /* counted afresh */
+        st.polls = 0u; t = 0xFFFFFE00u;                                                     /* the millisecond count wraps */
+        for (k = 0; k < 7u; ++k) assert(!fm1_midi_in_stalled(&st, 0u, 24u, t += 100u));
+        for (k = 0; k < 3u; ++k) assert(!fm1_midi_in_stalled(&st, 0u, 24u, t += 100u));
+        assert(fm1_midi_in_stalled(&st, 0u, 24u, t += 100u));
+    }
     return 0;
 }

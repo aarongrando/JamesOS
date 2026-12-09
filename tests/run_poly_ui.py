@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Polyphony through the real UI and engine (tests/test_poly_ui.c, tests/test_poly_project_usb.c), FM-1 or SMK-37 Pro; never touches hardware.
+"""Polyphony through the real UI and engine (tests/test_poly_ui.c), FM-1 or SMK-37 Pro; never touches hardware.
 
     python3 tests/run_poly_ui.py --target fm1|smk37
 
@@ -28,8 +28,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     # run_drive's FLAGS carry the suite's product defines (e.g. -DBR_CAP_POLY=0): replace them
     flags = [f for f in FLAGS if not f.startswith(('-DBR_PRODUCT=', '-DBR_CAP_POLY='))]
-    # test_poly_project_usb.c: the control protocol's project load and save while polyphony is on
-    for test in ('test_poly_ui', 'test_poly_project_usb'):
+    for test in ('test_poly_ui',):
         binary = out / test
         subprocess.run(['c++', '-x', 'c', *flags, *PRODUCT[a.target], '-DFM1_DEVELOPMENT_DIAGNOSTICS=0',
                         f'tests/{test}.c', 'firmware/src/audio_fixed8_plan_unit.c', '-x', 'none',

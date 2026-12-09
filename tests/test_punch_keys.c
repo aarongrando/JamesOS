@@ -160,6 +160,26 @@ int main(void)
             assert(d.phase == phase + 256u && d.last == BR_PUNCH_TREM);
             (void)gain;
         }
+        /* While the sequencer plays the chop sits on its beat, wherever in the beat the key went down;
+         * stopped (beat_at 0), it counts from the press. */
+        assert(br_punch_beat_at(256u, quarter, 256u, 0u) == 1u);                  /* the first block of a bar */
+        assert(br_punch_beat_at(100u, quarter, 256u, 0u) == 1u + quarter - 156u); /* the beat wrapped in the block */
+        assert(br_punch_beat_at(600u, quarter, 256u, 1u) == 1u + 88u);            /* output one block behind */
+        assert(br_punch_beat_at(quarter + 300u, quarter, 256u, 0u) == 1u + 44u);  /* a count left from a slower tempo */
+        assert(br_punch_beat_at(0u, 0u, 256u, 0u) == 0u);
+        for (uint32_t locked = 0u; locked < 2u; ++locked) {
+            uint32_t metro = 7168u, fell = 0u;         /* pressed 7168 frames into the beat */
+            memset(&d, 0, sizeof d); c.trem_rate = 0u;  /* 1/4: high for the first half of the beat */
+            for (uint32_t block = 1u; block <= 60u && !fell; ++block) {
+                for (uint32_t i = 0u; i < 512u; ++i) buf[i] = 10000;
+                metro = (metro + 256u) % quarter;
+                d.beat_at = locked ? br_punch_beat_at(metro, quarter, 256u, 0u) : 0u;
+                br_punch_process(&d, &c, BR_PUNCH_TREM, buf, 256u, quarter);
+                if (buf[510] < 5000) fell = block;
+            }
+            /* Half a beat is 11025 frames: 3857 after the press when locked, 11025 when not. */
+            if (locked) assert(fell == 16u); else assert(fell == 44u);
+        }
         /* Filter sweep keeps its progress and echo keeps its line when only the mode changes. */
         memset(&d, 0, sizeof d); c.filter_shape = 2u; c.filter_amount = 31u;
         for (uint32_t block = 0u; block < 10u; ++block) {

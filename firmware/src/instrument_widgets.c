@@ -39,7 +39,9 @@ enum { BR_PARAM_ANIM_NONE, BR_PARAM_ANIM_CLOCK, BR_PARAM_ANIM_LFO1, BR_PARAM_ANI
  * neither has to edit the other's file). */
 enum { BR_BLEND_OSC, BR_BLEND_PAR };                         /* BR_WIDGET_MIX (D01, B) */
 enum { BR_SEND_DRIVE, BR_SEND_DELAY, BR_SEND_MOD, BR_SEND_REVERB };   /* BR_WIDGET_SEND (D02, B): br_fx_icon's k */
-enum { BR_ORBIT_LFO, BR_ORBIT_TARGET_LFO1, BR_ORBIT_TARGET_LFO2 }; /* BR_WIDGET_ORBIT (D10, B) */
+enum { BR_ORBIT_LFO, BR_ORBIT_TARGET_LFO1, BR_ORBIT_TARGET_LFO2,
+       BR_ORBIT_GLOBAL_LFO, BR_ORBIT_LFO1, BR_ORBIT_LFO2 };  /* BR_WIDGET_ORBIT (D10, B); the last three: an LFO's own RATE,
+                                                               * its head in the LFO's colour (pixel pictures) */
 static void br_track_badge(int32_t x, int32_t y, uint32_t part, uint32_t compact);
 
 #include "instrument_shapes.c"
@@ -417,6 +419,15 @@ static void br_widget_text_2x(int32_t x, int32_t y, const char *text, uint16_t c
     br_widget_text_scaled(x, y, text, color, 2);
 }
 
+/* Experimental: 1 draws every control picture as pixel art in 2x2 cells (instrument_widgets_pixel.c: the
+ * 1.0a HOME drawings, the other HD designs redrawn on the grid); 0 is the HD build, unchanged. Mapping,
+ * variants, animation and marks are the same either way. */
+#ifndef BR_PIXEL_ICONS
+#define BR_PIXEL_ICONS 1
+#endif
+#if BR_PIXEL_ICONS
+#include "instrument_widgets_pixel.c"
+#else
 static void bw_pot(int32_t x, int32_t y, uint32_t s, uint32_t q)
 {
     int32_t cx = bw_q8(x) + (int32_t)s * 128, cy = bw_q8(y) + (int32_t)s * 128;
@@ -1376,6 +1387,7 @@ static __attribute__((minsize, noinline)) void pg_lollipop(int32_t cx, int32_t t
 #include "instrument_widgets_params_b.c"
 #include "instrument_widgets_params_c.c"
 #include "instrument_widgets_params_d.c"
+#endif /* BR_PIXEL_ICONS */
 
 static void br_widget_draw(uint32_t kind, int32_t x, int32_t y, uint32_t size,
                            uint32_t q0_127, uint32_t variant,

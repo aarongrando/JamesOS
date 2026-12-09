@@ -58,6 +58,7 @@ static br_session_t br_diagnostic_session;
 #endif
 static uint32_t br_diagnostic_chunks[BR_DIAGNOSTIC_CHUNK_WORDS];
 static uint32_t br_diagnostic_upload_length;
+static uint32_t br_diagnostic_upload_ms;      /* fm1_ms at the upload's last piece: an abandoned upload ends after 120 s */
 #if defined(FM1_DEVICE) && defined(FM1_PATTERN_DEVICE) && FM1_PATTERN_DEVICE && defined(FM1_PATTERN_RUNTIME_TARGET_LINK_ONLY) && FM1_PATTERN_RUNTIME_TARGET_LINK_ONLY
 static uint32_t br_import_nonce, br_import_length, br_import_slot, br_import_state, br_import_last_ms;
 static int br_import_result;
@@ -565,6 +566,7 @@ static int fm1_app_command(uint32_t cmd, const uint8_t *body, uint32_t n,
 #if defined(FM1_DEVICE) && defined(FM1_PATTERN_DEVICE) && FM1_PATTERN_DEVICE && defined(FM1_PATTERN_RUNTIME_TARGET_LINK_ONLY) && FM1_PATTERN_RUNTIME_TARGET_LINK_ONLY
     if (br_import_state!=0u && (uint32_t)(fm1_ms-br_import_last_ms)>=120000u) { br_import_state=0; br_import_nonce=0; br_import_length=0; memset(br_diagnostic_chunks,0,sizeof br_diagnostic_chunks); }
     if (br_export_nonce && (uint32_t)(fm1_ms-br_export_last_ms)>=120000u) { br_export_nonce=0; br_export_length=0; }
+    if (br_diagnostic_upload_length && (uint32_t)(fm1_ms-br_diagnostic_upload_ms)>=120000u) br_diagnostic_upload_length=0;   /* it blocked exports and the delete review until a restart */
     /* Project list v1: six status/name entries per bounded page. PRESENT
      * means CRC-checked, not semantically validated or guaranteed loadable. */
 #if defined(FM1_PATTERN_DELETE_PROTOCOL) && FM1_PATTERN_DELETE_PROTOCOL
@@ -963,6 +965,7 @@ static int fm1_app_command(uint32_t cmd, const uint8_t *body, uint32_t n,
                       br_diagnostic_upload_length - offset : 32u)) return 0;
         br_diagnostic_snapshot_valid = 0;
         if (offset) memcpy((uint8_t *)&br_diagnostic_session + offset, body + 2u, count);
+        br_diagnostic_upload_ms = fm1_ms;
         br_diagnostic_chunks[(offset / 32u) / 32u] |= 1u << ((offset / 32u) % 32u);
         reply[0] = body[0]; reply[1] = body[1]; *reply_n = 2u;
     } else if (cmd == 0x65u && n == 4u &&
@@ -981,7 +984,6 @@ static int fm1_app_command(uint32_t cmd, const uint8_t *body, uint32_t n,
             br_engine_pipeline_test_uncontained_fault_latch();
         }
 #endif
-        if (!br_poly_before_engine_init()) return 0;   /* the restore rebuilds the engines: not under the poly voices */
         if (!br_quiescent_transaction_begin()) return 0;
 #if defined(BR_PATTERN_SONG) && defined(BR_PATTERN_OWNER_HOST) && BR_PATTERN_OWNER_HOST
         /* A session-only upload replaces the live take, so it must not retain
@@ -1911,14 +1913,6 @@ static int fm1_app_command(uint32_t cmd, const uint8_t *body, uint32_t n,
         for (i = 0u; i < BR_CLOCK_DIAG_WORDS; ++i)
             br_diagnostic_word(reply + 4u * i, words[i]);
         *reply_n = BR_CLOCK_DIAG_WORDS * 4u;
-#endif
-#if defined(BR_SPLIT_AUDIO) && defined(BR_ADAPTIVE_POLY) && BR_ADAPTIVE_POLY
-    } else if (cmd == 0xbau && !n) {   /* read-only polyphony capacity and active voices */
-        uint32_t words[4], irq = br_foreground_irq_save();
-        br_poly_capacity_snapshot(words);
-        br_foreground_irq_restore(irq);
-        for (i = 0u; i < 4u; ++i) br_diagnostic_word(reply + 4u * i, words[i]);
-        *reply_n = 16u;
 #endif
 #if BR_CHORD_VOICE && defined(BR_SPLIT_AUDIO)
     } else if (cmd == 0xbeu && !n) {   /* read-only chord voices (instrument_audio.c br_chord_voice_snapshot) */

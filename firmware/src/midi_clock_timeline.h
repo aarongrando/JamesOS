@@ -5,8 +5,11 @@
  * observations are USB receipt times, not timestamps from the MIDI source.
  * DMA edge_frame identifies the physical playback frame at the observed edge;
  * the caller must establish that mapping and the writable buffer lead. The
- * model does not infer missed edges or recover timestamps lost to USB batching.
- * Observe every edge and map queued timestamps within half a timer wrap. */
+ * model does not recover timestamps lost to USB batching. fm1_mct_edge infers
+ * no missed edge; fm1_mct_edge_late infers at most one, from the half's parity
+ * and the observed time (late_max plus the window kept within half a half), so
+ * two or more missed edges still fail closed. Report every edge that is seen
+ * and map queued timestamps within half a timer wrap. */
 #include <stdint.h>
 #include <limits.h>
 #include "midi_clock_math.h"
@@ -41,7 +44,8 @@ BR_COLD_SIZE static int fm1_mct_anchor_init(fm1_mct_anchor_t *a, uint32_t timer_
     if (!a || !timer_hz || !sample_hz || !half_frames || half > 1u) return 0;
     half_ticks = fm1_clock_div64((uint64_t)half_frames * timer_hz, sample_hz, &half_remainder);
     /* Independently jittered observations and filter lag need a window below
-     * half an interval so that a missing edge still fails closed. */
+     * half an interval, so that a missing edge cannot pass as an ordinary one
+     * (fm1_mct_edge_late accepts one, explicitly, and no more). */
     if (!half_ticks || half_ticks >= INT32_MAX || !jitter_ticks ||
         (uint64_t)jitter_ticks * 8u >= half_ticks) return 0;
     a->timer_hz=timer_hz; a->sample_hz=sample_hz; a->half_frames=half_frames;
@@ -91,6 +95,45 @@ BR_COLD_SIZE static int fm1_mct_edge(fm1_mct_anchor_t *a, uint32_t observed_tick
     a->tick_remainder=remainder;
     a->edge_frame+=a->half_frames; a->last_half=half;
     return 1;
+}
+
+/* As fm1_mct_edge, for the audio interrupt's own observations, which come late when the half before it
+ * overran (owner, 7 Dec 2026: a late audio block must not stop a sequencer that follows a clock).
+ *   1  an ordinary edge (fm1_mct_edge's update);
+ *   2  the expected half, observed later than the window by at most late_max ticks: a late interrupt, not a
+ *      move of the edge; the prediction advances one half without correction;
+ *   3  the same half as last time, observed one half later than expected (within the window, or late by at
+ *      most late_max): one edge went by unobserved (a dropped late block's interrupt was acknowledged and
+ *      skipped); the prediction advances two halves and the caller must account for the half it did not
+ *      render;
+ *   0  invalid, as fm1_mct_edge: an early observation, a half repeated at any other time, a later one.
+ * late_max may be at most half a half: then three halves cannot pass for one, nor four for two, however
+ * late the anchor's own first observation was (it is under one half late). The caller bounds how many
+ * 2s and 3s may follow each other before it fails closed. */
+BR_COLD_SIZE static int fm1_mct_edge_late(fm1_mct_anchor_t *a, uint32_t observed_tick, uint8_t half,
+                                          uint32_t late_max)
+{
+    uint32_t advance, remainder, expected, steps, i;
+    int32_t error, window;
+    if (!a || !a->valid) return 0;
+    if (half > 1u || UINT64_MAX-a->edge_frame < 2u*(uint64_t)a->half_frames || late_max > a->half_ticks/2u) {
+        a->valid=0u; return 0;
+    }
+    window=(int32_t)(3u*a->jitter_ticks + (a->jitter_ticks/8u ? a->jitter_ticks/8u : 1u));
+    steps = half == a->last_half ? 2u : 1u;
+    expected=a->expected_tick; remainder=a->tick_remainder;
+    for (i = 0u; i < steps; ++i) {    /* the fractional half duration, as fm1_mct_edge carries it */
+        advance=a->half_ticks;
+        if (remainder >= a->sample_hz-a->half_remainder) { remainder-=a->sample_hz-a->half_remainder; ++advance; }
+        else remainder+=a->half_remainder;
+        expected+=advance;
+    }
+    error=(int32_t)(observed_tick-expected);
+    if (steps == 1u && error <= window) return fm1_mct_edge(a, observed_tick, half);   /* ordinary, or early */
+    if (error < -window || error > window + (int32_t)late_max) { a->valid=0u; return 0; }
+    a->expected_tick=expected; a->tick_remainder=remainder;
+    a->edge_frame+=(uint64_t)steps*a->half_frames; a->last_half=half;
+    return steps == 1u ? 2 : 3;
 }
 
 /* Map an event near the latest anchor into the physical playback-frame epoch.

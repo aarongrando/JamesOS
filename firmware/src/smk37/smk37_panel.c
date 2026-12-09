@@ -212,10 +212,6 @@ static void br_smk_controls(uint32_t buttons, uint32_t released, uint32_t *keys,
     uint8_t punch = smk_punch_pads_update(&punch_pads, pressed, held, route == SMK_PADROUTE_PUNCH);
     uint8_t effect = punch;
     uint8_t pad_mode = punch ? smk_punch_pads_mode(&punch_pads) : 0u;   /* the pad pressed last and still held */
-    if (punch == BR_PUNCH_ECHO && br_fx_poly_loan_active()) {
-        if (br_punch_ks.active != punch) br_message("ECHO UNAVAILABLE IN POLY");
-        effect = BR_PUNCH_NONE;
-    }
     if (br_punch_ks.active != punch || br_punch_effect != effect || br_punch_ks.mode != pad_mode) {
         if (punch && effect) {
             char text[40] = "PUNCH ";   /* e.g. PUNCH LOOP 1/4 */
@@ -322,7 +318,6 @@ static void br_smk_pad_lights(void)
             uint32_t dim = (smk_pad_down & (1u << pad)) ? 1u : 4u;
             if (br_punch_ks.active == pad % BR_DRUM_LANES + 1u)   /* the running effect: its live mode full, the rest half */
                 dim = pad / 4u == br_punch_ks.mode ? 1u : 2u;
-            if (pad % BR_DRUM_LANES == 1u && br_fx_poly_loan_active()) dim = 16u;
             padled_set(pad, rgb[0] / dim, rgb[1] / dim, rgb[2] / dim);
         } else padled_set(pad, 0u, 0u, 0u);
     }

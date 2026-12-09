@@ -95,9 +95,10 @@ static void lcd_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint1
     lcd_data(px, w * h * 2u);
 }
 
-/* ST7789V init: reset, then 16-bit colour, scan direction and IPS inversion;
- * voltage and gamma stay at the defaults. Format: cmd, n, n data bytes;
- * cmd 0x00 = wait (data byte: ms on the TIMER4 crystal timebase). */
+/* ST7789V init. Format: cmd, n, n data bytes; cmd 0x00 = wait (data byte: ms on the TIMER4 crystal timebase). */
+#if BR_PRODUCT_SMK37
+/* SMK-37 Pro: reset, then 16-bit colour, scan direction and IPS inversion; voltage and gamma stay at the
+ * defaults. */
 static const uint8_t LCD_SEQ[] = {
     0x01, 0,                     /* SWRESET */
     0x00, 1, 150,
@@ -108,6 +109,40 @@ static const uint8_t LCD_SEQ[] = {
     0x21, 0,                     /* INVON: IPS panel */
     0x13, 0,                     /* NORON */
 };
+#else
+/* FM-1: M-VAVE's own register values, in the order M-VAVE's firmware sends them: display off, sleep out, porch,
+ * gate, VCOM, the supplies, 60 Hz, both gamma curves, then pixel format, scan, one data line, full brightness,
+ * inversion. With only reset, colour, scan and inversion the rest stays at the screen's power-on defaults: the
+ * first FM-1s look right with those, the newer ones (the FM-1 / M-VAVE logo under the screen, most with flash
+ * 0xB36014) come out washed out, without reds, or blank. The values and their order are from Dinghy 0.6.1
+ * (zvenson), as Jake Handy found them for h1 (github.com/jakehandy/h1, 0.3.1). The newer screens also need the
+ * 12 MHz clock (LCD_BAUD 4, the default above). */
+static const uint8_t LCD_SEQ[] = {
+    0x01, 0,                     /* SWRESET */
+    0x00, 1, 150,
+    0x28, 0,                     /* DISPOFF */
+    0x00, 1, 100,
+    0x11, 0,                     /* SLPOUT */
+    0x00, 1, 120,
+    0xB2, 5, 0x0C, 0x0C, 0x0C, 0x00, 0x33,   /* PORCTRL */
+    0xB7, 1, 0x56,               /* GCTRL */
+    0xBB, 1, 0x18,               /* VCOMS */
+    0xC0, 1, 0x2C,               /* LCMCTRL */
+    0xC2, 1, 0x01,               /* VDVVRHEN */
+    0xC3, 1, 0x1F,               /* VRHS */
+    0xC4, 1, 0x20,               /* VDVS */
+    0xC6, 1, 0x0F,               /* FRCTRL2: 60 Hz */
+    0xD0, 2, 0xA6, 0xA1,         /* PWCTRL1 */
+    0xE0, 14, 0xD0, 0x0D, 0x14, 0x0B, 0x0B, 0x07, 0x3A, 0x44, 0x50, 0x08, 0x13, 0x13, 0x2D, 0x32,   /* PVGAMCTRL */
+    0xE1, 14, 0xD0, 0x0D, 0x14, 0x0B, 0x0B, 0x07, 0x3A, 0x44, 0x50, 0x08, 0x13, 0x13, 0x2D, 0x32,   /* NVGAMCTRL */
+    0x36, 1, 0x00,               /* MADCTL: top-left origin, RGB order */
+    0x3A, 1, 0x55,               /* COLMOD: RGB565 */
+    0xE7, 1, 0x00,               /* SPI2EN: one data line */
+    0x51, 1, 0xFF,               /* WRDISBV: full brightness */
+    0x21, 0,                     /* INVON: IPS panel */
+    0x13, 0,                     /* NORON */
+};
+#endif
 
 static void lcd_init(void)
 {

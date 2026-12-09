@@ -241,11 +241,31 @@ int main(void)
         }
         assert(edges[0] >= 12u && edges[1] * 10u >= edges[0] * 16u);
     }
+    /* With the sequencer playing, the chop opens on the beat grid whenever the key goes down. */
+    for (uint32_t t = 0u; t < 2u; ++t) {
+        uint32_t period = br_engine_quarter_frames() / 2u, was_low = 0u, rises = 0u;   /* key 20: 1/8 */
+        setup(); br_punch_cfg.trem_depth = 31u;
+        br_engine_note_on(0u, 60u, 100u);
+        br_engine_midi_transport(0xFAu);
+        for (uint32_t i = 0u; i < (t ? 61u : 37u); ++i) (void)rms_block();
+        br_key_down(25u, 1); br_key_down(20u, 1);
+        for (uint32_t i = 0u; i < 400u; ++i) {
+            uint32_t at = br_engine_metro_frames() % period, low = rms_block() < 0.5 * loud;
+            if (was_low && !low) {                     /* opened in this block: within two blocks of the grid */
+                assert(at < 2u * BR_BLOCK || at > period - 2u * BR_BLOCK);
+                ++rises;
+            }
+            was_low = low;
+        }
+        assert(rises >= 6u);
+        br_key_up(20u); br_key_up(25u);
+        br_engine_midi_transport(0xFCu);
+    }
     /* Loop: repeat a slice of the bar while held, then resume in sync. */
     setup();
     br_part[0].length = 16u; br_part[0].division = 1u;
     for (uint32_t i = 0u; i < 16u; ++i) br_part[0].step[i] = BR_NOTE_STEP(48u + i, 100u);
-    br_midi(0xFAu, 0u, 0u);
+    br_engine_midi_transport(0xFAu);
     uint32_t seen[64], count = 0u, previous = 99u, steps_total = 0u, start_pos = 0u;
     (void)steps_total;
     for (uint32_t b = 0u; b < 200u; ++b) {            /* about 9 steps of normal playback */

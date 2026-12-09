@@ -171,7 +171,7 @@ int main(void)
             uint32_t gate = gate_index ? 127u : 63u;
             setup(); br_swing = BR_SWING_MAX; br_part[0].arp_gate = gate;
             chord(c_major, 3u);
-            if (playing) br_midi(0xFAu, 0u, 0u);
+            if (playing) br_engine_midi_transport(0xFAu);
             for (uint32_t block = 0u; found < 4u && block < 200u; ++block) {
                 uint32_t before = br_arp_state[0].step_count;
                 run(1u);
@@ -209,7 +209,7 @@ int main(void)
                 ((next & 1u) ? nominal * swing / 128u : 0u);
             uint32_t end = (at + 1u) % bar;
             setup(); br_part[0].arp_rate = rate; br_swing = BR_SWING_MAX;
-            chord(c_major, 3u); br_midi(0xFAu, 0u, 0u);
+            chord(c_major, 3u); br_engine_midi_transport(0xFAu);
             br_take_events(); /* MIDI transport is applied by the audio consumer. */
             br_global_beat = end / quarter; br_metro_frames = end % quarter;
             br_arp_process(0u, BR_BLOCK);
@@ -246,9 +246,9 @@ int main(void)
     for (uint32_t i = 0u; i < BR_STEPS; ++i) br_part[0].step[i] = 0u;
     br_recording = 1u;
     chord(c_major, 3u);
-    br_midi(0xFAu, 0u, 0u);
+    br_engine_midi_transport(0xFAu);
     run(blocks_per_step * 4u + 2u);
-    br_midi(0xFCu, 0u, 0u); run(2u);
+    br_engine_midi_transport(0xFCu); run(2u);
     {
         const uint8_t want[4] = {60, 64, 67, 60};
         for (uint32_t i = 0u; i < 4u; ++i) {

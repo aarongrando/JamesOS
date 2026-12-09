@@ -58,6 +58,14 @@ void br_engine_note_clock(uint32_t tick);
 #else
 static void br_engine_note_clock(uint32_t tick);
 #endif
+#include "midi_out_schedule.h"
+#if BR_MIDI_SEQ_OUT
+#ifdef BR_SPLIT_AUDIO
+extern fm1_midi_out_schedule_t br_midi_out_schedule;
+#else
+static fm1_midi_out_schedule_t br_midi_out_schedule;
+#endif
+#endif
 void br_audio_source_job_timing_reset(void);
 #if defined(BR_SPLIT_AUDIO)
 void br_audio_late_drop_reset(void);
@@ -207,6 +215,16 @@ enum { ENC_SELECT = 0, ENC_ALGORITHM = 1, ENC_KNOB1 = 2, ENC_KNOB2 = 3, ENC_KNOB
 enum { ENC_HOME1 = 8, ENC_HOME2 = 9, ENC_HOME3 = 10, ENC_HOME4 = 11 };
 #endif
 #define KEY_LED(k) (14u + (k))
+
+/* USB AUDIO = MASTER / FULL (TEMPO, knob 4; saved with the project). MASTER: the MASTER knob also sets the level of the audio a
+ * computer records over USB. FULL: the recording is taken before the knob, at the level the knob
+ * gives all the way up; the knob then sets only the speaker and the phones. */
+#ifndef BR_USB_AUDIO_FULL
+#define BR_USB_AUDIO_FULL 1                     /* both products; 0 compiles all of it out */
+#endif
+#if BR_USB_AUDIO_FULL
+static volatile uint8_t fm1_usb_audio_full;     /* 0 MASTER, 1 FULL; written by the foreground only */
+#endif
 
 #ifdef DINGHY_HOST
 #include "../../tests/host.c"                  /* on a computer: a fake FM-1 (tests/host.c) */
@@ -511,12 +529,16 @@ static int32_t fm1_battery_level(void) { return fm1_battery_bars(&fm1_battery, f
 #define JAMESOS_K_USB 1                         /* USB product string "JamesOS-K" (usb.c) */
 #endif
 #define FM1_MIDI_TIMESTAMP() fm1_ticks()
+#if BR_MIDI_SEQ_OUT
+#define FM1_MIDI_OUT_SCHEDULE (&br_midi_out_schedule)   /* usb.c sends from it */
+#endif
 #if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
 #define FM1_MIDI_GENERATION() br_midi_clock_generation
 #endif
 #ifndef BR_CAP_JCP
 #define BR_CAP_JCP 1                           /* JamesOS Control Protocol; also seen by ota.c below */
 #endif
+#include "midi_in_stall.h"
 #include "usb.c"
 #if BR_CAP_DIN_MIDI
 #include "midi_uart.c"
@@ -1125,6 +1147,13 @@ FM1_TIMER5_RAM_ATTR void fm1_timer5_irq(void)
             void (* volatile uac_service_fn)(void) = uac_service;
             uac_service_fn();
         }
+#if BR_MIDI_SEQ_OUT
+        /* The timed MIDI output does not wait for the render to end: what is due goes now. */
+        if (usb_due && fm1_midi_out_pending(&br_midi_out_schedule)) {
+            void (* volatile midi_out_service_fn)(void) = midi_out_service;
+            midi_out_service_fn();
+        }
+#endif
 #if FM1_RUNTIME_IRQ_PROFILE || FM1_RUNTIME_CHUNK_PROFILE
         {
             uint32_t end_tick = fm1_ticks();
@@ -1263,17 +1292,36 @@ static void fm1_tail_detail_capture(uint32_t join, uint32_t ack)
 #if defined(FM1_DEVICE)
 extern volatile uint32_t br_fx_output_prescaled;
 #endif
+/* USB AUDIO = FULL while a computer records: the block goes to USB before the MASTER gain, and the
+ * gain is applied here on CPU0 instead of by CPU1's stream job (app_audio asks for that with
+ * br_fx_output_scale_request = 0). uac.feed changes only in uac_render_start, before a half renders;
+ * the setting can change between the request and the commit, so the commit goes by what was done:
+ * a block CPU1 already scaled (br_fx_output_prescaled) is tapped after the gain, as with MASTER. */
+static inline uint32_t fm1_usb_audio_full_now(void)
+{
+#if FELUCCA_UAC && BR_USB_AUDIO_FULL
+    return fm1_usb_audio_full && uac.feed;
+#else
+    return 0u;
+#endif
+}
 static void platform_audio_block_done(int32_t *out, uint32_t n)
 {
+    uint32_t scaled = 0u, tapped = 0u;
 #if defined(FM1_DEVICE)
-    if (br_fx_output_prescaled) br_fx_output_prescaled = 0u;   /* CPU1 applied the same gain */
-    else
+    if (br_fx_output_prescaled) { br_fx_output_prescaled = 0u; scaled = 1u; }   /* CPU1 applied the same gain */
 #endif
-    if (!BR_IDLE_OUT_ZERO())                          /* all-zero output (br_fx_finish_block): the gain changes nothing */
-        fm1_scale_q12_clip_block(out, 2u * n, &master_q12);
+    if (!scaled) {
 #if FELUCCA_UAC
-    uac_tap(out, n);
+        if (fm1_usb_audio_full_now()) { uac_tap(out, n); tapped = 1u; }
 #endif
+        if (!BR_IDLE_OUT_ZERO())                      /* all-zero output (br_fx_finish_block): the gain changes nothing */
+            fm1_scale_q12_clip_block(out, 2u * n, &master_q12);
+    }
+#if FELUCCA_UAC
+    if (!tapped) uac_tap(out, n);
+#endif
+    (void)tapped;
     ++audio_block_commits;
 }
 /* Audio load counters in crystal ticks, including nested USB/key IRQs. Kept in every build
@@ -1294,7 +1342,9 @@ static volatile fm1_audio_metrics_t fm1_audio_metrics;
 
 /* CPU0 audio-IRQ-owned diagnostics and the post-drop phase guard. The guard
  * filters an immediately repeated half indication; it does not establish a
- * full remaining DMA period or detect an even number of missed boundaries. */
+ * full remaining DMA period or detect an even number of missed boundaries.
+ * While following a MIDI clock, the clock anchor counts what went by from the
+ * next edge's time and half (br_engine_clock_dma_edge, fm1_mct_edge_late). */
 static volatile uint32_t fm1_audio_late_drops;           /* kept in distribution builds (0xB2) */
 volatile uint32_t fm1_audio_late_contained_faults;
 static volatile uint32_t fm1_audio_late_contained_last_ticks;   /* the last such half's ticks (0xB2) */
@@ -1502,9 +1552,7 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
         half = fm1_audio_free_half();
         if (fm1_audio_late_resync_active) {
             if (half == fm1_audio_late_resync_baseline) {
-#if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
-                if (br_midi_clock_enabled) br_engine_clock_dma_invalid();
-#endif
+                /* not a new edge: the clock anchor judges the next one (br_engine_clock_dma_edge) */
                 ++fm1_audio_late_resync_skips;
                 fm1_audio_ack_half();
                 in_audio = 0;
@@ -1527,11 +1575,16 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
         fm1_audio_cpu1_join_valid = 0u;
 #endif
         uac_render_start();
+#if BR_MIDI_SEQ_OUT
+        fm1_midi_out_block_start(&br_midi_out_schedule, render_start);
+#endif
         br_engine_pipeline_source_deadline_set(
             render_start + BR_AUDIO_PIPELINE_SOURCE_BUDGET_TICKS);
         render_result = platform_audio_render_half(o, HALF_FRAMES);
 #if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
-        if (br_midi_clock_enabled && render_result != FM1_AUDIO_RENDER_OK) br_engine_clock_dma_invalid();
+        /* A late block that is dropped is ridden out: the next edge tells the clock anchor what went by. */
+        if (br_midi_clock_enabled && render_result != FM1_AUDIO_RENDER_OK &&
+            render_result != FM1_AUDIO_RENDER_DROP_LATE) br_engine_clock_dma_invalid();
 #endif
         if (render_result == FM1_AUDIO_RENDER_UNCONTAINED) {
             br_engine_pipeline_source_deadline_clear();
@@ -1648,9 +1701,6 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
 extern void isr_alnk0(void);
 
 /* ---- the main loop's duties: watchdog, USB, the installer's update request, the MASTER knob */
-#if defined(FM1_DEVICE) && defined(FM1_PATTERN_TARGET) && FM1_PATTERN_TARGET
-static int br_poly_before_update(void);      /* polyphony (SMK-37 Pro): voices quiet before an update */
-#endif
 #if BR_CAP_READER
 static int br_reader_frame(const uint8_t *p, uint32_t n);   /* instrument_reader.h */
 #endif
@@ -1688,15 +1738,23 @@ static void platform_poll(void)
         br_jcp_watch();
     }
 #endif
+#ifndef FELUCCA_LOADER
+    {   /* the ring is not being emptied: keep the endpoint open for SysEx (midi_in_stall.h) */
+        static fm1_midi_in_stall_t stall;
+        if (fm1_midi_in_stalled(&stall, MQ - (mi_w - mi_r), EP1_ROOM, fm1_ms)) {
+            uint32_t irq = irq_save();
+            mi_r = mi_w;
+            midi_in_stalled = 1u;
+            irq_restore(irq);
+        }
+    }
+#endif
     ota_service();
     if (ota_screen_until && (int32_t)(fm1_ms - ota_screen_until) >= 0) {
         ota_screen_until = 0u;                  /* the refused or failed update's notice has been seen */
         fm1_screen_restore();
     }
     if (usb.ota_req) {
-#if defined(FM1_DEVICE) && defined(FM1_PATTERN_TARGET) && FM1_PATTERN_TARGET
-        if (!br_poly_before_update()) return;
-#endif
         usb.ota_req = 0;
 #if BR_PRODUCT_SMK37
         if (ota_flash_ok) ota_session();
@@ -1726,9 +1784,6 @@ static void platform_poll(void)
 #endif
     }
     if (usb.uboot_req) {
-#if defined(FM1_DEVICE) && defined(FM1_PATTERN_TARGET) && FM1_PATTERN_TARGET
-        if (!br_poly_before_update()) return;
-#endif
         if (flash_worker_park()) return;          /* never leave XIP with the worker running */
         fm1_audio_stop();
         lcd_fill(0, 0, 240, 240, C_BLACK);

@@ -62,8 +62,8 @@ int main(int argc, char **argv)
         HD_CHECK(br_metronome_swing((encoded & 15u) * 8u, encoded >> 4) == br_metronome_swing(phase, beat), "br_metronome_swing((encoded & 15u) * 8u, encoded >> 4) == br_metronome_swing(phase, beat)");
     }
     br_playing = 0u; HD_CHECK(br_widget_phase(BR_WIDGET_BPM) == 0u, "br_widget_phase(BR_WIDGET_BPM) == 0u");
-    /* Settings page: MONITOR is knob 4, an ON/OFF switch drawn with the standard toggle. */
-    br_ui.page = BR_PAGE_MIX; br_ui.screen[BR_PAGE_MIX] = 2u; br_ui.part = 0u;
+    /* GLOBAL / FILTER: MONITOR is knob 4, an ON/OFF switch drawn with the standard toggle. */
+    br_ui.page = BR_PAGE_MIX; br_ui.screen[BR_PAGE_MIX] = 1u; br_ui.part = 0u;
     c = br_control(3u);
     HD_CHECK(!strcmp(c.label, "MONITOR") && c.value == 0 && !strcmp(c.text, "OFF"), "!strcmp(c.label, 'MONITOR') && c.value == 0 && !strcmp(c.text, 'OFF')");
     HD_CHECK(br_control_widget(3u, &c) == BR_WIDGET_MONITOR, "MONITOR is the HD monitor switch (D15)");
@@ -80,6 +80,8 @@ int main(int argc, char **argv)
         HD_CHECK(br_mon.at == 1000u + (elapsed / BR_MON_MS) * BR_MON_MS, "br_mon.at == 1000u + (elapsed / BR_MON_MS) * BR_MON_MS (every 200 ms)");
     }
     br_control_turn(3u, -1); HD_CHECK(br_mon.on == 0u, "br_mon.on == 0u");
+    br_ui.screen[BR_PAGE_MIX] = 2u;                      /* TEMPO: knob 4 is USB AUDIO */
+    HD_CHECK(!strcmp(br_control(3u).label, BR_USB_AUDIO_FULL ? "USB AUDIO" : ""), "TEMPO knob 4 is USB AUDIO");
     HD_CHECK(br_version_text()[0] == 'V', "br_version_text()[0] == 'V'");
     HD_CHECK(!strcmp(br_header_title(), "TEMPO"), "!strcmp(br_header_title(), 'TEMPO')");
     /* GLO navigation order changes without changing the internal control IDs. */

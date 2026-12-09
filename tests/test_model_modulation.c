@@ -44,24 +44,39 @@ int main(void)
     {
         static int32_t bus[BR_PARTS][BR_BLOCK];
         br_part[0].sound = base;
+        br_part[0].sound.voice_mode = 1u;                  /* MONO: both notes on the track's own voice */
         br_part[0].mod.lfo[0].wave = BR_WAVE_SQUARE;
         br_part[0].mod.lfo[0].depth = 127u;
         br_part[0].mod.lfo[0].target = BR_TARGET_MODEL;
         br_part[0].revision += 2u;
         br_snapshot(0u); br_select_mode(0u);
         br_mod_state[0].phase[0] = 0u; br_build_effective(0u);
-        br_start_note_now(0u, 60u, 100u, 0u);
+        br_engine_note_on(0u, 60u, 100u);      /* taken in the block, as every note is */
         br_engine_render(bus, BR_BLOCK);
         assert(plaits_active_engine(br_dsp[0].plaits) == (int32_t)BR_PLAITS_MODEL_COUNT - 1);
+        /* The modulation moves the engine under the sounding note: the note keeps the engine it started on
+         * (owner, 8 Dec 2026), and a new note would take the other (br_model_next). */
         br_mod_state[0].phase[0] = 0x80000000u;
+        br_engine_render(bus, BR_BLOCK);
+        assert(plaits_active_engine(br_dsp[0].plaits) == (int32_t)BR_PLAITS_MODEL_COUNT - 1);
+        assert(br_effective_sound[0].preset == BR_FIRST_PLAITS + BR_PLAITS_MODEL_COUNT - 1u);
+        assert(br_model_next[0] == BR_FIRST_PLAITS);
+        br_mod_state[0].phase[0] = 0x80000000u;
+        br_engine_render(bus, BR_BLOCK);
+        assert(plaits_active_engine(br_dsp[0].plaits) == (int32_t)BR_PLAITS_MODEL_COUNT - 1);
+        /* The next note takes it, in the block it starts in. */
+        br_mod_state[0].phase[0] = 0x80000000u; br_build_effective(0u);
+        br_engine_note_on(0u, 62u, 100u);
         br_engine_render(bus, BR_BLOCK);
         assert(plaits_active_engine(br_dsp[0].plaits) == 0);
         assert(br_part[0].sound.preset == base.preset);
     }
+    /* Tracks that sound nothing: one track's voice changes engine in a block. */
     for (unsigned p = 0; p < BR_SYNTH_PARTS; ++p) {
         br_model_mono_base[p] = br_model_mono_applied[p] = 255u;
         br_cached_sound[p].preset = BR_FIRST_PLAITS;
         br_effective_sound[p].preset = BR_FIRST_PLAITS + 18u;
+        br_env[p].stage = BR_ENV_OFF; br_model_note[p] = 0u;
     }
     for (unsigned frame = 0; frame < BR_SYNTH_PARTS; ++frame) {
         unsigned changed = 0;
@@ -70,7 +85,46 @@ int main(void)
         for (unsigned p = 0; p < BR_SYNTH_PARTS; ++p)
             changed += br_effective_sound[p].preset == BR_FIRST_PLAITS + 18u;
         assert(changed == frame + 1u);
+        for (unsigned p = 0; p < BR_SYNTH_PARTS; ++p) assert(br_model_next[p] == BR_FIRST_PLAITS + 18u);
     }
-    puts("experimental model target: depth, range, kit exclusion and session passed");
+    /* A track that sounds a note keeps its engine however long the modulation asks for another, and takes it
+     * in the block its next note starts in. */
+    br_env[0].stage = BR_ENV_SUSTAIN;
+    for (unsigned frame = 0; frame < 5u; ++frame) {
+        br_effective_sound[0].preset = BR_FIRST_PLAITS + 20u;
+        br_effective_valid[0] = 1u;
+        br_model_mono_limit();
+        assert(br_effective_sound[0].preset == BR_FIRST_PLAITS + 18u && !br_effective_valid[0]);
+        assert(br_model_next[0] == BR_FIRST_PLAITS + 20u);
+    }
+    br_effective_sound[0].preset = BR_FIRST_PLAITS + 20u;
+    br_model_note[0] = 1u;
+    br_model_mono_limit();
+    assert(br_effective_sound[0].preset == BR_FIRST_PLAITS + 20u);
+    br_model_note[0] = 0u;                                  /* the next block's top (br_engine_render) */
+    /* Two tracks start notes in one block with a moved engine: one changes, the other keeps its engine for
+     * this note (its note mark is used up) and changes at its next. */
+    br_env[0].stage = br_env[1].stage = BR_ENV_SUSTAIN;
+    br_effective_sound[0].preset = br_effective_sound[1].preset = BR_FIRST_PLAITS + 5u;
+    br_model_note[0] = br_model_note[1] = 1u;
+    br_model_mono_limit();
+    assert((br_effective_sound[0].preset == BR_FIRST_PLAITS + 5u) + (br_effective_sound[1].preset == BR_FIRST_PLAITS + 5u) == 1u);
+    {
+        unsigned late = br_effective_sound[0].preset == BR_FIRST_PLAITS + 5u ? 1u : 0u;
+        br_model_note[0] = br_model_note[1] = 0u;           /* the next block: no note starts */
+        br_effective_sound[late].preset = BR_FIRST_PLAITS + 5u;
+        br_model_mono_limit();
+        assert(br_effective_sound[late].preset != BR_FIRST_PLAITS + 5u);       /* still its old note */
+        br_effective_sound[late].preset = BR_FIRST_PLAITS + 5u;
+        br_model_note[late] = 1u;
+        br_model_mono_limit();
+        assert(br_effective_sound[late].preset == BR_FIRST_PLAITS + 5u);
+    }
+    /* A sound replaced by hand is taken at once, under a sounding note too. */
+    br_cached_sound[0].preset = BR_FIRST_PLAITS + 9u;
+    br_effective_sound[0].preset = BR_FIRST_PLAITS + 9u;
+    br_model_mono_limit();
+    assert(br_effective_sound[0].preset == BR_FIRST_PLAITS + 9u && br_model_mono_applied[0] == BR_FIRST_PLAITS + 9u);
+    puts("experimental model target: depth, range, kit exclusion, session and the engine per note passed");
     return 0;
 }

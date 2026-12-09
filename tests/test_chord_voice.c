@@ -251,14 +251,7 @@ int main(void)
     assert(!br_fx_delay_lent);
     printf("unused delay lines held between chords, all returned at stop ok\n");
 
-    /* A punch effect takes back every lent delay line. */
-    start(); ticks(12);
-    assert(br_fx_delay_lent);
-    br_punch_effect = 2u; ticks(3);
-    assert(!br_fx_delay_lent);
-    br_punch_effect = 0u;
-    ticks(40); stop();
-    printf("punch effect: lent delay lines returned ok\n");
+    /* Punch and the lent delay lines: tests/test_punch_chord_voice.c. */
     sound(1, 13); sound(2, 0); ticks(20);
 
     /* No load room: no new voices. */
@@ -269,12 +262,25 @@ int main(void)
     br_chord_voice_room = 3u;
     printf("no load room: refused ok\n");
 
-    /* SPEECH on the chord's own track: refused. */
+    /* SPEECH on the chord's own track: its notes play on 16 KB voices, each the whole of a delay line with
+     * its header in a piece of voices 0 and 1 (more in tests/test_chord_voice_big.c). */
     sound(0, 15); ticks(20);
     starts = br_chord_starts;
-    start(); ticks(60); stop();
-    assert(br_chord_starts == starts);
-    printf("SPEECH on T1: refused ok\n");
+    start();
+    for (uint32_t t = 0; t < 20u && br_chord_starts < starts + 3u; ++t) tick();
+    {
+        uint32_t count = 0, heads = 0;
+        for (uint32_t v = 0; v < BR_CHORD_VOICES; ++v) {
+            br_chord_voice_t *c = &br_chord_voice[v];
+            if (c->part != 0u) continue;
+            assert(v >= BR_CHORD_DELAY_VOICE && c->head && c->lend_delay == v - BR_CHORD_DELAY_VOICE);
+            assert(c->arena == (uint8_t *)br_delay_line[c->lend_delay] && c->header == br_chord_head_piece(c->head));
+            heads |= 1u << c->head; ++count;
+        }
+        assert(br_chord_starts == starts + 3u && count == 3u && heads == 0xeu);
+    }
+    ticks(40); stop();
+    printf("SPEECH on T1: three notes on 16 KB voices ok\n");
 
     /* Live notes on a POLY track while the transport plays (owner, 28 Nov 2026: polyphony follows the track's
      * POLY setting while playing): the first held note takes the track's voice, each further pitch a chord voice of
@@ -458,6 +464,26 @@ int main(void)
     assert(br_live_count[1] == 0u);
     printf("a played note given up for want of room plays on the track's own voice ok\n");
 
+    /* 1.1: the same with an MPE note. The channel that played it goes to the track's own voice with it, so its
+     * bend, pressure and slide still reach the note (tag 256 + channel * 128 + note, midi_mpe.h). */
+    { uint32_t t; for (t = 0; t < 4000u && sounding(); ++t) { br_chord_voice_room = 7u; tick(); } assert(!sounding()); }
+    start();
+    br_engine_note_on_tagged(1u, 50u, 100u, 256u + 2u * 128u + 50u); br_chord_voice_room = 7u; ticks(4);   /* channel 2 */
+    assert(br_mpe_track_channel[1] == 2u);
+    br_engine_note_on_tagged(1u, 62u, 100u, 256u + 4u * 128u + 62u); br_chord_voice_room = 7u; br_take_events();   /* channel 4 */
+    assert(voice_with(1u, 62u) && br_mpe_track_channel[1] == 2u);
+    { uint32_t v, channel = 99u;
+      for (v = 0u; v < BR_CHORD_VOICES; ++v)
+          if (br_chord_voice[v].part == 1u && br_chord_voice[v].note == 62u) channel = br_chord_voice[v].channel;
+      assert(channel == 4u); }
+    br_chord_voice_room = 0u; ticks(14);
+    assert(!voice_with(1u, 62u) && br_env[1].note == 62u && br_env[1].stage != BR_ENV_OFF);
+    assert(br_mpe_track_channel[1] == 4u);                                        /* its channel came with it */
+    br_engine_note_off_tagged(1u, 62u, 256u + 4u * 128u + 62u); br_engine_note_off_tagged(1u, 50u, 256u + 2u * 128u + 50u);
+    br_chord_voice_room = 7u; ticks(200); stop();
+    assert(br_live_count[1] == 0u);
+    printf("an MPE note given up for want of room keeps its channel on the track's own voice ok\n");
+
     /* A shared start: a chord in the pattern on T1 and a played chord on T2 in the same block, asked for
      * while the unit is idle (room for seven). The load they bring allows two; the reading shows a voice two
      * blocks after its start. Two start; the others wait and are given up, none is left waiting. */
@@ -485,6 +511,48 @@ int main(void)
     br_engine_note_off(1u, 60u); br_engine_note_off(1u, 64u); br_engine_note_off(1u, 67u); br_engine_note_off(1u, 71u);
     br_chord_voice_room = 7u; ticks(60); stop();
     printf("a shared start: voices come in as the load reading allows ok\n");
+
+    /* A played note let go and struck again while its first chord voice still waits for room: when that first
+     * voice is given up, its note was already let go, so nothing goes to the track's own voice. The second
+     * strike keeps the voice it took (a releasing one, which starts whatever the room), and its note-off ends
+     * it. Before the fix the give-up handed the second strike's note to the track's voice by pitch, its
+     * note-off reached only that voice, and the chord voice sounded on with no key down. Both ways a second
+     * strike comes: a key up and down, and a MIDI double strike with no note-off between (the ledger ends the
+     * first itself). Every gap the first voice can still be waiting for. */
+    for (uint32_t midi = 0u; midi < 2u; ++midi)
+        for (uint32_t gap = 2u; gap <= BR_CHORD_FRESH_WAIT + 4u; ++gap) {
+            uint32_t held = 0u;
+            br_app_init(); br_chord_voice_room = 7u; ticks(50);
+            for (uint32_t i = 0u; i < 7u; ++i) br_midi_channels[i] = (uint8_t)(i + 1u);
+            sound(0, 8); sound(1, 0); sound(2, 0); ticks(20);
+            clear();
+            br_part[1].sound.voice_mode = 2u; br_part[1].sound.release = 100u; br_part[1].sound.sustain = 100u;
+            br_part[1].revision += 2u; ticks(5);
+            tap(BTN_PLAY); ticks(20);
+            br_engine_note_on(1u, 50u, 100u); ticks(4);                    /* the track's own note */
+            br_engine_note_on(1u, 70u, 100u); ticks(12);                   /* a chord voice ... */
+            br_engine_note_off(1u, 70u); ticks(3);                         /* ... now releasing */
+            if (midi) br_midi(0x91u, 62u, 100u); else br_engine_note_on(1u, 62u, 100u);
+            tick(); br_chord_voice_room = 0u;                              /* the first strike's voice waits */
+            if (midi) { ticks(gap - 1u); br_midi(0x91u, 62u, 100u); tick(); }
+            else { ticks(gap - 2u); br_engine_note_off(1u, 62u); tick(); br_engine_note_on(1u, 62u, 100u); tick(); }
+            ticks(20);
+            if (midi) br_midi(0x81u, 62u, 0u); else br_engine_note_off(1u, 62u);
+            ticks(5);
+            br_engine_note_off(1u, 50u);
+            br_chord_voice_room = 7u; ticks(1500);
+            for (uint32_t v = 0; v < BR_CHORD_VOICES; ++v) {
+                br_chord_voice_t *c = &br_chord_voice[v];
+                held += c->part == 1u && !c->pending && c->env.stage != BR_ENV_OFF && c->env.stage != BR_ENV_RELEASE;
+            }
+            if (held || br_live_count[1] || (br_env[1].stage != BR_ENV_OFF && br_env[1].stage != BR_ENV_RELEASE))
+                fprintf(stderr, "%s, second strike %u blocks after the first: %u chord voices held, %u live notes, own voice stage %u\n",
+                        midi ? "MIDI double strike" : "key up and down", gap, held, br_live_count[1], (unsigned)br_env[1].stage);
+            assert(!held && br_live_count[1] == 0u);
+            assert(br_env[1].stage == BR_ENV_OFF || br_env[1].stage == BR_ENV_RELEASE);
+            tap(BTN_PLAY); assert(!br_playing); ticks(400);
+        }
+    printf("a note struck again while its first voice waits: nothing held after its key is up ok\n");
     printf("chord voices: all passed\n");
     return 0;
 }

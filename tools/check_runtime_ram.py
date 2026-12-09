@@ -410,6 +410,12 @@ LLVM_TOOLCHAIN = False
 # (frame is a tail call), same LED masks and shift word.
 LLVM_SHIFT_BIT_BODY = "2fc888b56751966c4ff0192b7e2946988b321cb3210286a3e42f4841c4c947a7"
 LLVM_SHIFT_LATCH_BODY = "73d82823594af513eb936eef9c00a8325a44c1522cab1f5f3c1ac71a07b9601a"
+# Build 3567 source (feat/midi-out afcf1b6: midi_out_service added in usb.c, ahead of the two helpers in the
+# unit): both listings are the inspected ones instruction for instruction; only the compiler's end label is
+# renumbered (.Lfunc_end102 -> .Lfunc_end104 in fm1__sr_bit, .Lfunc_end104 -> .Lfunc_end106 in fm1__sr_latch;
+# one line each). fm1_input_tick is unchanged (c61dfbbd...). Compared line by line 2026-12-05.
+LLVM_SHIFT_BIT_BODY_ALSO = ("e5e371b6065d0508d13eae858fd9ea2f1a240e1bd8b684ec66cc72ff30d09b33",)
+LLVM_SHIFT_LATCH_BODY_ALSO = ("795633f78a4d6399bdefc21902c90709e5484249a87d508a94dc3d5ac2441ad5",)
 LLVM_INCREMENTAL_SHIFT_TICK_BODY = "ce351872a845d6aa46ea2b9e10e9a22b5367fc954609153554235a94e947363f"
 # Build 3486 source (click track and MPE fields in the instrument state): the same listing with the LED
 # line table 8 bytes further (b[..+176] -> b[..+184], two places); compared line by line 2026-11-25.
@@ -420,6 +426,28 @@ LLVM_INCREMENTAL_SHIFT_TICK_BODY_ALSO = ("9b15bec747016adf562ddd2c9a726a69b23982
                                          # Build 3509 source (jcp-fast 0cbeb2e, the streamed parts sent on the instrument): the
                                          # same listing with the table at b[..+220] (two places); compared line by line 2026-11-28.
                                          "a8cca5ceefd6ee0de121ab8567e4074e3685f4158c360ec7a1ead8c6a81ac4fc",
+                                         # Build 3540 source (exp/pixel-icons-25d 525fee3: the pixel pictures' pen state adds one
+                                         # group of merged globals before this one): the same listing with the group named
+                                         # .L_MergedGlobals.10 instead of .9 (one line); the group itself is unchanged (the same 68
+                                         # variables at the same offsets, the LED table at +220); compared line by line 2026-12-03.
+                                         "c61dfbbd435baadd72c82c048f085994cc2a37262d89daf6a5c20bb5bd111dc3",
+                                         # Build 3574 source (fix/audit-blocked-control 5584d05: the input-stall, halt-message and
+                                         # upload-time variables join this group of merged globals): the same listing with the LED
+                                         # table at b[..+240] instead of b[..+220] (two places); the listing's .set lines give
+                                         # fm1_led at .L_MergedGlobals.10+220 in build 3571 and +240 here; compared line by line
+                                         # 2026-12-06.
+                                         "f030b362abc2ebc3401f09a0b9bc3f8d5774d166b569bf0176038b47abd016a0",
+                                         # Build 3587 source (v1.1.x 9b276ae, fix/midi-cable-pull merged: br_midi_sensing, 8 bytes, takes
+                                         # .L_MergedGlobals.10+240, so fm1_led moves to the start of a group of its own,
+                                         # .L_MergedGlobals.11): the same calls in the same order (led_lines, rows, sr_bit, keys,
+                                         # the 67588 timer wait, the sr_bit loop, sr_latch, led_lines, keys, then the goto to
+                                         # fm1__frame), the same 0x50000 port reads into the two shadows, the same LED masks and shift
+                                         # word, the same two stores (fm1_in+row+128, and col | 0x80 at the scan state +1); the LED
+                                         # table read as b[.L_MergedGlobals.11+row] and +col instead of b[.10+row+240] and +col+240,
+                                         # both group bases kept on the stack (frame 4 -> 8 bytes), registers renamed, and the end's
+                                         # two keys/return tests ordered differently with the same outcome; fm1__sr_bit and
+                                         # fm1__sr_latch unchanged. Compared line by line with build 3585 (v1.1.x 6079a6a) on 2026-12-07.
+                                         "a0bece9b4de07f7cf0a82e129e5e8f27bac3589e1d5561c5ee3b1fa007b55e50",
                                          # Build 3586 source (v1.0.x 06fbb3a, fix/midi-cable-pull: br_midi_sensing, 8 bytes, placed at
                                          # .L_MergedGlobals.9+220): the same listing with the table at b[..+228] instead of
                                          # b[..+220] (two places); compared line by line with build 3584 on 2026-12-07.
@@ -452,7 +480,9 @@ def _shadow_gpio_codegen_llvm(body, errors: list[str], *, compact: bool, expired
                                  ("fm1__sr_latch", latch, LLVM_SHIFT_LATCH_BODY),
                                  ("fm1_input_tick", tick, LLVM_INCREMENTAL_SHIFT_TICK_BODY)):
         digest = hashlib.sha256(text.encode()).hexdigest()
-        if digest != expected and not (name == "fm1_input_tick" and digest in LLVM_INCREMENTAL_SHIFT_TICK_BODY_ALSO):
+        also = {"fm1__sr_bit": LLVM_SHIFT_BIT_BODY_ALSO, "fm1__sr_latch": LLVM_SHIFT_LATCH_BODY_ALSO,
+                "fm1_input_tick": LLVM_INCREMENTAL_SHIFT_TICK_BODY_ALSO}[name]
+        if digest != expected and digest not in also:
             errors.append("target function body differs from inspected listing: " + name)
     resync = re.search(r"r0 = 0x50000\s+r1 = \[r0\+0\]\s+r2 = fm1__pa_out_shadow\s+\[r2\+0\] = r1\s+"
                        r"r0 = \[r0\+448\]\s+r1 = fm1__ph_out_shadow\s+\[r1\+0\] = r0\s+"

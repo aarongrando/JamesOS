@@ -241,7 +241,7 @@ static uint32_t br_param_widget_a(uint32_t k, const br_control_t *c)
     if (s != BR_SOURCE_COUNT) return s < BR_SOURCE_COUNT && source[s] ? source[s] : BR_WIDGET_NONE;
     if (br_home_filter_page() || (br_ui.page == BR_PAGE_MIX && page == 1u)) {
         if (k < 2u) return BR_WIDGET_NONE;
-        return k == 2u ? BR_WIDGET_ENV_AMOUNT : br_ui.page == BR_PAGE_HOME ? BR_WIDGET_MONITOR : BR_WIDGET_SMOOTH;
+        return k == 2u ? BR_WIDGET_ENV_AMOUNT : BR_WIDGET_MONITOR;   /* HOME: KEY TRACK; GLOBAL / FILTER: the CPU MONITOR */
     }
     if (br_ui.page == BR_PAGE_ENV && page == 2u && k != 1u) return k ? BR_WIDGET_ENV_MODE : BR_WIDGET_ENV_AMOUNT;
     if (br_ui.page == BR_PAGE_LFO && (k & 1u)) return k == 1u ? BR_WIDGET_ORBIT : BR_WIDGET_LFO_DEPTH;
@@ -256,7 +256,9 @@ static uint32_t br_param_variant_a(uint32_t k, const br_control_t *c, uint32_t k
     uint32_t t = br_target_control_id(k), s = br_source_control_id(k);
     if (kind == BR_WIDGET_ORBIT)                    /* LFO RATE on the LFO page, or an LFO RATE target */
         return t != BR_TARGET_COUNT ? BR_ORBIT_TARGET_LFO1 + t - BR_TARGET_LFO1_RATE :
-            br_ui.page == BR_PAGE_LFO ? BR_ORBIT_LFO : BR_PARAM_UNHANDLED;
+            br_ui.page != BR_PAGE_LFO ? BR_PARAM_UNHANDLED :
+            !BR_PIXEL_ICONS || br_ui.screen[BR_PAGE_LFO] > BR_LFOS ? BR_ORBIT_LFO :
+            br_ui.screen[BR_PAGE_LFO] == BR_LFOS ? BR_ORBIT_GLOBAL_LFO : BR_ORBIT_LFO1 + br_ui.screen[BR_PAGE_LFO];
     if (kind == BR_WIDGET_SEND)                     /* DELAY MIX, REVERB SEND, MOD FX MIX targets */
         return t != BR_TARGET_COUNT ? t == BR_TARGET_DIST_SEND ? BR_SEND_DRIVE : t == BR_TARGET_DELAY ? BR_SEND_DELAY : t == BR_TARGET_REVERB ? BR_SEND_REVERB :
             BR_SEND_MOD : BR_PARAM_UNHANDLED;

@@ -16,6 +16,12 @@ static inline uint32_t br_scale_7bit_q15_exact(uint32_t value) {
     return value * 258u + (value == 127u);
 }
 
+/* The same with a fraction of a step: value + fine/256, fine -128..127, held to 0..32767. Fine 0 is the exact scale. */
+static inline uint32_t br_scale_7bit_q15_fine(uint32_t value, int32_t fine) {
+    int32_t q = (int32_t)br_scale_7bit_q15_exact(value) + (fine * 129 >> 7);
+    return (uint32_t)(q < 0 ? 0 : q > 32767 ? 32767 : q);
+}
+
 /*
  * Exact signed truncation-toward-zero divisions for 32-bit audio intermediates.
  * These are candidates for targets where constant integer division is costly;

@@ -31,7 +31,7 @@ int main(void)
     for (uint32_t q = 1u; q < BR_PARTS; ++q) {
         br_chord_voice_t *c = &br_chord_voice[BR_CHORD_DELAY_VOICE + q];
         br_effective_sound[q].delay = 100u;
-        assert(br_chord_bind_delay(BR_CHORD_DELAY_VOICE + q, 0u, &wait));
+        assert(br_chord_bind_delay(BR_CHORD_DELAY_VOICE + q, 0u, 0u, &wait));
         assert(wait == 2u && c->lend_delay == q && !c->delay_in_use);
         c->part = 0u;
         br_chord_voice_audit(BR_BLOCK);
@@ -46,7 +46,7 @@ int main(void)
     {
         br_chord_voice_t *c = &br_chord_voice[BR_CHORD_DELAY_VOICE];
         assert(br_fx_delay_free(0u));
-        assert(br_chord_bind_delay(BR_CHORD_DELAY_VOICE, 0u, &wait));
+        assert(br_chord_bind_delay(BR_CHORD_DELAY_VOICE, 0u, 0u, &wait));
         c->part = 0u;
         br_effective_sound[3].delay = 90u;
         br_chord_voice_audit(BR_BLOCK);
@@ -55,8 +55,8 @@ int main(void)
         br_chord_voice_audit(BR_BLOCK);
         assert(c->lend_delay == 255u && !(br_fx_delay_lent & 1u));
         assert(!br_gd_run && !br_gd_pending && !br_gd_have[0] && !br_gd_have[1]);
-        assert(!br_chord_bind_delay(BR_CHORD_DELAY_VOICE, 0u, &wait));
-        assert(br_chord_bind_delay(BR_CHORD_DELAY_VOICE, 1u, &wait));
+        assert(!br_chord_bind_delay(BR_CHORD_DELAY_VOICE, 0u, 0u, &wait));
+        assert(br_chord_bind_delay(BR_CHORD_DELAY_VOICE, 1u, 0u, &wait));
         assert(c->delay_in_use && (br_fx_delay_lent & 1u));
         br_gd_send[0][0] = 123; br_gd_send[1][0] = -456;
         br_gd_pending = br_gd_run = br_gd_have[0] = br_gd_have[1] = 1u;

@@ -132,8 +132,7 @@ static void es_scan_slot(int slot) {
 /* The host configures the owner and store after br_app_init, then calls this
  * once to restore the last committed working project. */
 static void br_project_host_ui_reset(void) {
-#if defined(FM1_PATTERN_TICK_CLAIM) && FM1_PATTERN_TICK_CLAIM
-#endif
+    br_saved_sound_take();   /* a project was loaded, made or recovered: its sounds are what OCT- + SAVE puts back */
 }
 #if BR_PATTERN_PROJECT_UI_TARGET
 /* The target bridge calls this only inside its owned project transaction. */
@@ -253,6 +252,7 @@ static int es_write(int slot,const char *name) {
 #if !BR_PATTERN_PROJECT_UI_TARGET
     br_quiescent_transaction_end();
 #endif
+    if(rc==PFS_OK || rc==FM1_PROJECT_WORKING_FAILED) br_saved_sound_take();   /* the slot holds the live sounds */
     if(rc==FM1_PROJECT_WORKING_FAILED){es_directory[slot].state=0;es_error("SAVED; WORK SAVE FAILED");return 0;}
     if(rc==FM1_PROJECT_ROLLBACK_FAILED){
 #if BR_PATTERN_PROJECT_UI_TARGET
@@ -275,6 +275,7 @@ static int es_write(int slot,const char *name) {
     { uint32_t recording=br_recording; br_recording=0u;
       rc=br_project_save((uint32_t)slot,name,es_directory[slot].state==3,&info); br_recording=recording; }
     if(rc!=PS_OK){es_error("SAVE FAILED");es_directory[slot].state=0;return 0;}
+    br_saved_sound_take();
     FM1_NOTE_VERIFIED_SAVE(); /* explicit user SAVE succeeded and was read back */
     es_directory[slot].state=1;br_text_copy(es_directory[slot].name,info.name,sizeof es_directory[slot].name);
     es.current=slot;es.error[0]=0;return 1;
@@ -337,6 +338,7 @@ static void es_finish_pending(void) {
         rc=br_project_init(&es.factory); br_recording=recording;
     } else rc=es.pending==1?br_project_load((uint32_t)es.target,0):PS_INVALID;
     if(rc!=PS_OK){es_error(es.pending==1?"LOAD FAILED":"INIT FAILED");return;}
+    br_saved_sound_take();
     es.current=es.pending==1?es.target:-1;es_close();
 }
 #endif
@@ -355,7 +357,6 @@ static int es_silence_for_save(void) {
     uint32_t i;
     if (br_playing) return 0;
     if (br_engine_quiet() && br_fx_quiet()) return 1;
-    if (!br_poly_before_engine_init()) return 0;   /* never rebuild the engines under the poly voices */
     if (!br_quiescent_transaction_begin()) return 0;
     for (i=0u;i<7u;++i) br_midi_output_release_destination(i);
     /* Every note ends here, so no note-off is owed: forget them all. A silence is the remedy for a note whose

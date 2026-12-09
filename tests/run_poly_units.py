@@ -1,18 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""SMK-37 Pro polyphony unit tests against the host Plaits objects (never hardware):
+"""Compact Plaits voice state, unit tests against the host Plaits objects (never hardware):
 
-    test_poly_allocator.c         voice allocation, stealing and note-off generations
-    test_poly_storage.cc          compact voice storage in the primary/extra arenas
-    test_poly_source.cc           polyphonic Plaits source: note on, render, metadata per voice
     test_poly_model_arenas.cc     model-specific arenas render like the full-size arena
-    test_poly_model_sweep.cc      full-capacity held-note transitions and canaries
-    test_model_sweep_plan.c       bounded staged transition planning
-    test_poly_sweep_no_prewarm.c  no-op prewarming cannot commit a transition
     test_plaits_compact_state.cc  compact Plaits state renders like the full state
 
 Built for SMK-37 Pro with polyphony (-DBR_PRODUCT=BR_PRODUCT_ID_SMK37, BR_CAP_POLY=1). Needs
-the host DSP objects (tools/build_braids_host.sh). The poly headers are found in src/ or src/poly/.
+the host DSP objects (tools/build_braids_host.sh). The tests of the whole-unit polyphony engine's own
+allocator, storage, source and model sweep went with that engine (7 Dec 2026).
 """
 import argparse
 import subprocess
@@ -29,8 +24,7 @@ CXX = ['-std=c++14', '-O2', '-DTEST', '-ffp-contract=off', '-fno-exceptions', '-
        '-fno-threadsafe-statics', '-Dstmlib=plaits_stmlib']
 INCLUDES = ['-Ifirmware/src/poly', '-Ifirmware/src', '-Ifirmware/plaits', '-Ifirmware/plaits/upstream',
             '-Ifirmware/braids/upstream', '-Ifirmware/gen']
-TESTS = ['test_poly_allocator.c', 'test_model_sweep_plan.c', 'test_poly_sweep_no_prewarm.c', 'test_poly_storage.cc', 'test_poly_source.cc', 'test_poly_model_sweep.cc',
-         'test_poly_model_arenas.cc', 'test_plaits_compact_state.cc']
+TESTS = ['test_poly_model_arenas.cc', 'test_plaits_compact_state.cc']
 
 
 def main():

@@ -34,11 +34,13 @@ with tempfile.TemporaryDirectory(prefix="fm1-drop-platform-") as temp:
     directory = Path(temp)
     parts = [function(s) for s in signatures]
     (directory / "audio_drop_extracted.inc").write_text("\n\n".join(parts) + "\n")
-    for optimization in ("-O0", "-O2"):
-        executable = directory / ("audio_drop_platform_" + optimization[1:])
+    # each optimisation without and with BR_MIDI_CLOCK (following a clock: what the anchor is told)
+    for optimization, clock in (("-O0", 0), ("-O2", 0), ("-O0", 1), ("-O2", 1)):
+        executable = directory / ("audio_drop_platform_" + optimization[1:] + ("_clock" if clock else ""))
         subprocess.run(
             ["cc", "-std=c11", optimization, "-Wall", "-Wextra", "-Werror",
              "-Wno-unused-variable", "-Wno-unused-function",
+             "-DBR_MIDI_CLOCK=%d" % clock,
              "-DFM1_DEVELOPMENT_DIAGNOSTICS=" + ("1" if args.diagnostics == "development" else "0"),
              "-I", str(directory), "-I",
              str(root / "firmware/hal"),

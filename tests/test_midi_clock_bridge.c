@@ -26,13 +26,19 @@ static void setup_at(uint32_t lead, uint32_t origin)
     br_engine_clock_dma_edge(origin,0u,lead);
 }
 static void setup(void) { setup_at(BR_BLOCK,0u); }
+/* edge_late: the next edge's interrupt is entered this many ticks late (interrupts held off);
+ * skip_edge: that many edges go by unobserved before the next one is reported: what an overrunning half
+ * does on this hardware (one pending flag, cleared after the render), and what a dropped late block does. */
+static int32_t edge_late; static unsigned skip_edge;
 static void block(void)
 {
     int32_t out[BR_BLOCK*2u]={0};
     assert(app_audio(out,BR_BLOCK)==FM1_AUDIO_RENDER_OK);
     frame+=BR_BLOCK; half^=1u;
+    while (skip_edge) { --skip_edge; frame+=BR_BLOCK; half^=1u; }
     uint32_t observed=timer_origin+(uint32_t)((frame*24000000u)/FS);
     observed = half ? observed + 100u : observed - 100u;
+    observed += (uint32_t)edge_late; edge_late=0;
     br_engine_clock_dma_edge(observed,half,lead_frames);
 }
 /* Pulses a host delivered together: the same receipt time for each. */
@@ -337,10 +343,15 @@ int main(void)
     queued=br_event_write;
     br_engine_clock_midi_event(0xfau,UINT32_MAX-101u,old_generation);
     assert(br_event_write==queued);
+    /* CLOCK SOURCE OFF (and SEND) take no START, STOP or clock (owner, 7 Dec 2026). */
+    clock_event(0xfau,20u); clock_event(0xf8u,21u); clock_event(0xfcu,22u);
+    assert(br_event_write==queued);
     /* The current source epoch remains valid across arbitrarily long gaps
      * and timer wraps because classification uses receipt generation. */
+    br_midi_clock_enabled=1u;
     clock_event(0xfau,20u);
     assert(br_event_write==queued+1u);
+    br_midi_clock_enabled=0u;
     /* Different writable leads and Timer4 wrap preserve event ordering and
      * continuous phase. Absolute lead still requires device calibration. */
     for (uint32_t halves=0u; halves<=2u; halves+=2u) {
@@ -468,6 +479,154 @@ int main(void)
     { int32_t out[BR_BLOCK*2u]={0}; assert(app_audio(out,BR_BLOCK)==FM1_AUDIO_RENDER_OK); }
     assert(!br_clock_experiment.invalid && br_clock_experiment.wait_transport==0xfau &&
            br_clock_experiment.follower.have_tick && !br_playing);
+    /* CLOCK SOURCE = CLOCK: the tempo follows the clock, but START and STOP that arrive are left out; PLAY by
+     * hand starts the sequencer on the next pulse, in step with the clock, and STOP by hand stops it. */
+    {
+        uint32_t nt, queued_hand;
+        setup(); br_midi_clock_hand=1u;
+        assert(!br_engine_clock_hand_start());                 /* no clock yet: nothing to start on */
+        queued_hand=br_event_write;
+        clock_event(0xfau,0u); clock_event(0xfbu,0u); clock_event(0xfcu,0u); clock_event(0xf2u,0u);
+        assert(br_event_write==queued_hand);
+        nt=0u;
+        for (uint32_t b=0u;b<400u;++b) {                       /* 125 BPM: the follower locks, nothing plays */
+            uint32_t now=(uint32_t)((frame*24000000u)/FS);
+            while (nt<=now) { clock_event(0xf8u,nt); nt+=480000u; }
+            if (b==100u) clock_event(0xfau,now);              /* a START that arrives does nothing */
+            block(); assert(!br_playing && !br_clock_experiment.invalid);
+        }
+        assert(br_midi_clock_active);
+        br_buttons(1u << BTN_PLAY);                            /* PLAY by hand */
+        for (uint32_t b=0u;b<20u && !br_playing;++b) {
+            uint32_t now=(uint32_t)((frame*24000000u)/FS);
+            while (nt<=now) { clock_event(0xf8u,nt); nt+=480000u; }
+            block();
+        }
+        assert(br_playing && br_clock_experiment.enabled && !br_clock_experiment.invalid);
+        uint64_t phase0=br_clock_experiment.phase_q16;
+        for (uint32_t b=0u;b<600u;++b) {                       /* a STOP that arrives does nothing either */
+            uint32_t now=(uint32_t)((frame*24000000u)/FS);
+            while (nt<=now) { clock_event(0xf8u,nt); nt+=480000u; }
+            if (b==300u) clock_event(0xfcu,now);
+            block(); assert(br_playing && !br_clock_experiment.invalid);
+        }
+        /* the sequencer ran at the clock's tempo: 600 blocks at 125 BPM are about 13.9 beats (24 pulses each) */
+        {
+            double beats=(double)(br_clock_experiment.phase_q16-phase0)/65536.0/24.0;
+            double expect=600.0*BR_BLOCK/FS*125.0/60.0;
+            assert(beats>expect*0.97 && beats<expect*1.03);
+        }
+        br_buttons(1u << BTN_PLAY); block();                   /* STOP by hand */
+        assert(!br_playing && !br_clock_experiment.follower.running);
+        br_buttons(1u << BTN_PLAY);                            /* and PLAY again */
+        for (uint32_t b=0u;b<20u && !br_playing;++b) {
+            uint32_t now=(uint32_t)((frame*24000000u)/FS);
+            while (nt<=now) { clock_event(0xf8u,nt); nt+=480000u; }
+            block();
+        }
+        assert(br_playing && !br_clock_experiment.invalid);
+        br_midi_clock_hand=0u;
+        printf("CLOCK: tempo from the clock, PLAY and STOP by hand ok\n");
+    }
+    /* A late audio block (owner, 7 Dec 2026): an overrunning half loses the next interrupt (or a dropped
+     * block's edge goes by), or the interrupt is entered late. While following, the transport keeps running
+     * and stays on the clock; a real break in the edges still stops it. */
+    {
+        uint32_t nt=0u, pulses=0u, started=0u, step_ticks=480000u;
+        int64_t drift;
+#define RIDE_BLOCKS(count) for (uint32_t b_=0u;b_<(count);++b_) { \
+            uint32_t now=(uint32_t)((frame*24000000u)/FS); \
+            while (nt<=now) { clock_event(0xf8u,nt); nt+=step_ticks; if (started) ++pulses; } \
+            block(); }
+#define ON_GRID() assert(br_clock_experiment.render_frame-br_clock_experiment.anchor.edge_frame==lead_frames)
+#define RIDE_START() do { setup(); nt=0u; started=0u; pulses=0u; \
+            for (uint32_t b=0u;b<400u && !br_playing;++b) { \
+                uint32_t now=(uint32_t)((frame*24000000u)/FS); \
+                while (nt<=now) { clock_event(0xf8u,nt); nt+=step_ticks; } \
+                if (b==60u) { clock_event(0xfau,now); } \
+                block(); } \
+            assert(br_playing && !br_clock_experiment.invalid); } while (0)
+        RIDE_START();
+        RIDE_BLOCKS(100u); ON_GRID();
+        /* the follower's phase against the pulses that arrived: its offset before and after */
+        drift=(int64_t)(br_clock_experiment.follower.phase_q16>>16)-(int64_t)pulses; started=1u;
+        uint64_t last=br_clock_experiment.phase_q16;
+        skip_edge=1u;                                     /* an overrunning half: the next edge is lost */
+        RIDE_BLOCKS(1u);
+        assert(br_playing && !br_clock_experiment.invalid && br_clock_experiment.anchor.valid);
+        assert(br_clock_experiment.late_edges==2u); ON_GRID();
+        RIDE_BLOCKS(60u);
+        assert(br_playing && !br_clock_experiment.invalid && br_clock_experiment.late_edges==0u); ON_GRID();
+        assert(br_clock_experiment.phase_q16>last); last=br_clock_experiment.phase_q16;
+        edge_late=10000;                                  /* an interrupt entered 0.42 ms late */
+        RIDE_BLOCKS(1u);
+        assert(br_playing && !br_clock_experiment.invalid && br_clock_experiment.late_edges==1u); ON_GRID();
+        RIDE_BLOCKS(300u);
+        assert(br_playing && !br_clock_experiment.invalid && br_clock_experiment.phase_q16>last); ON_GRID();
+        {
+            int64_t now_drift=(int64_t)(br_clock_experiment.follower.phase_q16>>16)-(int64_t)pulses - drift;
+            assert(now_drift>=-2 && now_drift<=2);         /* still on the clock, within two pulses */
+        }
+        /* 32 halves in a row are ridden out (here 16 lost interrupts), the next one is not */
+        for (uint32_t k=0u;k<16u;++k) { skip_edge=1u; RIDE_BLOCKS(1u); ON_GRID(); }
+        assert(br_playing && br_clock_experiment.late_edges==32u);
+        edge_late=10000; RIDE_BLOCKS(1u);
+        assert(!br_playing && br_clock_experiment.invalid);
+        /* the stop names itself (midi_clock_diag.h): an ANCHOR failure, from the ride-out's limit */
+        assert(((br_engine_clock_stop_word()>>24)&31u)==BR_CLOCK_FAIL_ANCHOR && (br_engine_clock_stop_word()>>29)==BR_CLOCK_ANCHOR_LATE);
+        /* fail closed: an early interrupt; one past the late limit; the same half at the ordinary time; two
+         * and three edges unseen; the same half one half late and then past the limit */
+        static const int32_t late[7]={-10000, 80000, 0, 0, 0, 80000, 0};
+        static const unsigned skips[7]={0u, 0u, 0u, 2u, 3u, 1u, 0u};
+        for (uint32_t k=0u;k<7u;++k) {
+            RIDE_START();
+            if (k==2u) {                                  /* the same half again, at the ordinary time */
+                int32_t out[BR_BLOCK*2u]={0};
+                assert(app_audio(out,BR_BLOCK)==FM1_AUDIO_RENDER_OK);
+                frame+=BR_BLOCK;
+                br_engine_clock_dma_edge(timer_origin+(uint32_t)((frame*24000000u)/FS),half,lead_frames);
+            } else if (k==6u) {                           /* the other half, two halves late: ambiguous */
+                edge_late=(int32_t)(2u*(uint32_t)(((uint64_t)BR_BLOCK*24000000u)/FS)); RIDE_BLOCKS(1u);
+            } else { edge_late=late[k]; skip_edge=skips[k]; RIDE_BLOCKS(1u); }
+            assert(!br_playing && br_clock_experiment.invalid);
+        }
+        /* a fast arpeggio through many lost interrupts: 1/32 at 300 BPM with swing 77 has steps of about
+         * 10 ms, so the block after a lost half (11.6 ms of clock) can hold two onsets (about 3 % of the
+         * time, so 150 of them); the grid restarts instead of stopping the transport. They come about
+         * 0.1 to 0.2 s apart, as isolated overruns do: each leaves the sequencer's tracks a half behind,
+         * which they make up at most a sixteenth of a step per step (fm1_mcs_next), so lost halves
+         * packed closer than that (a unit overrunning on one half in seven for seconds) put a track a
+         * quarter behind and stop the transport, as a clock that far off would. */
+        step_ticks=200000u; RIDE_START();
+        br_part[0].arp_rate=4u;                           /* 1/32 */
+        RIDE_BLOCKS(100u);
+        uint32_t steps_before=br_arp_state[0].step_count; uint64_t frame_before=frame;
+        for (uint32_t k=0u;k<150u;++k) {
+            skip_edge=1u; RIDE_BLOCKS(18u + (k*7u)%13u);
+            if (!(br_playing && !br_clock_experiment.invalid)) {
+#if !defined(FM1_DEVELOPMENT_DIAGNOSTICS) || FM1_DEVELOPMENT_DIAGNOSTICS
+                fprintf(stderr,"fast arpeggio stopped at lost half %u: last failure %u, late halves %u, playing %u, invalid %u\n",
+                        k, (unsigned)br_clock_last_failure, (unsigned)br_clock_experiment.late_edges,
+                        (unsigned)br_playing, (unsigned)br_clock_experiment.invalid);
+#endif
+                assert(0);
+            }
+            ON_GRID();
+        }
+        RIDE_BLOCKS(100u);
+        {   /* 1/32 at 300 BPM is 40 steps a second; each lost half may cost the onset that fell in it */
+            uint32_t got=br_arp_state[0].step_count-steps_before;
+            uint32_t expect=(uint32_t)((frame-frame_before)*40u/FS);
+            printf("fast arpeggio through 150 lost interrupts: %u steps, %u expected without loss\n", got, expect);
+            /* an onset that fell in a half nobody heard is dropped: about one lost half in four at this rate */
+            assert(br_playing && !br_clock_experiment.invalid && got+60u>=expect && got<=expect+2u);
+        }
+        step_ticks=480000u;
+#undef RIDE_START
+#undef ON_GRID
+#undef RIDE_BLOCKS
+        printf("late audio blocks ridden out, real breaks still stop ok\n");
+    }
     puts("MIDI timestamp-to-engine host prototype checks passed");
     return 0;
 }

@@ -83,7 +83,9 @@ def _fm1(c): return c.target == 'fm1'
 
 
 SMK_ONLY = 'SMK-37 Pro hardware (faders, track arrows, pads, loader map): no FM-1 meaning'
+FM1_ONLY = 'sequencer notes and MIDI clock out (BR_MIDI_SEQ_OUT): FM-1 only'
 SKIP = {
+    'run_midi_seq_out.py': [(lambda c: c.target == 'smk37', FM1_ONLY)],
     'run_smk_faders.py': [(_fm1, SMK_ONLY)], 'run_smk_track_arrows.py': [(_fm1, SMK_ONLY)],
     'run_smk37_units.py': [(_fm1, SMK_ONLY)],
     'run_smk_fader_link.py': [(_fm1, SMK_ONLY)], 'run_smk_knob_banks.py': [(_fm1, SMK_ONLY)], 'run_smk_home_page.py': [(_fm1, SMK_ONLY)], 'run_smk_chord_mode.py': [(_fm1, SMK_ONLY)],
@@ -98,8 +100,9 @@ def skip_reason(name, cfg):
 
 
 # Runners whose own objects must be built in the run (their --reuse-dsp means "my
-# objects from an earlier run", which a fresh tree does not have).
-NO_REUSE = {'run_poly_two_cores.py'}
+# objects from an earlier run", which a fresh tree does not have). None since the whole-unit polyphony
+# runners went with their engine.
+NO_REUSE = set()
 # The runner of this suite itself and helpers that are not test runners.
 NOT_RUNNERS = {'run_suite.py'}
 
@@ -176,9 +179,8 @@ def default_jobs():
 
 # Runners that must have the machine to themselves (they run after the others, one at a time).
 # Each with its reason; tests/README-SPEED.md explains how every other collision was removed.
-# The model scheduler uses the isolated objects built by run_poly_two_cores.
-# Run it after the shared runners so its prerequisite has finished.
-EXCLUSIVE = {'run_model_poly_scheduler.py'}
+# None since the whole-unit polyphony runners went with their engine.
+EXCLUSIVE = set()
 
 # Optimisation class (tests/host_target.py with_class): "logic" runners compile at -O0, the rest
 # ("audio": anything that renders or measures audio, golden hashes, laws, timing, the DSP

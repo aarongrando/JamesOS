@@ -132,6 +132,10 @@ typedef struct {
      * delay buffer. The caller sets line/line_len before each block. */
     int16_t *line; uint32_t line_len, write;
     int32_t acc, previous_wet;
+    /* Trem: 1 + the frames into the sequencer's beat at the first frame of the block,
+     * set by the caller before each block while the sequencer plays; 0 when it is
+     * stopped, and the chop then counts from the press. */
+    uint32_t beat_at;
 } br_punch_dsp_t;
 
 /* Name of a running effect and its mode, e.g. "LOOP 1/4", for badges and messages. */
@@ -181,6 +185,18 @@ static inline int32_t br_punch_lerp(int32_t a, int32_t b, uint32_t t_q15)
     return a + (int32_t)(((int64_t)(b - a) * (int32_t)t_q15) >> 15);
 }
 
+/* The frames into the beat at the first frame of a block of n frames, from the engine's
+ * count after the block (metro, in a beat of quarter frames). lag is the number of blocks
+ * the output is behind the engine. Returned as br_punch_dsp_t.beat_at wants it: plus 1. */
+static inline uint32_t br_punch_beat_at(uint32_t metro, uint32_t quarter, uint32_t n, uint32_t lag)
+{
+    uint32_t back;
+    if (!quarter) return 0u;
+    back = n * (1u + lag) % quarter;
+    metro %= quarter;
+    return 1u + (metro >= back ? metro - back : metro + quarter - back);
+}
+
 /* out is interleaved stereo; quarter is the tempo's frames per quarter note.
  * Effects other than TREM and FILTER leave out[] untouched. */
 static inline void br_punch_process(br_punch_dsp_t *d, const br_punch_cfg_t *c,
@@ -223,6 +239,7 @@ static inline void br_punch_process(br_punch_dsp_t *d, const br_punch_cfg_t *c,
         uint32_t period = quarter >> (c->trem_rate & 3u);
         int32_t floor_q15 = 32768 - (int32_t)(c->trem_depth & 31u) * 32768 / 31;
         if (period < 8u) period = 8u;
+        if (d->beat_at) d->phase = d->beat_at - 1u;       /* chop on the beat, not from the press */
         for (i = 0u; i < n; ++i) {
             int32_t target = (d->phase % period) < period / 2u ? 32768 : floor_q15;
             d->gain_q15 += (target - d->gain_q15) >> 5;       /* soft edges */

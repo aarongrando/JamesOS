@@ -5,6 +5,7 @@
 #include "br_shared_inline.h"
 #include "instrument_failure_job_profile.h"
 #include "instrument_modules.h"
+#include "midi_out_schedule.h"
 #include "../hal/fm1_audio_block.h"
 #include "../product.h"
 
@@ -355,6 +356,10 @@ uint32_t br_audio_kit_meter_epoch(void);
 extern br_part_t br_part[BR_PARTS];
 extern volatile uint32_t br_bpm, br_swing, br_playing, br_transport_phase;
 extern volatile uint8_t br_midi_channels[7], br_midi_clock_enabled, br_midi_clock_active;
+extern volatile uint8_t br_midi_clock_out, br_midi_clock_hand;
+#if BR_MIDI_SEQ_OUT
+extern fm1_midi_out_schedule_t br_midi_out_schedule;
+#endif
 extern volatile uint32_t br_midi_clock_bpm;
 extern volatile uint32_t br_midi_clock_generation;
 extern volatile uint32_t br_solo_mask, br_global_beat;
@@ -369,9 +374,13 @@ void br_chord_voice_snapshot(uint32_t words[BR_CHORD_DIAG_WORDS]);   /* diagnost
 #endif
 extern volatile uint32_t br_gf_kick;
 /* Punch-in FX: the effect now held (BR_PUNCH_*), the loop slice setting, the
- * live mode of that effect (the cfg field's numbering), and the borrowed echo buffer. */
+ * live mode of that effect (the cfg field's numbering), and the borrowed echo buffer: the audio engine
+ * chooses the echo's delay line with the chord voices' loans in view (br_engine_punch_echo_line). */
 extern volatile uint32_t br_punch_effect, br_punch_loop_len, br_punch_mode;
-int16_t *br_fx_echo_line(uint32_t part, uint32_t *samples);
+int16_t *br_fx_echo_line(uint32_t lines, uint32_t *samples);
+void br_fx_echo_release(void);
+int16_t *br_engine_punch_echo_line(uint32_t *samples);
+void br_engine_punch_echo_end(void);
 extern br_arp_keys_t br_arp_keys[BR_SYNTH_PARTS];
 extern volatile br_arp_rec_t br_arp_rec[BR_ARP_REC_SLOTS];
 extern volatile uint32_t br_arp_rec_write, br_arp_rec_read;
@@ -383,6 +392,10 @@ static br_part_t br_part[BR_PARTS];
 static volatile uint32_t br_bpm = 120, br_swing, br_playing;
 static volatile uint8_t br_midi_channels[7] = {1,2,3,4,5,6,7};
 static volatile uint8_t br_midi_clock_enabled, br_midi_clock_active;
+static volatile uint8_t br_midi_clock_out, br_midi_clock_hand;
+#if BR_MIDI_SEQ_OUT
+static fm1_midi_out_schedule_t br_midi_out_schedule;
+#endif
 static volatile uint32_t br_midi_clock_bpm;
 static volatile uint32_t br_midi_clock_generation;
 static volatile uint32_t br_transport_phase;
@@ -394,7 +407,10 @@ static volatile uint32_t br_arp_on;
 static volatile uint32_t br_chord_voice_room = 3u;
 static volatile uint32_t br_gf_kick;
 static volatile uint32_t br_punch_effect, br_punch_loop_len, br_punch_mode;
-static int16_t *br_fx_echo_line(uint32_t part, uint32_t *samples);
+static int16_t *br_fx_echo_line(uint32_t lines, uint32_t *samples);
+static void br_fx_echo_release(void);
+static int16_t *br_engine_punch_echo_line(uint32_t *samples);
+static void br_engine_punch_echo_end(void);
 static br_arp_keys_t br_arp_keys[BR_SYNTH_PARTS];
 static volatile br_arp_rec_t br_arp_rec[BR_ARP_REC_SLOTS];
 static volatile uint32_t br_arp_rec_write, br_arp_rec_read;
@@ -965,25 +981,13 @@ void br_engine_note_on(uint32_t part, uint32_t note, uint32_t velocity);
 void br_engine_note_off(uint32_t part, uint32_t note);
 void br_engine_note_on_tagged(uint32_t part, uint32_t note, uint32_t velocity, uint32_t tag);
 void br_engine_note_off_tagged(uint32_t part, uint32_t note, uint32_t tag);
-uint32_t br_poly_transition_needed(uint32_t part, uint32_t suspend);
 /* Legacy global POLY setting: inherited by tracks restored from older sessions. */
 #ifdef BR_SPLIT_AUDIO
 extern volatile uint8_t br_poly_user_off;
 #else
 static volatile uint8_t br_poly_user_off;
 #endif
-int br_poly_transition_commit(uint32_t action, uint32_t part);
-uint32_t br_poly_mode_active(void);
-void br_engine_poly_yield(void);
 uint32_t br_poly_live_ready(uint32_t part);
-#if defined(BR_ADAPTIVE_POLY) && BR_ADAPTIVE_POLY
-void br_poly_capacity_snapshot(uint32_t words[4]);
-#endif
-int br_fx_poly_can_loan(uint32_t part, uint32_t required);
-int br_fx_poly_loan_acquire(uint32_t part, uint32_t required, void **buffer, uint32_t *bytes);
-int br_fx_poly_loan_release(void);
-uint32_t br_fx_poly_loan_active(void);
-int br_fx_poly_mode_set(uint32_t part, uint32_t enabled);
 void br_engine_midi_transport(uint8_t status);
 uint32_t br_engine_metro_frames(void);      /* frames into the current beat (metronome_click.h) */
 uint32_t br_engine_quarter_frames(void);    /* frames per quarter note at the current tempo */
@@ -996,6 +1000,7 @@ uint32_t br_engine_clock_stop_word(void);   /* why a followed clock stopped the 
 void br_engine_clock_dma_edge(uint32_t tick, uint32_t half, uint32_t lead_frames);
 void br_engine_clock_dma_invalid(void);
 void br_engine_clock_midi_event(uint8_t status, uint32_t tick, uint32_t generation);
+uint32_t br_engine_clock_hand_start(void);
 void br_engine_clock_source_changed(uint32_t tick);
 #endif
 uint32_t br_engine_record_clock(uint32_t part);
@@ -1079,6 +1084,7 @@ static uint32_t br_engine_clock_stop_word(void);
 static void br_engine_clock_dma_edge(uint32_t tick, uint32_t half, uint32_t lead_frames);
 static void br_engine_clock_dma_invalid(void);
 static void br_engine_clock_midi_event(uint8_t status, uint32_t tick, uint32_t generation);
+static uint32_t br_engine_clock_hand_start(void);
 static void br_engine_clock_source_changed(uint32_t tick);
 #endif
 static uint32_t br_engine_record_clock(uint32_t part);

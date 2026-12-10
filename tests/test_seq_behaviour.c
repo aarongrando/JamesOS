@@ -1507,8 +1507,86 @@ static void t_mpe(void)
     br_midi(0x94u, 60u, 100u); held = mpe_held_targets(5u, 60u); run_ms(20); br_midi(0x84u, 60u, 0u); run_ms(20);
     CHECK(held == 1u << 4, "MPE off again: channel 5 plays its kit lane (targets %#x)", held);
 }
+/* The four HOME knobs over MIDI CC, on each track's and lane's own channel (1 to 3 the synth tracks, 4 to 7 the
+ * kit lanes): CC 74 TIMBRE, 75 HARMONICS, 71 MORPH, 76 the fourth (OSC MIX on a synth track, the kit's GATE, 127
+ * meaning OPEN). A CC on a channel no track or lane uses changes nothing. */
+static void t_cc_home(void)
+{
+    fresh();
+    uint32_t t2h = br_part[1].sound.plaits_harmonics, t2a = br_part[1].sound.plaits_aux;
+    br_midi(0xB0u, 74u, 11u); br_midi(0xB0u, 75u, 22u); br_midi(0xB0u, 71u, 33u); br_midi(0xB0u, 76u, 44u);
+    CHECK(br_part[0].sound.timbre == 11u && br_part[0].sound.plaits_harmonics == 22u &&
+          br_part[0].sound.color == 33u && br_part[0].sound.plaits_aux == 44u,
+          "channel 1: track 1's TIMBRE, HARMONICS, MORPH and OSC MIX (%u %u %u %u)", br_part[0].sound.timbre,
+          br_part[0].sound.plaits_harmonics, br_part[0].sound.color, br_part[0].sound.plaits_aux);
+    CHECK(br_part[1].sound.plaits_harmonics == t2h && br_part[1].sound.plaits_aux == t2a,
+          "track 2 is not moved by channel 1");
+    br_midi(0xB1u, 75u, 90u); br_midi(0xB1u, 76u, 127u);
+    CHECK(br_part[1].sound.plaits_harmonics == 90u && br_part[1].sound.plaits_aux == 127u,
+          "channel 2: track 2's HARMONICS and OSC MIX, 127 is full AUX");
+    br_midi(0xB3u, 74u, 5u); br_midi(0xB3u, 75u, 6u); br_midi(0xB3u, 71u, 7u); br_midi(0xB3u, 76u, 8u);
+    CHECK(br_part[BR_DRUM_PART].sound.timbre == 5u && br_part[BR_DRUM_PART].sound.plaits_harmonics == 6u &&
+          br_part[BR_DRUM_PART].sound.color == 7u && br_part[BR_DRUM_PART].sound.gate == 8u,
+          "channel 4 (kit lane 1): the kit's TIMBRE, HARMONICS, MORPH and GATE (%u %u %u %u)",
+          br_part[BR_DRUM_PART].sound.timbre, br_part[BR_DRUM_PART].sound.plaits_harmonics,
+          br_part[BR_DRUM_PART].sound.color, br_part[BR_DRUM_PART].sound.gate);
+    br_midi(0xB6u, 76u, 127u);
+    CHECK(br_part[BR_DRUM_PART].sound.gate == BR_GATE_OPEN, "channel 7 (kit lane 4): GATE 127 is OPEN");
+    br_midi(0xB6u, 76u, 126u);
+    CHECK(br_part[BR_DRUM_PART].sound.gate == 126u, "GATE 126 is 126");
+    {
+        uint32_t h = br_part[0].sound.plaits_harmonics, k = br_part[BR_DRUM_PART].sound.plaits_harmonics;
+        br_midi(0xBFu, 75u, 1u);
+        CHECK(br_part[0].sound.plaits_harmonics == h && br_part[BR_DRUM_PART].sound.plaits_harmonics == k,
+              "channel 16, which no track uses, moves nothing");
+    }
+    /* The track's other knobs: FILTER 77, sends DRIVE 92, MODULATION 93, DELAY 94, REVERB 91; LFO 1 RATE 102,
+     * DEPTH 103, LFO 2 RATE 104, DEPTH 105. */
+    uint32_t t2f = br_part[1].sound.filter, t2r = br_part[1].sound.reverb;
+    br_part_pending[2].lfo_sync[0] = 1u; br_part_pending[2].lfo_division[0] = 2u;
+    br_part_pending[2].lfo_sync[1] = 1u; br_part_pending[2].lfo_division[1] = 3u;
+    br_midi(0xB2u, 104u, 27u);
+    CHECK(!br_part_pending[2].lfo_sync[1] && br_part_pending[2].lfo_sync[0], "CC 104 ends LFO 2's tempo sync only");
+    br_midi(0xB2u, 77u, 20u); br_midi(0xB2u, 92u, 21u); br_midi(0xB2u, 93u, 22u); br_midi(0xB2u, 94u, 23u);
+    br_midi(0xB2u, 91u, 24u); br_midi(0xB2u, 102u, 25u); br_midi(0xB2u, 103u, 26u); br_midi(0xB2u, 105u, 28u);
+    CHECK(br_part[2].sound.filter == 20u && br_part[2].sound.drive == 21u && br_part[2].fx.mod_mix == 22u &&
+          br_part[2].sound.delay == 23u && br_part[2].sound.reverb == 24u,
+          "channel 3: track 3's FILTER and its four sends (%u %u %u %u %u)", br_part[2].sound.filter,
+          br_part[2].sound.drive, br_part[2].fx.mod_mix, br_part[2].sound.delay, br_part[2].sound.reverb);
+    CHECK(br_part[2].mod.lfo[0].rate == 25u && br_part[2].mod.lfo[0].depth == 26u &&
+          br_part[2].mod.lfo[1].rate == 27u && br_part[2].mod.lfo[1].depth == 28u && !br_part_pending[2].lfo_sync[0],
+          "channel 3: track 3's LFO 1 and LFO 2 rate and depth; a rate CC ends the LFO's tempo sync");
+    CHECK(br_part[1].sound.filter == t2f && br_part[1].sound.reverb == t2r, "track 2 is not moved by channel 3");
+    CHECK(!(br_part[2].revision & 1u), "track 3's revision is even after the CCs (the audio side takes them)");
+    br_part_pending[BR_DRUM_PART].lfo_sync[0] = 1u; br_part_pending[BR_DRUM_PART].lfo_sync[1] = 1u;
+    br_midi(0xB5u, 77u, 30u); br_midi(0xB5u, 91u, 31u); br_midi(0xB5u, 92u, 33u); br_midi(0xB5u, 93u, 34u);
+    br_midi(0xB5u, 94u, 35u); br_midi(0xB5u, 102u, 36u); br_midi(0xB5u, 103u, 32u); br_midi(0xB5u, 104u, 37u);
+    br_midi(0xB5u, 105u, 38u);
+    CHECK(br_part[BR_DRUM_PART].sound.filter == 30u && br_part[BR_DRUM_PART].sound.reverb == 31u &&
+          br_part[BR_DRUM_PART].sound.drive == 33u && br_part[BR_DRUM_PART].fx.mod_mix == 34u &&
+          br_part[BR_DRUM_PART].sound.delay == 35u, "channel 6 (kit lane 3): the kit's FILTER and four sends");
+    CHECK(br_part[BR_DRUM_PART].mod.lfo[0].rate == 36u && br_part[BR_DRUM_PART].mod.lfo[0].depth == 32u &&
+          br_part[BR_DRUM_PART].mod.lfo[1].rate == 37u && br_part[BR_DRUM_PART].mod.lfo[1].depth == 38u &&
+          !br_part_pending[BR_DRUM_PART].lfo_sync[0] && !br_part_pending[BR_DRUM_PART].lfo_sync[1] &&
+          !(br_part[BR_DRUM_PART].revision & 1u), "channel 6: the kit's LFO rates (sync ended) and depths");
+    /* CC 7: a synth track's level; on a lane's channel that lane's level only. */
+    {
+        uint32_t l0 = br_part[BR_DRUM_PART].lane_level[0];
+        br_midi(0xB0u, 7u, 50u); br_midi(0xB4u, 7u, 51u);
+        CHECK(br_part[0].sound.level == 50u && br_part[BR_DRUM_PART].lane_level[1] == 51u &&
+              br_part[BR_DRUM_PART].lane_level[0] == l0, "CC 7: track 1's level; channel 5 sets lane 2's level only");
+    }
+    /* The shared ones on any channel a track or lane uses: GLOBAL FILTER 106, GLOBAL LFO RATE 107, DEPTH 108. */
+    br_global_lfo_sync_div = 4u;
+    br_midi(0xB0u, 106u, 40u); br_midi(0xB4u, 107u, 41u); br_midi(0xB1u, 108u, 42u);
+    CHECK(br_master.fx.filter == 40u && br_master.global_lfo.rate == 41u && br_master.global_lfo.depth == 42u &&
+          !br_global_lfo_sync_div, "GLOBAL FILTER, GLOBAL LFO RATE (its sync ended) and DEPTH, on channels 1, 5 and 2");
+    br_midi(0xBFu, 106u, 1u);
+    CHECK(br_master.fx.filter == 40u && !(br_master.revision & 1u),
+          "channel 16, which no track uses, does not move the GLOBAL FILTER; the master revision is even");
+}
 static const test_t tests[] = {
-    {"mpe", t_mpe},
+    {"mpe", t_mpe}, {"cc_home", t_cc_home},
     {"click", t_click},
     {"clear_track", t_clear_track}, {"shift_notes", t_shift_notes},
     {"toggle", t_toggle}, {"hold_edit", t_hold_edit}, {"lengths", t_lengths}, {"stop_start", t_stop_start},

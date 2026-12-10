@@ -272,8 +272,8 @@ static inline void br_arp_part_defaults(br_part_t *p)
 #endif
 /* The room word the foreground writes (br_chord_voice_room), read by the audio side once a block:
  *   bits 0-7   the room: how many new chord voices the load reading allows;
- *   bits 8-15  the count of blocks that overran (its low byte): when it moves, a chord voice is faded out,
- *              the unit's way out;
+ *   bits 8-15  the count of blocks that overran since boot (its low byte; 0x61 does not clear it): when it
+ *              moves, a chord voice is faded out, the unit's way out;
  *   bits 16-31 a stamp that differs for each reading (0: none, as on the host, where every block counts
  *              as a new reading). A voice that has started is taken as in the reading only once a new
  *              reading has come, so a reading that stops arriving lets no more voices in. */

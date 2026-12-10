@@ -199,9 +199,6 @@ static void br_arp_reset(void);
 #endif
 
 /* Experiment switch, selectable by a candidate's compile flags. */
-#ifndef BR_AUDIO_LPT_COST_SNAPSHOT
-#define BR_AUDIO_LPT_COST_SNAPSHOT 1
-#endif
 #ifndef BR_IDLE_SKIP_COMP_KEY_CLEAR
 #define BR_IDLE_SKIP_COMP_KEY_CLEAR 1
 #endif
@@ -364,15 +361,6 @@ static uint32_t br_audio_preset_gain(uint32_t preset)
 /* Optional cold-start Modal Plaits source prior. This is used only on the
  * history-miss path; learned per-core EWMA costs continue to take precedence.
  */
-#ifndef BR_AUDIO_FUSION_MODAL_COLD_SOURCE_CHUNK_TICKS
-#define BR_AUDIO_FUSION_MODAL_COLD_SOURCE_CHUNK_TICKS 0
-#endif
-#if BR_AUDIO_FUSION_MODAL_COLD_SOURCE_CHUNK_TICKS != 0u && \
-    BR_AUDIO_FUSION_MODAL_COLD_SOURCE_CHUNK_TICKS != 15000u && \
-    BR_AUDIO_FUSION_MODAL_COLD_SOURCE_CHUNK_TICKS != 18060u && \
-    BR_AUDIO_FUSION_MODAL_COLD_SOURCE_CHUNK_TICKS != 20000u
-#error "Modal cold source chunk must be disabled, 15000, 18060, or 20000 ticks"
-#endif
 #if BR_AUDIO_FAILURE_JOB_PROFILE_DIAG && \
     !(BR_AUDIO_FUSION_JOB_TIMING_DIAG || BR_AUDIO_FUSION_EWMA_SCHEDULER)
 #error "failure-job profile requires the existing per-job timing path"
@@ -4547,8 +4535,9 @@ BR_COLD_SIZE BR_AUDIO_API void br_engine_punch_echo_end(void)
  *    the echo it cost is gone already.)
  *  - a way out: when a block has run over, one chord voice goes. One that only rings on unheard first,
  *    at once; else a releasing one, else the highest rank, the oldest of equals, faded out within a
- *    block. At least BR_CHORD_SHED_WAIT blocks pass before the next, and no fresh voice starts in them.
- *    The tracks' own voices are never taken. */
+ *    block. At least BR_CHORD_SHED_WAIT blocks pass before the next, and no fresh voice starts in them;
+ *    an overrun counted in them is the same overload and lets no other go. The tracks' own voices are
+ *    never taken. */
 #define BR_CHORD_VOICES 7u
 #define BR_CHORD_FRESH_SEEN 2u         /* blocks until a started voice is in the load reading */
 #define BR_CHORD_FRESH_WAIT 8u         /* blocks a fresh voice waits for room before it is given up */
@@ -4952,8 +4941,13 @@ static void br_chord_voice_audit(uint32_t n)
     uint32_t word = br_chord_voice_room, room = word & 255u, stamp = word >> 16;
     uint32_t reading = !stamp || stamp != br_chord_room_stamp;   /* a new load reading since the last block */
     br_chord_room_stamp = (uint16_t)stamp;
-    if (br_chord_shed_wait) --br_chord_shed_wait;
-    else if ((uint8_t)(word >> 8) != br_chord_overruns_seen) {
+    if (br_chord_shed_wait) {
+        /* An overrun counted in the wait is the overload the last voice went for: the block it faded in
+         * still rendered it, and a reading comes a block or more late. Only one counted after the wait
+         * lets another go. */
+        --br_chord_shed_wait;
+        br_chord_overruns_seen = (uint8_t)(word >> 8);
+    } else if ((uint8_t)(word >> 8) != br_chord_overruns_seen) {
         /* The way out: a block ran over. One voice goes (see the comment at BR_CHORD_VOICES). */
         br_chord_overruns_seen = (uint8_t)(word >> 8);
         if (br_chord_shed_one(0u, n)) {
@@ -8474,38 +8468,6 @@ static void br_audio_fusion_history_commit(uint32_t count)
 }
 #endif
 
-#if BR_AUDIO_FUSION_MODAL_COLD_SOURCE_CHUNK_TICKS != 0u && \
-    BR_AUDIO_FUSION_ROBUST_COST_PREDICTOR
-static uint32_t br_audio_fusion_modal_cold_floor(
-    const br_audio_source_job_t *job)
-{
-    uint32_t preset, chunks, fx_stages, per_chunk;
-    const br_sound_t *sound;
-    const br_fx_config_t *fx;
-    if (!job || job->kind != BR_AUDIO_JOB_FUSED_TRACK ||
-        job->part >= BR_PARTS || !job->frames || job->frames > BR_BLOCK ||
-        !job->activity_class || br_mode[job->part] != 3u)
-        return 0u;
-    preset = br_effective_sound[job->part].preset;
-    if (preset < BR_FIRST_PLAITS ||
-        preset >= BR_FIRST_PLAITS + BR_PLAITS_MODEL_COUNT ||
-        preset - BR_FIRST_PLAITS != 20u)
-        return 0u;
-    chunks = job->frames / BR_AUDIO_NATIVE_RENDER_MAX +
-        ((job->frames % BR_AUDIO_NATIVE_RENDER_MAX) != 0u);
-    if (!chunks) chunks = 1u;
-    sound = &br_effective_sound[job->part];
-    fx = &br_effective_fx[job->part];
-    fx_stages = (sound->delay ? 1u : 0u) +
-        (sound->reverb ? 1u : 0u) +
-        (fx->mod_mix ? 1u : 0u);
-    per_chunk = BR_AUDIO_FUSION_MODAL_COLD_SOURCE_CHUNK_TICKS + 512u +
-        fx_stages * 768u;
-    return chunks > UINT32_MAX / per_chunk ? UINT32_MAX :
-        chunks * per_chunk;
-}
-#endif
-
 /* BR_IDLE_SKIP_HINT_HISTORY: the signature snapshot (br_audio_fusion_signature_snapshot) is read only by the history
  * estimate (reached only for activity_class != 0, see below), by br_audio_fusion_history_commit (which skips a job with
  * activity_class == 0, and a job whose snapshot is not valid, with the same `continue`) and by the fixed-8 DTO (only
@@ -8603,15 +8565,6 @@ static void br_audio_fusion_cost_hints(uint32_t count)
             uint32_t floor = br_audio_fusion_activity_floor(job->frames);
 #endif
             if (job->cost_hint < floor) job->cost_hint = floor;
-#if BR_AUDIO_FUSION_MODAL_COLD_SOURCE_CHUNK_TICKS != 0u && \
-    BR_AUDIO_FUSION_ROBUST_COST_PREDICTOR
-            {
-                uint32_t modal_floor =
-                    br_audio_fusion_modal_cold_floor(job);
-                if (job->cost_hint < modal_floor)
-                    job->cost_hint = modal_floor;
-            }
-#endif
         }
 #endif
         if (!job->cost_hint) job->cost_hint = 1u;
@@ -8634,30 +8587,19 @@ static void br_audio_build_source_batches(uint32_t count)
 {
     uint32_t ordered[BR_AUDIO_MAX_SOURCE_JOBS];
     uint32_t i, j, load[2] = {0u, 0u};
-#if BR_AUDIO_LPT_COST_SNAPSHOT
     uint32_t cost_snapshot[BR_AUDIO_MAX_SOURCE_JOBS];
-#endif
     br_audio_legacy_batches[0].count = 0u;
     br_audio_legacy_batches[1].count = 0u;
-#if BR_AUDIO_LPT_COST_SNAPSHOT
     /* The per-job estimate is immutable for this build. Read and clamp it once
      * so insertion sort and load accounting reuse the same snapshot. */
     for (i = 0; i < count; ++i)
         cost_snapshot[i] = br_audio_source_job_cost(i);
-#endif
     for (i = 0; i < count; ++i) {
         uint32_t at = i;
-#if BR_AUDIO_LPT_COST_SNAPSHOT
         uint32_t cost = cost_snapshot[i];
         while (at && cost_snapshot[ordered[at - 1u]] < cost) {
             ordered[at] = ordered[at - 1u]; --at;
         }
-#else
-        uint32_t cost = br_audio_source_job_cost(i);
-        while (at && br_audio_source_job_cost(ordered[at - 1u]) < cost) {
-            ordered[at] = ordered[at - 1u]; --at;
-        }
-#endif
         ordered[at] = i;
     }
     for (i = 0; i < count; ++i) {
@@ -8665,11 +8607,7 @@ static void br_audio_build_source_batches(uint32_t count)
         br_audio_source_batch_t *batch = &br_audio_legacy_batches[core];
         uint32_t cost;
         batch->job_index[batch->count++] = index;
-#if BR_AUDIO_LPT_COST_SNAPSHOT
         cost = cost_snapshot[index];
-#else
-        cost = br_audio_source_job_cost(index);
-#endif
         load[core] += cost;
 #if BR_AUDIO_RUNTIME_TRACE_ENABLED
         if (br_audio_runtime_trace_chunk_active) {

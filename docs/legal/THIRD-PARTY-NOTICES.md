@@ -9,9 +9,15 @@ to firmware built for that product or configuration.
 
 ## Platform layer (GPL-3.0-only)
 Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments, with the changes of SLOOP (isod89):
-`firmware/hal/`, `firmware/loader/`, `crt0.S`, `app.ld`, the platform files in `firmware/src/`, and `tools/`.
+`firmware/hal/`, `firmware/loader/`, `crt0.S`, `app.ld`, the platform files in `firmware/src/`, and `tools/` (apart from `tools/llvm/` and `tools/runtime/`, below).
 Upstream: [Felucca](https://github.com/hugelton/Felucca) and [SLOOP](https://github.com/isod89/sloop-fm1), both
 published under the GNU GPL version 3.
+
+## Compiler changes (Apache-2.0 WITH LLVM-exception; MIT-0)
+`tools/llvm/0001-*.patch` to `0003-*.patch` are changes to [pi32v2-llvm](https://github.com/jvitkauskas/pi32v2-llvm), part of the LLVM Project, under the Apache License 2.0 with LLVM Exceptions ([licence text](https://llvm.org/LICENSE.txt)). `tools/llvm/isa-0001-*.patch` is a change to [pi32v2-isa](https://github.com/jvitkauskas/pi32v2-isa), MIT-0.
+
+## Square root for the link (MIT-0)
+`tools/runtime/sqrtf.c` and `tools/runtime/test_sqrtf.c`, by Aaron Grando, MIT-0.
 
 ## Dinghy (GPL-3.0-only)
 JamesOS is built on [Dinghy](https://github.com/zvenson/dinghy) by zvenson, which carries the platform layer above;

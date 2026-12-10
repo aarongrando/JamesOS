@@ -14,15 +14,15 @@ A [Gjelly](https://gjelly.com/JamesOS) project by Aaron Grando, a.k.a. James Os.
 
 This is the `ptr` branch: the source of the JamesOS Public Test Realm, where changes reach JamesOS first while they are still moving. The stable release, JamesOS 1.0.1, is on [`main`](https://github.com/aarongrando/JamesOS/tree/main).
 
-**1.1 PTR · Build 3606**
+**1.1 PTR · Build 3610**
 
 | Product | Device | Firmware identity |
 | --- | --- | --- |
-| JamesOS | M-VAVE FM-1 | `FM-1_9673606` |
+| JamesOS | M-VAVE FM-1 | `FM-1_9673610` |
 
 This build is for the FM-1. **Back up your projects before you install it:** what you save on a Public Test Realm build may not open on JamesOS 1.0.
 
-[What's in it](https://gjelly.com/JamesOS/ptr) · [Firmware and source downloads](https://github.com/aarongrando/JamesOS/releases/tag/v1.1-ptr-3606)
+[What's in it](https://gjelly.com/JamesOS/ptr) · [Firmware and source downloads](https://github.com/aarongrando/JamesOS/releases/tag/v1.1-ptr-3610)
 
 ## Screens
 
@@ -94,7 +94,7 @@ To [report a problem](https://github.com/aarongrando/JamesOS/issues), put PTR an
 
 ## Build from source
 
-See [Build instructions](docs/BUILD.md) for the build-3606 commands and the host tests. Both products are built with the open pi32v2 LLVM compiler and the pinned AC79 SDK. The Plaits engines are a git submodule: run `git submodule update --init firmware/plaits` after cloning.
+See [Build instructions](docs/BUILD.md) for the build-3610 commands and the host tests. Both products are built with the open pi32v2 LLVM compiler and the pinned AC79 SDK. The Plaits engines are a git submodule: run `git submodule update --init firmware/plaits` after cloning.
 
 | Directory | Contents |
 | --- | --- |

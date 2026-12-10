@@ -45,9 +45,6 @@ static inline void fm1_irq_off(void) { __asm__ volatile("cli" ::: "memory"); }
 static inline void fm1_irq_on(void) { __asm__ volatile("csync\n\tsti" ::: "memory"); }
 
 #define FM1_CRASH_MAGIC 0x43525348u          /* "CRSH" */
-#ifndef FM1_FAULT_PEER_WAIT_IF_STARTED
-#define FM1_FAULT_PEER_WAIT_IF_STARTED 1
-#endif
 typedef struct {
     uint32_t magic, count, vec, pc, rets, emu, dbg, sp, psr, icfg, uptime_ms;
     uint32_t etm[4];
@@ -167,11 +164,9 @@ void fm1_fault_c(uint32_t *f)
     }
 
     other = cpu ^ 1u;
-#if FM1_FAULT_PEER_WAIT_IF_STARTED
     /* A peer in phase 1 has begun its private capture, so give it the bounded
      * window to publish. Phase 0 needs no wait; phase 2 is already complete. */
     if (fm1_fault_phase[other] == 1u) {
-#endif
         start = fm1_ticks();
         while ((uint32_t)(fm1_ticks() - start) < 24000u) {
             if (fm1_fault_phase[other] == 2u &&
@@ -179,9 +174,7 @@ void fm1_fault_c(uint32_t *f)
                 fm1_fault_temp[other].current_cpu_id == other)
                 break;
         }
-#if FM1_FAULT_PEER_WAIT_IF_STARTED
     }
-#endif
     __asm__ volatile("csync" ::: "memory");
     fm1_fault_diag_context_snapshot(context);
 #if !defined(FM1_DEVELOPMENT_DIAGNOSTICS) || FM1_DEVELOPMENT_DIAGNOSTICS
@@ -220,16 +213,11 @@ void fm1_fault_c(uint32_t *f)
     fm1_power_fault_capture_owned(count, cpu);
     fm1_vpd_fault_capture_owned(count, cpu);
 #endif
-#if FM1_FAULT_RAM_CODE_SIDECAR && FM1_FAULT_RAM_CODE_CAPTURE_READ
+#if FM1_FAULT_RAM_CODE_CAPTURE_READ
     /* Preserve the authoritative bundle and legacy crash record before the
      * optional bounded RAM-code read can encounter another exception. */
     fm1_fault_ram_code_capture_owned(count, cpu, own->fault_frame[16]);
     fm1_fault_dual_code_capture_owned(count, cpu);
-#endif
-#if FM1_FAULT_C1_CONTEXT_SIDECAR && FM1_FAULT_C1_CONTEXT_CAPTURE && (!defined(FM1_DEVELOPMENT_DIAGNOSTICS) || FM1_DEVELOPMENT_DIAGNOSTICS)
-    /* CPU1-only extended capture follows the existing published diagnostics;
-     * it has no effect on owner/reset arbitration or the legacy crash record. */
-    fm1_fault_cpu1_context_capture_owned(count, cpu);
 #endif
     fm1_fault((const fm1_crash_t *)crash);
     for (;;) ;

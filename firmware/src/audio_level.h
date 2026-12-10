@@ -3,9 +3,6 @@
 #define DINGHY_AUDIO_LEVEL_H
 #include <stdint.h>
 
-#ifndef FM1_AUDIO_GAIN_BLOCK_SNAPSHOT
-#define FM1_AUDIO_GAIN_BLOCK_SNAPSHOT 1
-#endif
 
 
 /* Gain is normally 0..4096. Keep hot FX/makeup samples wide until the final
@@ -37,7 +34,6 @@ static inline void fm1_scale_q12_clip_block(int32_t *samples, uint32_t count,
                                             const volatile int32_t *gain_q12)
 {
     uint32_t i;
-#if FM1_AUDIO_GAIN_BLOCK_SNAPSHOT
     const uint32_t gain = (uint32_t)*gain_q12;
     /* These are exactly equivalent to Q12 multiply then clipping. Keep the
      * block loop and its caller intact: UAC taps and commit accounting still
@@ -54,13 +50,8 @@ static inline void fm1_scale_q12_clip_block(int32_t *samples, uint32_t count,
         }
         return;
     }
-#endif
     for (i = 0u; i < count; ++i) {
-#if FM1_AUDIO_GAIN_BLOCK_SNAPSHOT
         int32_t value = fm1_scale_q12(samples[i], gain);
-#else
-        int32_t value = fm1_scale_q12(samples[i], (uint32_t)*gain_q12);
-#endif
         samples[i] = value > 32767 ? 32767 : value < -32767 ? -32767 : value;
     }
 }

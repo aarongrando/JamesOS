@@ -15,9 +15,6 @@
 #define FM1_RUNTIME_CHUNK_PROFILE 0
 #endif
 
-#ifndef FM1_FAULT_C0_POPFRAME_SIDECAR
-#define FM1_FAULT_C0_POPFRAME_SIDECAR 1
-#endif
 
 
 #ifndef FM1_TIMER5_RAM
@@ -94,7 +91,7 @@ static inline uint32_t br_pipeline_fault_command_allowed(uint32_t command)
 #if defined(FM1_DEVICE) && FM1_RAM_IMAGE_CRC_DIAG
     case 0x93u: /* fixed RAM-image CRC snapshot */
 #endif
-#if defined(FM1_DEVICE) && FM1_FAULT_C0_POPFRAME_SIDECAR
+#if defined(FM1_DEVICE)
     case 0x94u: /* bounded C0 exception pop frame */
 #endif
 #if FM1_RUNTIME_IRQ_PROFILE

@@ -5,19 +5,7 @@
 #else
 #define FM1_NOTE_VERIFIED_SAVE() ((void)0)
 #endif
-#if defined(BR_PATTERN_PROJECT_STREAM_HOST) && BR_PATTERN_PROJECT_STREAM_HOST
-#if defined(FM1_DEVICE) && FM1_DEVICE
-#error "Pattern stream project UI cannot bind on target before qualification"
-#endif
-#define BR_PATTERN_PROJECT_UI 1
-#define BR_PATTERN_PROJECT_UI_TARGET 0
-#include "pattern_pair_ui.h"
-#define br_pp_ui_scan br_pair_ui_scan
-#define br_pp_ui_save br_pair_ui_save
-#define br_pp_ui_load br_pair_ui_load
-#define br_pp_ui_init_project br_pair_ui_init_project
-#define br_pp_ui_recover br_pair_ui_recover
-#elif defined(FM1_PATTERN_PROJECT_TARGET) && FM1_PATTERN_PROJECT_TARGET
+#if   defined(FM1_PATTERN_PROJECT_TARGET) && FM1_PATTERN_PROJECT_TARGET
 #if !defined(FM1_PATTERN_TARGET) || !FM1_PATTERN_TARGET
 #error "Target project UI requires the target pattern experiment"
 #endif
@@ -39,23 +27,6 @@ extern int br_pp_target_ready(void);
 #define br_pp_ui_load br_pp_target_load
 #define br_pp_ui_init_project br_pp_target_init_project
 #define br_pp_ui_recover br_pp_target_recover
-#elif defined(BR_PATTERN_PROJECT_HOST) && BR_PATTERN_PROJECT_HOST
-#if defined(FM1_DEVICE)
-#error "Host project backend cannot be enabled on device"
-#endif
-#define BR_PATTERN_PROJECT_UI 1
-#define BR_PATTERN_PROJECT_UI_TARGET 0
-#include "pattern_project_adapter.h"
-extern int br_pp_host_scan(unsigned, char [13]);
-extern int br_pp_host_save(unsigned, const char *);
-extern int br_pp_host_load(unsigned);
-extern int br_pp_host_init_project(void);
-extern int br_pp_host_recover(int *);
-#define br_pp_ui_scan br_pp_host_scan
-#define br_pp_ui_save br_pp_host_save
-#define br_pp_ui_load br_pp_host_load
-#define br_pp_ui_init_project br_pp_host_init_project
-#define br_pp_ui_recover br_pp_host_recover
 #else
 #define BR_PATTERN_PROJECT_UI 0
 #define BR_PATTERN_PROJECT_UI_TARGET 0

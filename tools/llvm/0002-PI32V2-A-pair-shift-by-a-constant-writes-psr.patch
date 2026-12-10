@@ -1,0 +1,92 @@
+From 59a21a966aa487fec62040135114bc640b108ab0 Mon Sep 17 00:00:00 2001
+From: Aaron Grando <aarongrando@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 01:03:46 -0500
+Subject: [PATCH 2/2] [PI32V2] A pair shift by a constant writes psr
+
+LSL_PAIR_I, LSR_PAIR_I and ASR_PAIR_I had no implicit def of psr, unlike the
+pair shifts by a register and the 32-bit shifts by a constant. A pass after
+instruction selection could therefore place one between the two halves of a
+64-bit subtract:
+
+    r3 = r10 - r3
+    r5_r4 <<= 2
+    r2 = r1 - r2 - !c
+
+On the AC791N the shift changes C, so the high half takes a wrong borrow, and a
+64-bit "a - b < c" comes out wrong.
+
+The three records get the same flags as their register forms (generated from
+the table with the three ids added to the ALU list of codegen_flags.py in
+pi32v2-isa).
+---
+ llvm/lib/Target/PI32V2/PI32V2InstrGen.td      |  6 +++++
+ .../CodeGen/PI32V2/pair-shift-imm-flags.ll    | 26 +++++++++++++++++++
+ 2 files changed, 32 insertions(+)
+ create mode 100644 llvm/test/CodeGen/PI32V2/pair-shift-imm-flags.ll
+
+diff --git a/llvm/lib/Target/PI32V2/PI32V2InstrGen.td b/llvm/lib/Target/PI32V2/PI32V2InstrGen.td
+index 4f01b7cbe..57994c7ef 100644
+--- a/llvm/lib/Target/PI32V2/PI32V2InstrGen.td
++++ b/llvm/lib/Target/PI32V2/PI32V2InstrGen.td
+@@ -5691,6 +5691,8 @@ def LSL_PAIR_I : PI32V2Inst32<(outs GPRPair:$r), (ins GPRPair:$r_in, Opuimm_6_1_
+   let Inst{1} = n{1};
+   let Inst{0} = n{0};
+   let Constraints = "$r = $r_in";
++  let hasSideEffects = 0;
++  let Defs = [PSR];
+ }
+ def SHL3_PAIR_I : PI32V2Inst32<(outs GPRPair:$r), (ins GPRPair:$r_in, Opuimm_6_1_0_64_F:$n), "${r} <<<= ${n}"> {
+   bits<3> r;
+@@ -5765,6 +5767,8 @@ def LSR_PAIR_I : PI32V2Inst32<(outs GPRPair:$r), (ins GPRPair:$r_in, Opuimm_6_1_
+   let Inst{1} = n{1};
+   let Inst{0} = n{0};
+   let Constraints = "$r = $r_in";
++  let hasSideEffects = 0;
++  let Defs = [PSR];
+ }
+ def ASR_PAIR_I : PI32V2Inst32<(outs GPRPair:$r), (ins GPRPair:$r_in, Opuimm_6_1_0_64_F:$n), "${r} >>>= ${n}"> {
+   bits<3> r;
+@@ -5802,6 +5806,8 @@ def ASR_PAIR_I : PI32V2Inst32<(outs GPRPair:$r), (ins GPRPair:$r_in, Opuimm_6_1_
+   let Inst{1} = n{1};
+   let Inst{0} = n{0};
+   let Constraints = "$r = $r_in";
++  let hasSideEffects = 0;
++  let Defs = [PSR];
+ }
+ def SHIFTR_RPI_MODE_E0 : PI32V2Inst32<(outs GPR:$r), (ins GPRPair:$s, Opuimm_6_1_0_N_F:$m), "${r} = ${s} >> ${m} (up)"> {
+   bits<4> r;
+diff --git a/llvm/test/CodeGen/PI32V2/pair-shift-imm-flags.ll b/llvm/test/CodeGen/PI32V2/pair-shift-imm-flags.ll
+new file mode 100644
+index 000000000..382c2b137
+--- /dev/null
++++ b/llvm/test/CodeGen/PI32V2/pair-shift-imm-flags.ll
+@@ -0,0 +1,26 @@
++; RUN: llc -mtriple=pi32v2 -mcpu=r3 -O2 -stop-after=finalize-isel < %s | FileCheck %s
++;
++; A pair shift by a constant writes psr, as the pair shift by a register does.
++; Without the implicit def a later pass may place it between the two halves of
++; a 64-bit subtract (sub; subc), where it changes the borrow.
++
++; CHECK-LABEL: name: shl2
++; CHECK:       LSL_PAIR_I {{.*}}, 2, implicit-def dead $psr
++define i64 @shl2(i64 %x) {
++  %r = shl i64 %x, 2
++  ret i64 %r
++}
++
++; CHECK-LABEL: name: lshr5
++; CHECK:       LSR_PAIR_I {{.*}}, 5, implicit-def dead $psr
++define i64 @lshr5(i64 %x) {
++  %r = lshr i64 %x, 5
++  ret i64 %r
++}
++
++; CHECK-LABEL: name: ashr7
++; CHECK:       ASR_PAIR_I {{.*}}, 7, implicit-def dead $psr
++define i64 @ashr7(i64 %x) {
++  %r = ashr i64 %x, 7
++  ret i64 %r
++}
+-- 
+2.50.1 (Apple Git-155)
+

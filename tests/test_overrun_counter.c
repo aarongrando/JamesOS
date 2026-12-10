@@ -14,6 +14,9 @@ static uint32_t word_at(const uint8_t *p)
 { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
 #if defined(OVERRUN_PLATFORM)
+#ifndef CHORD_ROOM_OVERRUNS
+#error "CHORD_ROOM_OVERRUNS: the overrun count dinghy.c puts in the chord room word (run_overrun_counter.py)"
+#endif
 #include "audio_render_status.h"
 #include "../firmware/src/midi_out_schedule.h"
 
@@ -94,7 +97,7 @@ static void model(uint32_t ticks) { model_load = model_load + ticks - (model_loa
 
 int main(void)
 {
-    uint32_t w[FM1_AUDIO_METRICS_WORDS], t[3], i, calls;
+    uint32_t w[FM1_AUDIO_METRICS_WORDS], t[3], i, calls, room_overruns;
     fm1_audio_metrics_snapshot(w);
     for (i = 0u; i < FM1_AUDIO_METRICS_WORDS; ++i) assert(!w[i]);
 
@@ -141,8 +144,13 @@ int main(void)
     fm1_audio_window_take(t);
     assert(t[1] == 30u && fm1_audio_metrics.worst_ticks == 250u);
 
-    /* 0x61 reset: since-reset counters cleared; average and boot overruns kept. */
+    /* 0x61 reset: since-reset counters cleared; average and boot overruns kept. The count the chord
+     * voices' room word carries (dinghy.c, CHORD_ROOM_OVERRUNS from the runner) does not move: the audio
+     * side lets a sounding chord voice go whenever its low byte changes. */
+    room_overruns = (uint8_t)(CHORD_ROOM_OVERRUNS);
+    assert(room_overruns == 2u);
     fm1_audio_metrics_reset();
+    assert((uint8_t)(CHORD_ROOM_OVERRUNS) == room_overruns);
     assert(engine_resets == 1u && job_timing_resets == 1u && !irq_depth);
     fm1_audio_metrics_snapshot(w);
     assert(!w[0] && !w[1] && !w[2] && !w[3] && w[8] == model_load >> 6 && w[9] == 2u);
@@ -158,6 +166,9 @@ int main(void)
     for (i = 0u; i < 2000u; ++i) half(80u, FM1_AUDIO_RENDER_OK);
     fm1_audio_metrics_snapshot(w);
     assert(w[8] == 80u && w[2] == 0u);
+    assert((uint8_t)(CHORD_ROOM_OVERRUNS) == room_overruns);   /* no overrun: the room word's count stands */
+    half(101u, FM1_AUDIO_RENDER_OK);                            /* one overrun after the reset: it moves by one */
+    assert((uint8_t)(CHORD_ROOM_OVERRUNS) == (uint8_t)(room_overruns + 1u));
 
     /* Saturation: neither overrun counter wraps. */
     fm1_audio_metrics.overruns = UINT32_MAX - 1u;

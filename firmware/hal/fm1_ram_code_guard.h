@@ -31,17 +31,11 @@ typedef struct {
     uint32_t worker_fault;
 } fm1_ram_code_guard_worker_snapshot_t;
 
-#ifndef FM1_RAM_CODE_GUARD_READ
 #define FM1_RAM_CODE_GUARD_READ(address) \
     (*(volatile uint32_t *)(uintptr_t)(address))
-#endif
-#ifndef FM1_RAM_CODE_GUARD_WRITE
 #define FM1_RAM_CODE_GUARD_WRITE(address, value) \
     (*(volatile uint32_t *)(uintptr_t)(address) = (uint32_t)(value))
-#endif
-#ifndef FM1_RAM_CODE_GUARD_CSYNC
 #define FM1_RAM_CODE_GUARD_CSYNC() __asm__ volatile("csync" ::: "memory")
-#endif
 
 /* Reject a different RAMTEXT origin, discontinuous sections, misalignment,
  * empty/reversed ranges, and any image reaching the legacy STATUS page. This

@@ -131,16 +131,6 @@ BR_ARR_SIZE static void br_arranger_edge(int masked)
     br_arr_was_playing = (uint8_t)br_playing;
 }
 
-#if defined(BR_ARRANGER_LINK_ALL) && BR_ARRANGER_LINK_ALL
-/* Size measurement only (--define BR_ARRANGER_LINK_ALL=1): link every screen
- * command, as a screen that uses them all will. */
-static const void *volatile br_arranger_link_all[] = {
-    (const void *)fm1_arr_insert, (const void *)fm1_arr_remove, (const void *)fm1_arr_set_pattern,
-    (const void *)fm1_arr_set_bars, (const void *)fm1_arr_clear, (const void *)fm1_arr_loop_set,
-    (const void *)fm1_arr_loop_repeats, (const void *)fm1_arr_loop_remove, (const void *)fm1_arr_set_mode,
-    (const void *)fm1_arr_set_end, (const void *)fm1_arr_total_bars, (const void *)br_arranger_play
-};
-#endif
 /* Each input pass, with the audio foreground claim held: bar lines cannot be
  * consumed between reading the count and queueing the next pattern. */
 /* Keep the audio side's block state (br_song_next, instrument_audio.c) in step with the playhead:
@@ -169,9 +159,6 @@ BR_ARR_SIZE static void br_arranger_tick_playhead(void)
     fm1_pattern_song *s = &br_ps_state;
     uint32_t bars;
     uint8_t want;
-#if defined(BR_ARRANGER_LINK_ALL) && BR_ARRANGER_LINK_ALL
-    (void)br_arranger_link_all[fm1_ms & 7u];
-#endif
     br_arranger_edge(0);
 #if BR_ARR_UI
     br_chain_tick();

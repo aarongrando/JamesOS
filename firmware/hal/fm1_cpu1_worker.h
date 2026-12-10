@@ -4,9 +4,6 @@
 #include <stdint.h>
 #include "fm1_cpu1_stack_march.h"
 
-#ifndef FM1_CPU1_WORKER_COHERENT_STATUS_SNAPSHOT
-#define FM1_CPU1_WORKER_COHERENT_STATUS_SNAPSHOT 1
-#endif
 
 typedef uint32_t (*fm1_cpu1_worker_task_fn)(void *context);
 
@@ -192,9 +189,7 @@ uint32_t fm1_cpu1_worker_reset_held(void);
 uint32_t fm1_cpu1_worker_uncontained_fault_get(void);
 fm1_cpu1_worker_smoke_result_t *fm1_cpu1_worker_smoke_result(void);
 uint32_t fm1_cpu1_worker_stack_status(uint32_t *user_used, uint32_t *system_used);
-#if FM1_CPU1_WORKER_COHERENT_STATUS_SNAPSHOT
 /* Bounded 0x78 status copy. CPU0 interrupts are masked only for the eight
  * mailbox words, so an audio IRQ cannot submit between request/done reads. */
 void fm1_cpu1_worker_status_snapshot(uint32_t out[8]);
-#endif
 

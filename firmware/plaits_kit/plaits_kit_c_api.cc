@@ -18,9 +18,6 @@
 #include "stmlib/utils/buffer_allocator.h"
 
 /* Keep these independently switchable while measuring the wrapper changes. */
-#ifndef BR_PLAITS_KIT_FLOAT_OUTPUT_SCALE
-#define BR_PLAITS_KIT_FLOAT_OUTPUT_SCALE 1
-#endif
 #ifndef BR_PLAITS_KIT_SAFE_PREFIX
 #define BR_PLAITS_KIT_SAFE_PREFIX 1
 #endif
@@ -210,8 +207,6 @@ static int32_t scale_sample_by_lane_gain(int32_t sample, uint32_t lane_gain) {
   const int32_t signed_quotient = static_cast<int32_t>(quotient);
   return negative ? -signed_quotient : signed_quotient;
 }
-#if BR_PLAITS_KIT_FLOAT_OUTPUT_SCALE || \
-    defined(BR_PLAITS_KIT_DEADLINE_TEST)
 static float lane_gain_output_scale(uint32_t lane_gain) {
   return 32767.0f * (static_cast<float>(lane_gain) * (1.0f / 127.0f));
 }
@@ -219,7 +214,6 @@ static int32_t scale_float_output_by_lane_gain(float value,
                                                float output_scale) {
   return static_cast<int32_t>(value * output_scale);
 }
-#endif
 static const uint32_t kCanonicalNotes[kLanes] = {36u, 38u, 46u, 49u};
 /* The recipe of each sound: which engine plays it, how far it sits from its
  * lane's note, how the engine's two outputs are blended, and where the engine's
@@ -851,9 +845,7 @@ static uint32_t render_keyed_impl(void *state, const br_sound_t *sound,
       continue;
     }
     const uint32_t lane_gain = clamp127(lane_level[lane]);
-#if BR_PLAITS_KIT_FLOAT_OUTPUT_SCALE
     const float output_scale = lane_gain_output_scale(lane_gain);
-#endif
     if (lane_gate_frames && lane_gate_frames[lane] &&
         (!l->gate_frames || lane_gate_frames[lane] < l->gate_frames))
       l->gate_frames = lane_gate_frames[lane];
@@ -932,12 +924,7 @@ static uint32_t render_keyed_impl(void *state, const br_sound_t *sound,
           const float value = *src++;
           const float av = value < 0.0f ? -value : value;
           if (av > peak) peak = av;
-#if BR_PLAITS_KIT_FLOAT_OUTPUT_SCALE
           const int32_t sample = scale_float_output_by_lane_gain(value, output_scale);
-#else
-          int32_t sample = static_cast<int32_t>(value * 32767.0f);
-          sample = scale_sample_by_lane_gain(sample, lane_gain);
-#endif
           out[i] += sample;
           if (lane_key) lane_key[i] += sample;
           last_output = sample;
@@ -975,12 +962,7 @@ static uint32_t render_keyed_impl(void *state, const br_sound_t *sound,
       }
       float av = value < 0.0f ? -value : value;
       if (av > peak) peak = av;
-#if BR_PLAITS_KIT_FLOAT_OUTPUT_SCALE
       const int32_t sample = scale_float_output_by_lane_gain(value, output_scale);
-#else
-      int32_t sample = static_cast<int32_t>(value * 32767.0f);
-      sample = scale_sample_by_lane_gain(sample, lane_gain);
-#endif
       out[i] += sample;
       if (key && lane == key_lane) key[i] += sample;
       l->last_output = sample;

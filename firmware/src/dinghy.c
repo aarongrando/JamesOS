@@ -1345,7 +1345,7 @@ static void br_app_init(void)
 #endif
     br_load_session();
 #if (defined(FM1_DEVICE) || defined(DINGHY_DEVICE_SAVE_TEST)) && !defined(DINGHY_EMULATOR_SAVE)
-#if (!defined(BR_PATTERN_PROJECT_HOST) || !BR_PATTERN_PROJECT_HOST) && (!defined(BR_PATTERN_PROJECT_STREAM_HOST) || !BR_PATTERN_PROJECT_STREAM_HOST) && (!defined(FM1_PATTERN_PROJECT_TARGET) || !FM1_PATTERN_PROJECT_TARGET)
+#if (!defined(FM1_PATTERN_PROJECT_TARGET) || !FM1_PATTERN_PROJECT_TARGET)
     if(br_project_recover(&es.current)==PS_OK && es.current>=0)es_scan_slot(es.current);
 #endif
 #endif
@@ -1504,9 +1504,10 @@ static void br_app_tick_inner(void)
         if (peak > load) load = peak;
         room = load < BR_CHORD_VOICE_LOAD_MAX ? (BR_CHORD_VOICE_LOAD_MAX - load) / BR_CHORD_VOICE_COST : 0u;
         if (room > 7u) room = 7u;
-        /* With the count of overrun blocks (a block that ran over lets a chord voice go) and the time of
-         * this reading, never 0 (instrument.h). */
-        br_chord_voice_room = BR_CHORD_ROOM(room, fm1_audio_metrics.overruns, fm1_ms | 0x8000u);
+        /* With the count of overrun blocks since boot (a block that ran over lets a chord voice go; not the
+         * count 0x61 clears, whose fall would let one go too) and the time of this reading, never 0
+         * (instrument.h). */
+        br_chord_voice_room = BR_CHORD_ROOM(room, fm1_audio_metrics.overruns_boot, fm1_ms | 0x8000u);
     }
 #endif
     uint32_t released, keys, handled_down = 0u;

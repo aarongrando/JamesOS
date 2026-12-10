@@ -56,6 +56,20 @@ typedef struct {
     uint8_t window_owed, acquisition_group, counted;
 } fm1_midi_clock_t;
 
+/* The pulses a gap stands for at the period: the nearest whole number, 1..most. Locked, a
+ * gap can be as long as the loss timeout of fm1_mc_advance, 100 ms, which is 12 periods at
+ * 300 BPM; while acquiring the period is provisional and a gap stands for 4 at most. The
+ * window and the interval take the same count, so the pulses delivered with a gap's last
+ * one (window_owed) are the ones its wait explains, and no more. */
+#define FM1_MC_LOCKED_GAP_PULSES 12u
+static uint32_t fm1_mc_gap_pulses(uint64_t span_q16, uint64_t period_q16, uint32_t most)
+{
+    uint64_t rounded = span_q16 + (period_q16 >> 1), next = 2u * period_q16;
+    uint32_t n = 1u;
+    while (n < most && rounded >= next) { ++n; next += period_q16; }
+    return n;
+}
+
 /* The last pulse's wait, shared among the pulses that came with it, joins the longest. */
 static void fm1_mc_gap_enter(fm1_midi_clock_t *c)
 {
@@ -170,9 +184,8 @@ BR_COLD_SIZE static uint32_t fm1_mc_event(fm1_midi_clock_t *c, uint8_t status, u
              * missing pulse; ambiguous gaps remain one observation. */
             if (c->intervals >= 3u && c->period_q16 &&
                 (raw_elapsed << 16) >= c->period_q16 * 7u / 4u) {
-                uint64_t rounded = (raw_elapsed << 16) + (c->period_q16 >> 1);
-                elapsed_ticks = rounded >= 4u*c->period_q16 ? 4u :
-                                rounded >= 3u*c->period_q16 ? 3u : 2u;
+                elapsed_ticks = fm1_mc_gap_pulses(raw_elapsed << 16, c->period_q16,
+                                                  c->locked ? FM1_MC_LOCKED_GAP_PULSES : 4u);
                 c->window_owed = (uint8_t)(elapsed_ticks - 1u);
             }
         }
@@ -190,7 +203,9 @@ BR_COLD_SIZE static uint32_t fm1_mc_event(fm1_midi_clock_t *c, uint8_t status, u
             ++c->acquisition_raw_intervals;
         }
         c->window_ticks = (uint8_t)(c->window_ticks + elapsed_ticks);
-        if (++c->window_intervals == 24u) {
+        /* 24 intervals, or fewer once the window spans more than 243 periods (each interval
+         * can stand for FM1_MC_LOCKED_GAP_PULSES), so its count cannot wrap. */
+        if (++c->window_intervals == 24u || c->window_ticks > 255u - FM1_MC_LOCKED_GAP_PULSES) {
             /* window_ticks is never 0 here: an interval adds none only after one that added two or more. */
             window_period = fm1_clock_div64((frame - c->window_start) << 16, c->window_ticks ? c->window_ticks : 1u, 0);
             if (window_period >= (uint64_t)(c->min_period - c->min_period / 25u) * 65536u &&
@@ -353,12 +368,10 @@ BR_COLD_SIZE static uint32_t fm1_mc_event(fm1_midi_clock_t *c, uint8_t status, u
         }
         multiples = 1u;
         if (c->period_q16 && c->intervals) {
-            /* Round to the nearest interval, clamped to 1..4; comparisons
+            /* Round to the nearest interval, as the window does; comparisons
              * avoid a wide division for every received MIDI clock. */
-            uint64_t rounded = candidate + (c->period_q16 >> 1);
-            multiples = rounded >= 4u * c->period_q16 ? 4u :
-                        rounded >= 3u * c->period_q16 ? 3u :
-                        rounded >= 2u * c->period_q16 ? 2u : 1u;
+            multiples = fm1_mc_gap_pulses(candidate, c->period_q16,
+                                          c->locked ? FM1_MC_LOCKED_GAP_PULSES : 4u);
             if (c->locked && multiples > 1u && (raw_elapsed << 16) >= c->period_q16 * 3u / 2u &&
                 candidate <= ((uint64_t)c->max_period << 16)) {
                 if (c->multiple_run < 3u) ++c->multiple_run;
@@ -366,7 +379,7 @@ BR_COLD_SIZE static uint32_t fm1_mc_event(fm1_midi_clock_t *c, uint8_t status, u
             if (c->multiple_run < 3u) {
                 if (multiples == 2u) candidate >>= 1;
                 else if (multiples == 4u) candidate >>= 2;
-                else if (multiples == 3u) candidate = fm1_clock_div64(candidate, 3u, 0);
+                else if (multiples > 1u) candidate = fm1_clock_div64(candidate, multiples, 0);
             }
         }
         if (candidate < ((uint64_t)c->min_period << 15) ||

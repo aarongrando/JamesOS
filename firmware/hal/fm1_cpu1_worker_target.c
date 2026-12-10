@@ -612,11 +612,6 @@ uint32_t fm1_cpu1_worker_abort_hold_reset(void)
     uint32_t reset_confirmed;
     fm1_cpu1_worker_fault = 1u;
     FM1_CPU1_WORKER_BARRIER();
-#if FM1_FAULT_C1_TIMEOUT_SIDECAR && FM1_FAULT_C1_TIMEOUT_CAPTURE && (!defined(FM1_DEVELOPMENT_DIAGNOSTICS) || FM1_DEVELOPMENT_DIAGNOSTICS)
-    /* C1's completed phase-2 slot is copied before reset can clear its BSS.
-     * The helper is C0-only and declines incomplete or mismatched jobs. */
-    fm1_fault_c1_timeout_capture_before_reset();
-#endif
     reset_confirmed = fm1_cpu1_worker_note_reset_confirmation(
         &fm1_cpu1_worker_uncontained_fault,
         fm1_cpu1_worker_hw_hold_reset());
@@ -667,7 +662,6 @@ uint32_t fm1_cpu1_worker_stack_status(uint32_t *user_used, uint32_t *system_used
     return guards_ok;
 }
 
-#if FM1_CPU1_WORKER_COHERENT_STATUS_SNAPSHOT
 void fm1_cpu1_worker_status_snapshot(uint32_t out[8])
 {
     uint32_t irq, state, cpu_id, heartbeat, request_seq, done_seq;
@@ -707,4 +701,3 @@ void fm1_cpu1_worker_status_snapshot(uint32_t out[8])
     out[6] = user_used;
     out[7] = system_used;
 }
-#endif

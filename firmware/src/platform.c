@@ -814,7 +814,7 @@ static int fm1_rescue_command(uint32_t cmd, const uint8_t *body, uint32_t n,
         if (!count || count > 128u) return 0;
         *reply_n = count; return 1;
     }
-#if FM1_FAULT_RAM_CODE_SIDECAR && FM1_FAULT_RAM_CODE_CAPTURE_READ
+#if FM1_FAULT_RAM_CODE_CAPTURE_READ
     /* Fixed-range, epoch-bound fault code sidecar; read only, never exposes
      * an arbitrary caller-supplied address. */
     if (cmd == 0xabu && n == 3u) {
@@ -830,7 +830,7 @@ static int fm1_rescue_command(uint32_t cmd, const uint8_t *body, uint32_t n,
         *reply_n = count; return 1;
     }
 #endif
-#if FM1_FAULT_RAM_CODE_SIDECAR && FM1_FAULT_RAM_CODE_CAPTURE_READ
+#if FM1_FAULT_RAM_CODE_CAPTURE_READ
     if (cmd == 0xacu && n == 3u) {
         uint32_t off = (uint32_t)body[0] | (uint32_t)body[1] << 8;
         uint32_t count = fm1_fault_dual_code_chunk(&fm1_fault_dual_code_record, &fm1_fault_bundle,

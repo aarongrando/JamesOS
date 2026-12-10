@@ -66,9 +66,7 @@
 #define FM1_INPUT_SCANNER_INLINE static inline
 #endif
 
-#ifndef FM1_INPUT_IDLE
 #define FM1_INPUT_IDLE() ((void)0)
-#endif
 #ifndef FM1_LED_US
 #define FM1_LED_US 40u           /* LED on-time per column (brightness vs scan rate) */
 #endif

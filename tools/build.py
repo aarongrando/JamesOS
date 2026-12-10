@@ -1616,9 +1616,30 @@ def main():
         check_runtime_ram.LLVM_TOOLCHAIN = True   # the shadow-GPIO audit uses its pi32v2-llvm pins
     # One product switch for every C/C++ unit (app, DSP, HAL, loader): see firmware/product.h.
     CFLAGS.extend([f"-DBR_PRODUCT={TARGET['product_define']}", "-include", "firmware/product.h"])
+    # Switches that had one value in every unit build and were collapsed out of the source:
+    # a --define of one would now be ignored without a word, so it is refused.
+    COLLAPSED_SWITCHES = {"BR_ARRANGER_LINK_ALL", "BR_AUDIO_FUSION_MODAL_COLD_SOURCE_CHUNK_TICKS",
+                          "BR_AUDIO_LPT_COST_SNAPSHOT", "BR_AUDIO_SOURCE_FX_FUSION_DEFAULT",
+                          "BR_COMP_GAIN_RATE8_DIV_SHIFT", "BR_FX_MASTER_CENTER_BIT_FASTPATH",
+                          "BR_FX_MASTER_CENTER_CLEAR_ONCE", "BR_FX_MASTER_LADDER_HEADROOM_SHIFT",
+                          "BR_FX_MASTER_WOW_FADE_RECIP_32K", "BR_FX_MASTER_WOW_RANGE_REMAINDER",
+                          "BR_FX_MULTITAP_COMBINED_DIV", "BR_FX_STREAM_OUTPUT_SCALE", "BR_FX_TAIL_GAIN_RECIP_32K",
+                          "BR_PATTERN_PROJECT_HOST", "BR_PATTERN_PROJECT_STREAM_HOST",
+                          "BR_PLAITS_KIT_FLOAT_OUTPUT_SCALE", "BR_POLY_VOICES", "BR_STARTUP_ART_SHORT_RUNS",
+                          "FM1_AUDIO_GAIN_BLOCK_SNAPSHOT", "FM1_C1_STACK_GUARD_CSYNC", "FM1_C1_STACK_GUARD_MMIO",
+                          "FM1_CPU1_STACK_MARCH_LOAD", "FM1_CPU1_STACK_MARCH_STORE",
+                          "FM1_CPU1_WORKER_COHERENT_STATUS_SNAPSHOT", "FM1_ENABLE_ARITHMETIC_BENCHMARK",
+                          "FM1_ENABLE_TIMER4_REGISTER_SNAPSHOT", "FM1_FAULT_C0_POPFRAME_SIDECAR",
+                          "FM1_FAULT_C1_CONTEXT_CAPTURE", "FM1_FAULT_C1_CONTEXT_SHALLOW_PAGE_READ",
+                          "FM1_FAULT_C1_CONTEXT_SIDECAR", "FM1_FAULT_C1_TIMEOUT_BARRIER",
+                          "FM1_FAULT_C1_TIMEOUT_CAPTURE", "FM1_FAULT_PEER_WAIT_IF_STARTED",
+                          "FM1_FAULT_RAM_CODE_SIDECAR", "FM1_INPUT_IDLE", "FM1_PATTERN_DELETE_SIZING",
+                          "FM1_RAM_CODE_GUARD_CSYNC", "FM1_RAM_CODE_GUARD_READ", "FM1_RAM_CODE_GUARD_WRITE"}
     for define in a.define:
         if not re.fullmatch(r"[A-Z_][A-Z0-9_]*(=[A-Za-z0-9_]+)?", define):
             ap.error(f"--define {define!r}: expected NAME or NAME=VALUE")
+        if define.split("=", 1)[0] in COLLAPSED_SWITCHES:
+            ap.error(f"--define {define!r}: this switch was removed from the source; its code is always as built for the units")
         CFLAGS.append("-D" + define)
     if polyphony:                   # kept on the command line of the instrument build; product.h fixes it at 1
         CFLAGS.append("-DBR_CAP_POLY=1")
@@ -1671,7 +1692,7 @@ def main():
             CFLAGS.extend(["-DBR_INSTRUMENT_BUILD=1", "-DFM1_PATTERN_DEVICE=1", "-DFM1_PATTERN_RUNTIME_TARGET_LINK_ONLY=1", "-DFM1_PATTERN_STREAM_ONLY=1", "-DFM1_PATTERN_V16_ONLY=1"])
             APP_C.extend(FW / "src" / name for name in ("pattern_codec_source.c", "pattern_compressed_project_shared.c", "pattern_owned_ps.c", "pattern_fixed_project.c", "pattern_fixed_bridge.c", "pattern_fixed_stage.c", "pattern_pair_stream.c", "pattern_pair_owner.c", "pattern_pair_bridge.c", "pattern_pair_project.c", "pattern_stream_project.c", "pattern_fixed_runtime.c", "pattern_sha256.c"))
             # Deleting a saved project, on the instrument and over USB, is part of every device build
-            # (firmware/product.h). The sizing diagnostic stays an option and needs no further source.
+            # (firmware/product.h).
             APP_C.append(FW / "src" / "project_delete_gate.c")
             APP_C.append(FW / "src" / "project_delete_protocol.c")
         if a.pattern_project_ui_target_experiment:

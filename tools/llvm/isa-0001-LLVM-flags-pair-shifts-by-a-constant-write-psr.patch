@@ -1,0 +1,28 @@
+From 16a314e35d5ff9f3d1fc801b08870d00fd81a64e Mon Sep 17 00:00:00 2001
+From: Aaron Grando <aarongrando@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 01:03:46 -0500
+Subject: [PATCH] LLVM flags: the pair shifts by a constant write psr
+
+lsl.pair.i, lsr.pair.i and asr.pair.i join the ALU list, as their register
+forms: on the AC791N a pair shift by a constant between sub and subc changes
+the borrow.
+---
+ tools/llvm/codegen_flags.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/tools/llvm/codegen_flags.py b/tools/llvm/codegen_flags.py
+index bf3990f..afed88d 100644
+--- a/tools/llvm/codegen_flags.py
++++ b/tools/llvm/codegen_flags.py
+@@ -10,7 +10,7 @@ what the hardware runs showed for the arithmetic ones (docs/COMPILER.md) and saf
+ 
+ ALU = """add.rrr.l sub.rrr.l and.rrr or.rrr xor.rrr lsl.rrr lsr.rrr asr.rrr lsl.rri.l lsr.rri.l asr.rri.l mul.rrr
+ div.u.rrr div.s.rrr add.s14.rri and.modimm.rri and.nmodimm.rri or.modimm.rri xor.modimm.rri sub.modimm.rri add.modimm.rri
+-rsub.modimm.rri or.bit.rrr xor.bit.rrr and.bit.rrr and.invbit.rrr bic.rrr insert.rrii abs.rr mul.u.prr mul.s.prr mul.modimm.rri clz.rr cls.rr div.u.ppr div.s.ppr lsl.pair.r lsr.pair.r asr.pair.r rev8.rr smax.rrr smin.rrr umax.rrr umin.rrr ror.rri ror.rrr uextra.rrii sextra.rrii""".split()
++rsub.modimm.rri or.bit.rrr xor.bit.rrr and.bit.rrr and.invbit.rrr bic.rrr insert.rrii abs.rr mul.u.prr mul.s.prr mul.modimm.rri clz.rr cls.rr div.u.ppr div.s.ppr lsl.pair.r lsr.pair.r asr.pair.r lsl.pair.i lsr.pair.i asr.pair.i rev8.rr smax.rrr smin.rrr umax.rrr umin.rrr ror.rri ror.rrr uextra.rrii sextra.rrii""".split()
+ MOVES = "mov.rr mov.pair li.s16 li.u32 li.modimm add.r_sp_i.l".split()
+ LOADS = """ld.w.l ld.bu.l ld.bs.l ld.hu.l ld.hs.l ld.w.sp.l ld.bu.sp.l ld.bs.sp.l ld.hu.sp.l ld.hs.sp.l
+ ld.w.idx ld.w.idxs ld.hu.idx ld.hs.idx ld.hu.idxs ld.hs.idxs ld.bu.idx ld.bs.idx
+-- 
+2.50.1 (Apple Git-155)
+

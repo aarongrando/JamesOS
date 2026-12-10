@@ -2,16 +2,6 @@
 /* Bounded private MIDI test protocol; all work runs in the main loop.
  * Session upload changes RAM only. */
 #include "instrument_math.h"
-#if defined(FM1_PATTERN_DELETE_SIZING) && FM1_PATTERN_DELETE_SIZING
-#include "project_delete_gate.h"
-/* Sizing only: retain code without exposing any delete or review command. */
-static int (*volatile br_size_delete)(fm1_fixed_runtime *,uint32_t,const char *,const uint8_t *,int)=fm1_fixed_runtime_delete_experiment;
-static int (*volatile br_size_inspect)(fm1_fixed_runtime *,uint32_t,uint8_t *)=fm1_fixed_runtime_inspect_unreadable_experiment;
-static int (*volatile br_size_clear)(fm1_fixed_runtime *,uint32_t,const uint8_t *)=fm1_fixed_runtime_clear_unreadable_experiment;
-static int (*volatile br_size_prepare)(pdg_gate *,const pdg_review *,uint32_t)=pdg_prepare;
-static int (*volatile br_size_commit)(pdg_gate *,const pdg_review *,uint32_t,int (*)(void *,const pdg_review *),void *,int *)=pdg_commit;
-static int (*volatile br_size_cancel)(pdg_gate *,const uint8_t *)=pdg_cancel;
-#endif
 #include "midi_clock_diag.h"
 #include "instrument_pipeline_policy.h"
 #include "instrument_failure_job_profile.h"
@@ -433,65 +423,11 @@ static void br_half_timing_snapshot(uint32_t words[BR_HALF_TIMING_WORDS])
 /* Fixed workload and no address parameters: compare the CPU's divider with
  * exact constant-division candidates while synthesis is stopped. */
 /* Retain legacy synthetic math tests for optional diagnostic builds. */
-#ifndef FM1_ENABLE_ARITHMETIC_BENCHMARK
-#define FM1_ENABLE_ARITHMETIC_BENCHMARK 0
-#endif
 #ifndef FM1_ENABLE_CLOCK_COUNTER_PROBE
 #define FM1_ENABLE_CLOCK_COUNTER_PROBE 0
 #endif
-#ifndef FM1_ENABLE_TIMER4_REGISTER_SNAPSHOT
-#define FM1_ENABLE_TIMER4_REGISTER_SNAPSHOT 0
-#endif
-#if !FM1_DEVELOPMENT_DIAGNOSTICS && \
-    (FM1_ENABLE_ARITHMETIC_BENCHMARK || FM1_ENABLE_CLOCK_COUNTER_PROBE || \
-     FM1_ENABLE_TIMER4_REGISTER_SNAPSHOT || FM1_RUNTIME_IRQ_PROFILE || \
-     FM1_RUNTIME_CHUNK_PROFILE || FM1_DRUM_PROFILE || \
-     (defined(FM1_ENABLE_P33_REGISTER_SNAPSHOT) && FM1_ENABLE_P33_REGISTER_SNAPSHOT) || \
-     (defined(FM1_WAVE_BOOT_TIMING_PROBE) && FM1_WAVE_BOOT_TIMING_PROBE) || \
-     (defined(FM1_PATTERN_PANEL_TEST) && FM1_PATTERN_PANEL_TEST) || \
-     (defined(FM1_PATTERN_SECTOR_TEST) && FM1_PATTERN_SECTOR_TEST))
+#if !FM1_DEVELOPMENT_DIAGNOSTICS && (FM1_ENABLE_CLOCK_COUNTER_PROBE || FM1_RUNTIME_IRQ_PROFILE || FM1_RUNTIME_CHUNK_PROFILE || FM1_DRUM_PROFILE || (defined(FM1_ENABLE_P33_REGISTER_SNAPSHOT) && FM1_ENABLE_P33_REGISTER_SNAPSHOT) || (defined(FM1_WAVE_BOOT_TIMING_PROBE) && FM1_WAVE_BOOT_TIMING_PROBE) || (defined(FM1_PATTERN_PANEL_TEST) && FM1_PATTERN_PANEL_TEST) || (defined(FM1_PATTERN_SECTOR_TEST) && FM1_PATTERN_SECTOR_TEST))
 #error "Distribution firmware cannot include diagnostic profiling or test controls"
-#endif
-#if FM1_ENABLE_ARITHMETIC_BENCHMARK
-static uint32_t __attribute__((noinline)) br_diagnostic_divide(uint32_t mode)
-{
-    /* Volatile input keeps this fixed workload between the two timer reads;
-     * otherwise a pure calculation can be moved out of the timed interval. */
-    uint32_t state = br_diagnostic_seed, sum = 0, i;
-    for (i = 0; i < 50000u; ++i) {
-        int32_t value;
-        state = state * 1664525u + 1013904223u;
-        value = (int32_t)state;
-        if (mode == 0u) sum += (uint32_t)(value / 127);
-        else if (mode == 1u) sum += (uint32_t)br_div127_exact(value);
-        else if (mode == 2u) sum += (uint32_t)(value / 16129);
-        else if (mode == 3u) sum += (uint32_t)br_div16129_exact(value);
-        else if (mode == 4u) sum += (uint32_t)(value / 4096);
-        else if (mode == 5u) sum += (uint32_t)((value + (value < 0 ? 4095 : 0)) >> 12);
-        else if (mode == 6u) sum += (uint32_t)(value / 65536);
-        else sum += (uint32_t)((value + (value < 0 ? 65535 : 0)) >> 16);
-    }
-    return sum;
-}
-
-/* Fixed bounded input stream for a direct target comparison of the expensive
- * signed divider and the exact BRAIDS reciprocal. Both modes consume the same
- * LCG stream and produce the same signed-result checksum. */
-static uint32_t __attribute__((noinline)) br_diagnostic_divide147(uint32_t mode)
-{
-    uint32_t state = br_diagnostic_seed, sum = 0, i;
-    for (i = 0; i < 50000u; ++i) {
-        int32_t value;
-        state = state * 1664525u + 1013904223u;
-        value = (int32_t)((state >> 8) & 0x00ffffffu) - 8388608;
-        if (value < -4816896) value = -4816896;
-        if (value > 4816749) value = 4816749;
-        if (mode == 8u) sum += (uint32_t)(value / 147);
-        else sum += (uint32_t)braids_interp_div147(value);
-    }
-    return sum;
-}
-
 #endif
 
 #if defined(FM1_DEVICE) && FM1_FAULT_C1_TIMEOUT_SIDECAR
@@ -510,10 +446,10 @@ static uint32_t __attribute__((noinline)) br_fault_c1_sidecar_read_allowed(void)
 }
 #endif
 
-#if defined(FM1_DEVICE) && FM1_FAULT_RAM_CODE_SIDECAR
+#if defined(FM1_DEVICE)
 extern uint32_t _rt_start[], _rt_end[], _ra_start[], _ra_end[];
 #endif
-#if defined(FM1_DEVICE) && FM1_FAULT_C1_CONTEXT_SIDECAR
+#if defined(FM1_DEVICE)
 extern uint8_t fm1_cpu1_worker_ustack[0x2000];
 extern uint32_t _fm1_cpu1_worker_ustack_top[];
 #endif
@@ -590,9 +526,6 @@ static int fm1_app_command(uint32_t cmd, const uint8_t *body, uint32_t n,
         }
         *reply_n=2u+FM1_PROJECT_LIST_PAGE*(1u+PS_NAME_BYTES);return 1;
     }
-#if defined(FM1_PATTERN_DELETE_SIZING) && FM1_PATTERN_DELETE_SIZING
-    if(cmd==0xdbu && !n && (!br_size_delete||!br_size_inspect||!br_size_clear||!br_size_prepare||!br_size_commit||!br_size_cancel))return 0;
-#endif
     if (cmd==0xdbu && !n) { reply[0]='P';reply[1]='E';reply[2]='X';reply[3]=1u;*reply_n=4u;return 1; }
     if (br_export_nonce && ((cmd>=0xd6u && cmd<=0xdau) || cmd==0x63u || cmd==0x64u || cmd==0x65u)) return 0;
 #if defined(FM1_PATTERN_RAW_EXPORT) && FM1_PATTERN_RAW_EXPORT
@@ -843,7 +776,7 @@ static int fm1_app_command(uint32_t cmd, const uint8_t *body, uint32_t n,
 #else
         return 0;
 #endif
-#if FM1_DEVELOPMENT_DIAGNOSTICS && defined(FM1_DEVICE) && FM1_FAULT_C0_POPFRAME_SIDECAR
+#if FM1_DEVELOPMENT_DIAGNOSTICS && defined(FM1_DEVICE)
     } else if (cmd == 0x94u && n == 3u) {
         uint32_t offset = (uint32_t)body[0] | (uint32_t)body[1] << 8;
         uint32_t owner = fm1_fault_bundle.owner_cpu;
@@ -896,7 +829,7 @@ static int fm1_app_command(uint32_t cmd, const uint8_t *body, uint32_t n,
                 (uint32_t)(uintptr_t)(system ? _sstack_top : _ustack_top),
                 offset, body[3], reply);
         }
-#if FM1_FAULT_RAM_CODE_SIDECAR && FM1_FAULT_RAM_CODE_CAPTURE_READ
+#if FM1_FAULT_RAM_CODE_CAPTURE_READ
         else if (record_kind == 2u) {
             uint32_t owner, epoch, pc;
             if (fm1_fault_ram_code_bundle_identity(
@@ -924,7 +857,7 @@ static int fm1_app_command(uint32_t cmd, const uint8_t *body, uint32_t n,
         if (!count) return 0;
         *reply_n = count;
 #endif
-#if defined(FM1_DEVICE) && FM1_FAULT_C1_TIMEOUT_SIDECAR && FM1_FAULT_RAM_CODE_SIDECAR && FM1_FAULT_RAM_CODE_CAPTURE_READ
+#if defined(FM1_DEVICE) && FM1_FAULT_C1_TIMEOUT_SIDECAR && FM1_FAULT_RAM_CODE_CAPTURE_READ
     } else if (cmd == 0xacu && n == 3u && body) {
         uint32_t offset=(uint32_t)body[0] | (uint32_t)body[1] << 8;
         uint32_t count;
@@ -1053,22 +986,6 @@ static int fm1_app_command(uint32_t cmd, const uint8_t *body, uint32_t n,
         RING_PUBLISH(); br_diagnostic_armed = 1u;
         br_foreground_mutation_end(irq);
         reply[0] = 1u; *reply_n = 1u;
-#endif
-#if FM1_ENABLE_ARITHMETIC_BENCHMARK
-    } else if (cmd == 0x67u && n == 1u && body[0] < 12u &&
-               !br_playing && !br_diagnostic_armed) {
-        uint32_t start, elapsed, sum, muted = br_diagnostic_muted;
-        br_diagnostic_muted = 1u; RING_PUBLISH();
-        start = fm1_ticks();
-        sum = body[0] < 8u ? br_diagnostic_divide(body[0]) :
-                              (body[0] < 10u ? br_diagnostic_divide147(body[0]) :
-                               br_fx_bounded_pole_benchmark(body[0], br_diagnostic_seed));
-        elapsed = fm1_ticks() - start;
-        RING_PUBLISH(); br_diagnostic_muted = muted;
-        br_diagnostic_word(reply, elapsed);
-        br_diagnostic_word(reply + 4u, sum);
-        br_diagnostic_word(reply + 8u, 50000u);
-        *reply_n = 12u;
 #endif
 #if FM1_DEVELOPMENT_DIAGNOSTICS
     } else if (cmd == 0x6Au && !n) {
@@ -1590,19 +1507,6 @@ static int fm1_app_command(uint32_t cmd, const uint8_t *body, uint32_t n,
 #endif
 #endif
     }
-#if FM1_ENABLE_TIMER4_REGISTER_SNAPSHOT
-    else if (cmd == 0x98u && !n) {
-#if defined(FM1_DEVICE)
-        uint32_t words[3];
-        fm1_timer4_read_snapshot(words);
-        for (i = 0u; i < 3u; ++i)
-            br_diagnostic_word(reply + 4u * i, words[i]);
-        *reply_n = 12u;
-#else
-        return 0;
-#endif
-    }
-#endif
 #if FM1_DEVELOPMENT_DIAGNOSTICS
     else if (cmd == 0x90u && n == 8u && body) {
 #if BR_AUDIO_FUSION_JOB_ROW_PAGE_DIAG && defined(BR_SPLIT_AUDIO) && \

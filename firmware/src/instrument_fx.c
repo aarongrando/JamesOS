@@ -50,9 +50,6 @@
 #if BR_FX_METER_SCAN_SPECIALIZE != 0 && BR_FX_METER_SCAN_SPECIALIZE != 1
 #error "BR_FX_METER_SCAN_SPECIALIZE must be 0 or 1"
 #endif
-#ifndef BR_FX_STREAM_OUTPUT_SCALE
-#define BR_FX_STREAM_OUTPUT_SCALE 1
-#endif
 #define BR_FX_MOD_STAGE_NOINLINE_ATTR __attribute__((noinline))
 /* Exact active-master fast path when all slewed controls match this block. */
 /* Skip repeated coefficient writes only after a mid-block control slew has
@@ -115,30 +112,6 @@
 #endif
 #ifndef BR_COMP_FINISH_SUM_FOLD
 #define BR_COMP_FINISH_SUM_FOLD 1
-#endif
-#ifndef BR_FX_MULTITAP_COMBINED_DIV
-#define BR_FX_MULTITAP_COMBINED_DIV 1
-#endif
-#ifndef BR_FX_TAIL_GAIN_RECIP_32K
-#define BR_FX_TAIL_GAIN_RECIP_32K 0
-#endif
-#if BR_FX_TAIL_GAIN_RECIP_32K != 0 && BR_FX_TAIL_GAIN_RECIP_32K != 1
-#error "BR_FX_TAIL_GAIN_RECIP_32K must be 0 or 1"
-#endif
-#if BR_FX_TAIL_GAIN_RECIP_32K
-#error "BR_FX_TAIL_GAIN_RECIP_32K requires native 32 kHz rate calibration"
-#endif
-#if BR_FX_TAIL_GAIN_RECIP_32K && (!defined(FS) || FS != 32000u)
-#error "BR_FX_TAIL_GAIN_RECIP_32K is only valid at 32 kHz"
-#endif
-#ifndef BR_FX_MASTER_WOW_FADE_RECIP_32K
-#define BR_FX_MASTER_WOW_FADE_RECIP_32K 0
-#endif
-#if BR_FX_MASTER_WOW_FADE_RECIP_32K != 0 && BR_FX_MASTER_WOW_FADE_RECIP_32K != 1
-#error "BR_FX_MASTER_WOW_FADE_RECIP_32K must be 0 or 1"
-#endif
-#if BR_FX_MASTER_WOW_FADE_RECIP_32K
-#error "the bounded wow fade reciprocal requires native 32 kHz calibration"
 #endif
 #ifndef BR_FX_FLOAT_MIX_GAIN
 #define BR_FX_FLOAT_MIX_GAIN 1
@@ -1026,11 +999,7 @@ static inline __attribute__((always_inline)) uint32_t br_fx_tail_gain(uint32_t r
 {
     const uint32_t fade_samples = FS / 4u;
     if (remaining >= fade_samples) return 127u;
-#if BR_FX_TAIL_GAIN_RECIP_32K && FS == 32000u
-    const uint32_t numerator = remaining * 127u;
-    /* ceil(2^32 / 8000) is exact for every legal numerator (0..1,015,873). */
-    return (uint32_t)(((uint64_t)numerator * 536871u) >> 32);
-#elif FS == 44100u || FS == 48000u
+#if   FS == 44100u || FS == 48000u
     const uint64_t reciprocal = (((uint64_t)1u << 35) + (FS / 4u) - 1u) /
                                 (FS / 4u);
     const uint32_t numerator = remaining * 127u;
@@ -1045,11 +1014,7 @@ static inline __attribute__((always_inline)) uint32_t br_fx_tail_gain(uint32_t r
 static inline __attribute__((always_inline)) uint32_t
 br_fx_tail_gain_below_fade(uint32_t remaining)
 {
-#if BR_FX_TAIL_GAIN_RECIP_32K && FS == 32000u
-    const uint32_t numerator = remaining * 127u;
-    /* This helper's caller guarantees remaining < FS/4 (8,000 at 32 kHz). */
-    return (uint32_t)(((uint64_t)numerator * 536871u) >> 32);
-#elif FS == 44100u || FS == 48000u
+#if   FS == 44100u || FS == 48000u
     const uint64_t reciprocal = (((uint64_t)1u << 35) + (FS / 4u) - 1u) /
                                 (FS / 4u);
     const uint32_t numerator = remaining * 127u;
@@ -2039,23 +2004,8 @@ static BR_FX_RAM_AUDIO void br_master_fx_process_frame(int32_t *stereo BR_MASTER
             uint32_t frac = (uint32_t)delay_q8 & 255u;
             uint32_t read_pos = (br_master_state.wow_pos - delay) & 255u;
             uint32_t wow_fade = br_fx_rate_samples(64u);
-#if BR_FX_MASTER_WOW_FADE_RECIP_32K && FS == 32000u
-            uint32_t gain;
-            if (br_master_state.wow_tail >= wow_fade) {
-                gain = 127u;
-            } else {
-                if (wow_fade == 46u) {
-                    /* For 0 <= n <= 45*127, ceil(2^24/46)=364723 gives
-                     * floor(n/46) exactly. The largest product is
-                     * 5715*364723=2,084,391,945, which fits uint32_t. */
-                    uint32_t numerator = br_master_state.wow_tail * 127u;
-                    gain = (numerator * 364723u) >> 24;
-                } else gain = (br_master_state.wow_tail * 127u) / wow_fade;
-            }
-#else
             uint32_t gain = br_master_state.wow_tail >= wow_fade ? 127u :
                 (br_master_state.wow_tail * 127u) / wow_fade;
-#endif
             for (ch = 0; ch < 2u; ++ch) {
                 int32_t a, b, delayed, wet;
                 br_master_wow_line[ch][br_master_state.wow_pos] = shaped[ch];
@@ -2097,7 +2047,7 @@ static BR_FX_RAM_AUDIO void br_master_fx_process_frame(int32_t *stereo BR_MASTER
     stereo[1] = result[1];
 }
 
-#if BR_FX_MASTER_CENTER_WOW_XIP && BR_FX_FINISH_MASTER_STREAM && BR_FX_FEEDFORWARD_Q15_ASR64 && !BR_FX_MASTER_Q15_MIX_GAIN_TEST_COUNTERS && !BR_FX_MASTER_WOW_RANGE_REMAINDER && !BR_FX_MASTER_CENTER_CLEAR_ONCE && !BR_FX_MASTER_CENTER_BIT_FASTPATH && FS == 44100u
+#if BR_FX_MASTER_CENTER_WOW_XIP && BR_FX_FINISH_MASTER_STREAM && BR_FX_FEEDFORWARD_Q15_ASR64 && !BR_FX_MASTER_Q15_MIX_GAIN_TEST_COUNTERS && FS == 44100u
 #define BR_MASTER_CENTER_WOW_XIP_ACTIVE 1
 #if defined(FM1_DEVICE) && !defined(FX_FAULT_TEST)
 #define BR_MASTER_XIP_WIDE(delta, mix) \
@@ -5294,7 +5244,7 @@ void br_fx_progress_read(uint32_t out[5])
 }
 #endif
 
-#if BR_FX_FINISH_MASTER_STREAM && BR_FX_STREAM_OUTPUT_SCALE
+#if BR_FX_FINISH_MASTER_STREAM
 /* RAM-resident copy of fm1_scale_q12_clip_block (audio_level.h) for CPU1's
  * stream job, which cannot call the XIP copy. Same arithmetic and fast
  * paths, with the gain snapshotted once per block by the caller. */
@@ -5318,9 +5268,6 @@ static inline __attribute__((always_inline)) void br_fx_scale_q12_clip_range(
         samples[i] = value > 32767 ? 32767 : value < -32767 ? -32767 : value;
     }
 }
-#if !FM1_AUDIO_GAIN_BLOCK_SNAPSHOT
-#error "CPU1 output scaling assumes the per-block gain snapshot"
-#endif
 #endif
 
 /* Punch-in echo borrows a delay line (mono, half rate): the one it holds already, else the highest of `lines`
@@ -5545,12 +5492,10 @@ BR_FX_RAM_AUDIO BR_AUDIO_API uint32_t br_fx_worker_track_batch(void *opaque_batc
          * therefore no longer runs per slice). */
         br_master_limit_block(br_fx_finish_stream_job.out, br_fx_finish_stream_job.n);
         BR_IDLE_STAMP(BR_TS_CPU1_LIM1);
-#if BR_FX_STREAM_OUTPUT_SCALE
         if (br_fx_finish_stream_job.scale)
             br_fx_scale_q12_clip_range(br_fx_finish_stream_job.out,
                                        2u * br_fx_finish_stream_job.n,
                                        (uint32_t)br_fx_finish_stream_job.gain_q12);
-#endif
         BR_IDLE_STAMP(BR_TS_CPU1_END);
 #if defined(BR_SOURCE_QUEUE_TEST) && defined(BR_FX_STREAM_TEST_CLOCK)
         br_fx_stream_test_done();
@@ -5879,7 +5824,7 @@ static BR_FX_RAM_AUDIO void br_fx_finish_block(
         br_fx_finish_stream_job.out = out;
         br_fx_finish_stream_job.n = n;
         br_fx_finish_stream_job.pre = br_post_join.pending ? br_engine_post_join_run : 0;
-#if BR_FX_STREAM_OUTPUT_SCALE && defined(FM1_DEVICE)
+#if defined(FM1_DEVICE)
         br_fx_finish_stream_job.scale = br_fx_output_scale_request;
         br_fx_finish_stream_job.gain_q12 = br_fx_output_gain_q12;
 #else
@@ -6134,7 +6079,7 @@ static BR_FX_RAM_AUDIO void br_fx_finish_block(
     }
 #endif
 #if defined(FM1_DEVICE)
-#if BR_FX_FINISH_MASTER_STREAM && BR_FX_STREAM_OUTPUT_SCALE && defined(BR_CPU1_AUDIO)
+#if BR_FX_FINISH_MASTER_STREAM && defined(BR_CPU1_AUDIO)
     if (stream_active && br_fx_finish_stream_job.scale) br_fx_output_prescaled = 1u;
 #endif
 #if !defined(FM1_DEVELOPMENT_DIAGNOSTICS) || FM1_DEVELOPMENT_DIAGNOSTICS

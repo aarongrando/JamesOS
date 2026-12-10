@@ -375,12 +375,20 @@ int main(void)
         assert(c->env.velocity_gain_q15 == 0u && !c->env.velocity_gain_ramp_left);   /* its gain ran down to nothing */
     }
     assert(sounding() == 2u && !voice_with(1u, 71u) && voice_with(1u, 64u) && voice_with(1u, 67u));
+    /* The block 71 faded in ran over too (a fading voice still renders), and so did the next: the same
+     * overload. Counted in the wait, they let no other voice go. */
     br_chord_voice_room = BR_CHORD_ROOM(0u, 2u, 0u); tick();
-    assert(sounding() == 2u);                                                    /* not two in two blocks */
-    { uint32_t t; for (t = 0; t < 8u && sounding() == 2u; ++t) { br_chord_voice_room = BR_CHORD_ROOM(0u, 2u, 0u); tick(); }
-      assert(sounding() == 1u && t >= 2u); }
-    br_chord_voice_room = BR_CHORD_ROOM(0u, 2u, 0u); ticks(20);
-    assert(sounding() == 1u);                                                    /* no new overrun: the last one stays */
+    br_chord_voice_room = BR_CHORD_ROOM(0u, 3u, 0u); tick();
+    { uint32_t t; for (t = 0; t < 24u; ++t) { br_chord_voice_room = BR_CHORD_ROOM(0u, 3u, 0u); tick(); assert(sounding() == 2u); } }
+    /* An overload that goes on: the count moves in every block. One voice goes now, the next only
+     * BR_CHORD_SHED_WAIT blocks later, at the first block after the wait. */
+    { uint32_t t, count = 4u;
+      br_chord_voice_room = BR_CHORD_ROOM(0u, count, 0u); tick();
+      assert(sounding() == 1u);
+      for (t = 0; t < BR_CHORD_SHED_WAIT; ++t) { br_chord_voice_room = BR_CHORD_ROOM(0u, ++count, 0u); tick(); assert(sounding() == 1u); }
+      br_chord_voice_room = BR_CHORD_ROOM(0u, ++count, 0u); tick();
+      assert(sounding() == 0u);
+      br_chord_voice_room = BR_CHORD_ROOM(0u, 2u, 0u); ticks(20); }
     br_engine_note_off(1u, 60u); br_engine_note_off(1u, 64u); br_engine_note_off(1u, 67u); br_engine_note_off(1u, 71u);
     br_chord_voice_room = BR_CHORD_ROOM(7u, 2u, 0u); ticks(200);
     assert(br_live_count[1] == 0u);

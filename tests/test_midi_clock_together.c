@@ -47,8 +47,8 @@ static void event(uint8_t status, uint64_t frame)
     flags = fm1_mc_event(&clock_state, status, frame);
     if (flags & FM1_MC_SUSPECT) ++outcome.suspect;
     if (flags & (FM1_MC_INVALID | FM1_MC_LOST)) outcome.stopped = 1;
-    assert(clock_state.window_owed <= 3u && clock_state.counted <= 5u);
-    assert(!clock_state.window_have || clock_state.window_ticks + 3u >= clock_state.window_intervals);
+    assert(clock_state.window_owed <= 11u && clock_state.counted <= 5u);
+    assert(!clock_state.window_have || clock_state.window_ticks + 11u >= clock_state.window_intervals);
 }
 static void finish(void)
 {
@@ -146,6 +146,29 @@ int main(void)
                         }
                     play(period, before, 1.0); expect(good(period), "mixed with jitter", bpm, before, seed, 0);
                 }
+        }
+    }
+    /* Locked, a group of five to eleven, the wait before it under the loss timeout (100 ms):
+     * the wait was the group's, not a lost clock. Once at each place in a beat after the lock,
+     * and a host that always delivers that many. Seven or more at a time used to be refused
+     * (four periods at most, then over 3/2 of one) and stopped the clock with LOST. A wait
+     * longer than the timeout is still a lost clock. */
+    for (t = 150; t <= 300; t += 10) {
+        double period = period_of(t);
+        for (size = 5; size <= 11; ++size) {
+            int j;
+            if (size * period > FS / 10.0 + 2.0 * period) {
+                no_holds(); for (j = 0; j < size - 1; ++j) held[130 + j] = 1u;
+                play(period, 96, 0.0); expect(outcome.stopped, "locked, group after the timeout", t, 96, size, 130);
+            }
+            if (size * period + 2.0 > FS / 10.0) continue;
+            for (k = 120; k < 144; ++k) {
+                no_holds(); for (j = 0; j < size - 1; ++j) held[k + j] = 1u;
+                play(period, 96, 0.0); expect(good(period), "locked, one long group", t, 96, size, k);
+            }
+            no_holds();
+            for (k = 0; k + size - 1 < PULSES - 6; k += size) for (j = 0; j < size - 1; ++j) held[k + j] = 1u;
+            play(period, 96, 0.0); expect(good(period), "locked, always long groups", t, 96, size, 0);
         }
     }
     /* Slow tempos, no clock before START, always in groups: every single interval is out of

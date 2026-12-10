@@ -13,9 +13,6 @@
 
 /* Optional, separate retained record for the active C0 callee-save pop frame.
  * The v6 bundle stays byte-for-byte unchanged. */
-#ifndef FM1_FAULT_C0_POPFRAME_SIDECAR
-#define FM1_FAULT_C0_POPFRAME_SIDECAR 1
-#endif
 
 /* Optional append-only snapshots used only to inspect contained worker faults.
  * Both records live after the original 80-byte C0 pop-frame sidecar. */
@@ -23,23 +20,12 @@
 #define FM1_FAULT_C1_TIMEOUT_SIDECAR 1
 #endif
 /* Capture-only switch: retained layout and readback remain available. */
-#ifndef FM1_FAULT_C1_TIMEOUT_CAPTURE
-#define FM1_FAULT_C1_TIMEOUT_CAPTURE 0
-#endif
-#if defined(FM1_DEVELOPMENT_DIAGNOSTICS) && !FM1_DEVELOPMENT_DIAGNOSTICS && FM1_FAULT_C1_TIMEOUT_CAPTURE
-#error "Distribution firmware cannot enable the diagnostic C1 timeout capture"
-#endif
-#if FM1_FAULT_C1_TIMEOUT_SIDECAR && !FM1_FAULT_C0_POPFRAME_SIDECAR
-#error "C1 timeout sidecar requires the existing C0 pop-frame sidecar"
-#endif
 
-#if FM1_FAULT_C0_POPFRAME_SIDECAR
 #define FM1_FAULT_POPFRAME_MAGIC 0x46504631u /* "FPF1" */
 #define FM1_FAULT_POPFRAME_VERSION 1u
 #define FM1_FAULT_POPFRAME_WORDS 13u /* r4-r15 and the saved return PC */
 #define FM1_FAULT_POPFRAME_PC_WORD 12u
 #define FM1_FAULT_POPFRAME_VALID 1u
-#endif
 
 typedef struct {
     uint32_t magic;                 /* published last */
@@ -122,7 +108,6 @@ typedef char fm1_fault_bundle_header_is_32[(offsetof(fm1_fault_diag_bundle_t, cp
 typedef char fm1_fault_bundle_v5_prefix_is_824[(offsetof(fm1_fault_diag_bundle_t, fx_progress) == 824u) ? 1 : -1];
 typedef char fm1_fault_bundle_is_832[(sizeof(fm1_fault_diag_bundle_t) == 832u) ? 1 : -1];
 
-#if FM1_FAULT_C0_POPFRAME_SIDECAR
 /* C0-only record captured from the system stack after a fatal exception.
  * saved_frame_sp is the SP saved by the fatal stub, after its RETS push;
  * pop_frame_sp is therefore saved_frame_sp + 4. words[12] is the PC/RETS
@@ -230,7 +215,6 @@ static inline uint32_t fm1_fault_popframe_chunk(
     for (i = 0u; i < requested; ++i) out[3u + i] = bytes[offset + i];
     return requested + 3u;
 }
-#endif
 
 #if FM1_FAULT_C1_TIMEOUT_SIDECAR
 #define FM1_FAULT_C1_TIMEOUT_MAGIC 0x46435431u /* "FCT1" */
@@ -265,9 +249,7 @@ static inline uint32_t fm1_fault_c0_stack_window_layout(
     return 0u;
 }
 
-#ifndef FM1_FAULT_C1_TIMEOUT_BARRIER
 #define FM1_FAULT_C1_TIMEOUT_BARRIER() fm1_fault_popframe_barrier()
-#endif
 
 /* Captured only by C0 immediately before a confirmed timeout reset. The
  * embedded C1 exception record is accepted only after phase 2 publication. */
@@ -493,8 +475,7 @@ void fm1_fault_c0_stack_window_capture_from_frame(uint32_t fault_count,
 #if defined(FM1_DEVELOPMENT_DIAGNOSTICS) && !FM1_DEVELOPMENT_DIAGNOSTICS && FM1_FAULT_RAM_CODE_CAPTURE_READ
 #error "Distribution firmware cannot enable diagnostic RAM-code capture"
 #endif
-#if FM1_FAULT_RAM_CODE_SIDECAR
-#if !FM1_FAULT_C0_POPFRAME_SIDECAR || !FM1_FAULT_C1_TIMEOUT_SIDECAR
+#if !FM1_FAULT_C1_TIMEOUT_SIDECAR
 #error "RAM-code sidecar must follow all existing retained fault records"
 #endif
 #define FM1_FAULT_RAM_CODE_MAGIC 0x46524331u /* "FRC1" */
@@ -669,7 +650,6 @@ static inline uint32_t fm1_fault_ram_code_chunk(
     for (i = 0u; i < requested; ++i) out[3u + i] = bytes[offset + i];
     return requested + 3u;
 }
-#endif
 
 /* Optional CPU1-owner-only postmortem context. This record is appended after
  * the existing RAM-code sidecar and is read through the existing quiet 0x96
@@ -678,16 +658,6 @@ static inline uint32_t fm1_fault_ram_code_chunk(
 #define FM1_FAULT_C1_CONTEXT_SIDECAR 1
 #endif
 /* Capture-only selector; record storage and readback remain stable. */
-#ifndef FM1_FAULT_C1_CONTEXT_CAPTURE
-#define FM1_FAULT_C1_CONTEXT_CAPTURE 0
-#endif
-#if defined(FM1_DEVELOPMENT_DIAGNOSTICS) && !FM1_DEVELOPMENT_DIAGNOSTICS && FM1_FAULT_C1_CONTEXT_CAPTURE
-#error "Distribution firmware cannot enable diagnostic C1 context capture"
-#endif
-#if FM1_FAULT_C1_CONTEXT_SIDECAR
-#if !FM1_FAULT_RAM_CODE_SIDECAR
-#error "CPU1 context sidecar must follow the existing RAM-code sidecar"
-#endif
 #define FM1_FAULT_C1_CONTEXT_MAGIC 0x46314331u /* "F1C1" */
 #define FM1_FAULT_C1_CONTEXT_VERSION 1u
 #define FM1_FAULT_C1_CONTEXT_STACK_BYTES 512u
@@ -700,13 +670,6 @@ static inline uint32_t fm1_fault_ram_code_chunk(
 /* The firmware raw reader may skip deep metadata checks only after its caller
  * has claimed a quiescent snapshot and matched this record to the phase-2
  * CPU1 bundle. The host decoder remains responsible for strict validation. */
-#ifndef FM1_FAULT_C1_CONTEXT_SHALLOW_PAGE_READ
-#define FM1_FAULT_C1_CONTEXT_SHALLOW_PAGE_READ 1
-#endif
-#if FM1_FAULT_C1_CONTEXT_SHALLOW_PAGE_READ != 0 && \
-    FM1_FAULT_C1_CONTEXT_SHALLOW_PAGE_READ != 1
-#error "FM1_FAULT_C1_CONTEXT_SHALLOW_PAGE_READ must be zero or one"
-#endif
 #define FM1_FAULT_C1_CONTEXT_RAM_LOW 0x01c00000u
 /* The architecture RAM-code arena ends before the reserved status window.
  * Target247 currently links through 0x01c078d4; using the arena cap supports
@@ -957,7 +920,6 @@ static inline uint32_t fm1_fault_c1_context_chunk_shallow(
     for (i = 0u; i < requested; ++i) out[3u + i] = bytes[offset + i];
     return requested + 3u;
 }
-#endif
 
 /* `high` is exclusive. The eight-word window is centered on `sp`, with four
  * words on each side; require the complete aligned window to stay in bounds. */

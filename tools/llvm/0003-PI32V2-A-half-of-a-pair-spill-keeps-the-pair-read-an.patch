@@ -1,0 +1,163 @@
+From fd2fa7a3064d9e636f6e24050cc8ba09d3b44fdf Mon Sep 17 00:00:00 2001
+From: Aaron Grando <aarongrando@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 19:52:52 -0500
+Subject: [PATCH] [PI32V2] A half of a pair spill keeps the pair read and its
+ undef flag
+
+---
+ .../Target/PI32V2/PI32V2ExpandPairFrame.cpp   | 20 +++++-----
+ llvm/lib/Target/PI32V2/PI32V2RegisterInfo.cpp | 38 +++++++++++++------
+ llvm/test/CodeGen/PI32V2/pair-spill.ll        |  8 +++-
+ 3 files changed, 43 insertions(+), 23 deletions(-)
+
+diff --git a/llvm/lib/Target/PI32V2/PI32V2ExpandPairFrame.cpp b/llvm/lib/Target/PI32V2/PI32V2ExpandPairFrame.cpp
+index 8fd2bd48a..25c9f24f2 100644
+--- a/llvm/lib/Target/PI32V2/PI32V2ExpandPairFrame.cpp
++++ b/llvm/lib/Target/PI32V2/PI32V2ExpandPairFrame.cpp
+@@ -92,15 +92,17 @@ bool PI32V2ExpandPairFrame::runOnMachineFunction(MachineFunction &MF) {
+         if (MMO)
+           B.addMemOperand(MF.getMachineMemOperand(MMO, 4 * K, LLT::scalar(32)));
+         B.setMIFlags(MI.getFlags());
+-        // The pair as a whole: killed by the second store, defined by the
+-        // second load.
+-        if (K == 1) {
+-          if (Store && RegOp.isKill())
+-            B.addReg(Pair, RegState::Implicit | RegState::Kill);
+-          else if (!Store)
+-            B.addReg(Pair, RegState::ImplicitDefine |
+-                               getDeadRegState(RegOp.isDead()));
+-        }
++        // The pair as a whole: read by both stores (a half may be defined
++        // only by the pair's implicit-def, which VirtRegRewriter adds for an
++        // undef sub-register def; the pair read keeps that def alive) and
++        // killed by the second, defined by the second load.
++        if (Store)
++          B.addReg(Pair, RegState::Implicit |
++                             getKillRegState(K == 1 && RegOp.isKill()) |
++                             getUndefRegState(RegOp.isUndef()));
++        else if (K == 1)
++          B.addReg(Pair, RegState::ImplicitDefine |
++                             getDeadRegState(RegOp.isDead()));
+       }
+       MI.eraseFromParent();
+       Changed = true;
+diff --git a/llvm/lib/Target/PI32V2/PI32V2RegisterInfo.cpp b/llvm/lib/Target/PI32V2/PI32V2RegisterInfo.cpp
+index a98c2edb5..35b710402 100644
+--- a/llvm/lib/Target/PI32V2/PI32V2RegisterInfo.cpp
++++ b/llvm/lib/Target/PI32V2/PI32V2RegisterInfo.cpp
+@@ -365,42 +365,56 @@ bool PI32V2RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
+     MI.eraseFromParent();
+     return true;
+   }
++  // The pseudo's implicit operands go on the access that replaces it:
++  // PI32V2ExpandPairFrame gives a half's access the whole pair, and without
++  // it machine copy propagation sees no reader of a half that only the
++  // pair's implicit-def defines, deletes that def and leaves the half's
++  // store reading an undefined register.
++  auto KeepImplicit = [&](MachineInstrBuilder B) {
++    for (const MachineOperand &MO : MI.implicit_operands())
++      if (MO.isReg() && MO.getReg() != PI32V2::SP)
++        B.add(MO);
++  };
+   for (const SPForm &F : Forms) {
+     if (F.Pseudo != Opc)
+       continue;
+     Register Val = MI.getOperand(0).getReg();
+     bool Kill = F.Store && MI.getOperand(0).isKill();
++    // A store keeps an undef flag on its value (a half of a pair spill whose
++    // other half was never defined); a load's def never has one.
+     RegState ValFlags = getRenamableRegState(MI.getOperand(0).isRenamable());
++    if (F.Store)
++      ValFlags |= getUndefRegState(MI.getOperand(0).isUndef());
+     // With the frame base, [r7+n] itself when n is in reach (9 bits of
+     // steps): no register for the address.
+     if (FP && Offset % F.Scale == 0 && Offset >= -256 * F.Scale &&
+         Offset <= 255 * F.Scale) {
+       if (F.Store)
+-        BuildMI(MBB, II, DL, TII.get(F.RegOp))
++        KeepImplicit(BuildMI(MBB, II, DL, TII.get(F.RegOp))
+             .addReg(PI32V2::R7)
+             .addImm(Offset)
+             .addReg(Val, getKillRegState(Kill) | ValFlags)
+-            .setMemRefs(MI.memoperands());
++            .setMemRefs(MI.memoperands()));
+       else
+-        BuildMI(MBB, II, DL, TII.get(F.RegOp))
++        KeepImplicit(BuildMI(MBB, II, DL, TII.get(F.RegOp))
+             .addReg(Val, RegState::Define | ValFlags)
+             .addReg(PI32V2::R7)
+             .addImm(Offset)
+-            .setMemRefs(MI.memoperands());
++            .setMemRefs(MI.memoperands()));
+       MI.eraseFromParent();
+       return true;
+     }
+     if (!FP && Offset >= 0 && Offset <= F.Max && Offset % F.Scale == 0) {
+       if (F.Store)
+-        BuildMI(MBB, II, DL, TII.get(F.SPOp))
++        KeepImplicit(BuildMI(MBB, II, DL, TII.get(F.SPOp))
+             .addImm(Offset)
+             .addReg(Val, getKillRegState(Kill) | ValFlags)
+-            .setMemRefs(MI.memoperands());
++            .setMemRefs(MI.memoperands()));
+       else
+-        BuildMI(MBB, II, DL, TII.get(F.SPOp))
++        KeepImplicit(BuildMI(MBB, II, DL, TII.get(F.SPOp))
+             .addReg(Val, RegState::Define | ValFlags)
+             .addImm(Offset)
+-            .setMemRefs(MI.memoperands());
++            .setMemRefs(MI.memoperands()));
+       MI.eraseFromParent();
+       return true;
+     }
+@@ -412,17 +426,17 @@ bool PI32V2RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
+                            : Val;
+     Address(Tmp, !F.Store && MI.getOperand(0).isRenamable());
+     if (F.Store)
+-      BuildMI(MBB, II, DL, TII.get(F.RegOp))
++      KeepImplicit(BuildMI(MBB, II, DL, TII.get(F.RegOp))
+           .addReg(Tmp, RegState::Kill)
+           .addImm(0)
+           .addReg(Val, getKillRegState(Kill) | ValFlags)
+-          .setMemRefs(MI.memoperands());
++          .setMemRefs(MI.memoperands()));
+     else
+-      BuildMI(MBB, II, DL, TII.get(F.RegOp))
++      KeepImplicit(BuildMI(MBB, II, DL, TII.get(F.RegOp))
+           .addReg(Val, RegState::Define | ValFlags)
+           .addReg(Tmp, getKillRegState(Tmp != Val) | ValFlags)
+           .addImm(0)
+-          .setMemRefs(MI.memoperands());
++          .setMemRefs(MI.memoperands()));
+     MI.eraseFromParent();
+     return true;
+   }
+diff --git a/llvm/test/CodeGen/PI32V2/pair-spill.ll b/llvm/test/CodeGen/PI32V2/pair-spill.ll
+index 331e39d5c..c4a024eff 100644
+--- a/llvm/test/CodeGen/PI32V2/pair-spill.ll
++++ b/llvm/test/CodeGen/PI32V2/pair-spill.ll
+@@ -11,7 +11,11 @@
+ ; the machine verifier found "Instruction stores to dead spill slot" and "No
+ ; live segment at def" after the greedy allocator, and the allocator reused a
+ ; register that was still live. Each is one pseudo of the pair until register
+-; allocation is done, then the two words of its halves.
++; allocation is done, then the two words of its halves. Both word stores read
++; the whole pair: a half may be defined only by the pair's implicit-def (an
++; undef sub-register def), and without a reader of the pair machine copy
++; propagation deleted that def and left the half's store reading an undefined
++; register.
+ 
+ ; SPILL:     STP_FI %{{[0-9]+}}, %stack.{{[0-9]+}}, 0 :: (store (s64) into %stack.
+ ; SPILL:     %{{[0-9]+}}:gprpair{{[a-z]*}} = LDP_FI %stack.{{[0-9]+}}, 0 :: (load (s64) from %stack.
+@@ -20,7 +24,7 @@
+ 
+ ; WORDS-NOT: LDP_FI
+ ; WORDS-NOT: STP_FI
+-; WORDS:      STW_FI renamable $r{{[0-9]+}}, %stack.[[S:[0-9]+]], 0 :: (store (s32) into %stack.[[S]])
++; WORDS:      STW_FI renamable $r{{[0-9]+}}, %stack.[[S:[0-9]+]], 0, implicit $r{{[0-9]+}}_r{{[0-9]+}} :: (store (s32) into %stack.[[S]])
+ ; WORDS-NEXT: STW_FI renamable $r{{[0-9]+}}, %stack.[[S]], 4{{.*}} :: (store (s32) into %stack.[[S]] + 4)
+ ; WORDS:      $r{{[0-9]+}} = LDW_FI %stack.[[L:[0-9]+]], 0 :: (load (s32) from %stack.[[L]])
+ ; WORDS-NEXT: $r{{[0-9]+}} = LDW_FI %stack.[[L]], 4, implicit-def $r{{[0-9]+}}_r{{[0-9]+}} :: (load (s32) from %stack.[[L]] + 4)
+-- 
+2.50.1 (Apple Git-155)
+

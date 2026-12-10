@@ -3,12 +3,6 @@
 #ifndef BR_COMPRESSOR_IMPLEMENTED
 #define BR_COMPRESSOR_IMPLEMENTED
 
-#ifndef BR_COMP_GAIN_RATE8_DIV_SHIFT
-#define BR_COMP_GAIN_RATE8_DIV_SHIFT 1
-#endif
-#if BR_COMP_GAIN_RATE8_DIV_SHIFT != 0 && BR_COMP_GAIN_RATE8_DIV_SHIFT != 1
-#error "BR_COMP_GAIN_RATE8_DIV_SHIFT must be 0 or 1"
-#endif
 #define BR_COMP_GAIN_UPDATE_INTERVAL 8u
 
 #ifdef BR_SPLIT_AUDIO
@@ -196,7 +190,6 @@ br_comp_div4_toward_zero(int32_t value)
     return value < 0 ? -quotient : quotient;
 }
 
-#if BR_COMP_GAIN_RATE8_DIV_SHIFT
 /* Exact signed /8 with C truncation toward zero for the bounded rate-8
  * interpolation numerator (difference * position). */
 static __attribute__((always_inline)) inline int32_t
@@ -207,7 +200,6 @@ br_comp_div8_toward_zero(int32_t value)
     int32_t quotient = (int32_t)(magnitude >> 3);
     return value < 0 ? -quotient : quotient;
 }
-#endif
 
 /* Exact reciprocal quotient for /96. ceil(2^38 / 96) is exact for every
  * uint32 magnitude; the wide product maps to a native 32x32->64 multiply and
@@ -417,7 +409,7 @@ static BR_FX_RAM_AUDIO uint32_t br_comp_gain_target_rate_n(uint32_t envelope)
 #if BR_COMP_GAIN_UPDATE_INTERVAL == 4u
     return (uint32_t)((int32_t)br_comp_gain_target_from_q15 +
                       br_comp_div4_toward_zero(difference * (int32_t)position));
-#elif BR_COMP_GAIN_UPDATE_INTERVAL == 8u && BR_COMP_GAIN_RATE8_DIV_SHIFT
+#elif BR_COMP_GAIN_UPDATE_INTERVAL == 8u
     return (uint32_t)((int32_t)br_comp_gain_target_from_q15 +
                       br_comp_div8_toward_zero(difference * (int32_t)position));
 #else
@@ -565,7 +557,7 @@ static inline __attribute__((always_inline)) uint32_t br_comp_local_target(
 #if BR_COMP_GAIN_UPDATE_INTERVAL == 4u
     return (uint32_t)((int32_t)l->target_from_q15 +
                       br_comp_div4_toward_zero(difference * (int32_t)position));
-#elif BR_COMP_GAIN_UPDATE_INTERVAL == 8u && BR_COMP_GAIN_RATE8_DIV_SHIFT
+#elif BR_COMP_GAIN_UPDATE_INTERVAL == 8u
     return (uint32_t)((int32_t)l->target_from_q15 +
                       br_comp_div8_toward_zero(difference * (int32_t)position));
 #else

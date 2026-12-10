@@ -1,0 +1,429 @@
+From 65677045b12673adc492ba12dda5efeb75781402 Mon Sep 17 00:00:00 2001
+From: Aaron Grando <aarongrando@users.noreply.github.com>
+Date: Wed, 25 Nov 2026 21:42:46 -0500
+Subject: [PATCH 1/2] [PI32V2] A virtual register pair is spilled and reloaded
+ as one instruction
+
+The spiller (InlineSpiller) keeps the live ranges of one inserted instruction
+per spill and per reload. storeRegToStackSlot and loadRegFromStackSlot made two
+word accesses by sub-register for a virtual pair, so the stack slot's interval
+and the reloaded register's interval began at the second of them:
+-verify-machineinstrs reports "Instruction stores to dead spill slot" and "No
+live segment at def" after the greedy allocator, and the allocator can reuse a
+register that is still live.
+
+A virtual pair is now one pseudo each way (STP_FI, LDP_FI). The new pass
+PI32V2ExpandPairFrame, first after register allocation, makes them the two
+word accesses of the physical halves, so the later passes see what they did
+before. Physical pairs (fast allocator, callee saves) are unchanged.
+---
+ llvm/lib/Target/PI32V2/CMakeLists.txt         |   1 +
+ llvm/lib/Target/PI32V2/PI32V2.h               |   2 +
+ .../Target/PI32V2/PI32V2ExpandPairFrame.cpp   | 110 +++++++++++++++
+ llvm/lib/Target/PI32V2/PI32V2InstrInfo.cpp    |  36 +++--
+ llvm/lib/Target/PI32V2/PI32V2InstrInfo.td     |  11 ++
+ .../lib/Target/PI32V2/PI32V2TargetMachine.cpp |   4 +
+ llvm/test/CodeGen/PI32V2/pair-spill.ll        | 126 ++++++++++++++++++
+ 7 files changed, 280 insertions(+), 10 deletions(-)
+ create mode 100644 llvm/lib/Target/PI32V2/PI32V2ExpandPairFrame.cpp
+ create mode 100644 llvm/test/CodeGen/PI32V2/pair-spill.ll
+
+diff --git a/llvm/lib/Target/PI32V2/CMakeLists.txt b/llvm/lib/Target/PI32V2/CMakeLists.txt
+index bdecbd929..7e89620a9 100644
+--- a/llvm/lib/Target/PI32V2/CMakeLists.txt
++++ b/llvm/lib/Target/PI32V2/CMakeLists.txt
+@@ -20,6 +20,7 @@ add_llvm_target(PI32V2CodeGen
+   PI32V2AnchorBase.cpp
+   PI32V2DecBranch.cpp
+   PI32V2Div64Prepare.cpp
++  PI32V2ExpandPairFrame.cpp
+   PI32V2FreezeReturns.cpp
+   PI32V2FrameLowering.cpp
+   PI32V2IfBlocks.cpp
+diff --git a/llvm/lib/Target/PI32V2/PI32V2.h b/llvm/lib/Target/PI32V2/PI32V2.h
+index 81ba3492e..37fcc7266 100644
+--- a/llvm/lib/Target/PI32V2/PI32V2.h
++++ b/llvm/lib/Target/PI32V2/PI32V2.h
+@@ -25,6 +25,7 @@ FunctionPass *createPI32V2AnchorBasePass();
+ FunctionPass *createPI32V2SizeReducePass(bool LocalOnly = false);
+ FunctionPass *createPI32V2Div64PreparePass();
+ FunctionPass *createPI32V2AlignAllocasPass();
++FunctionPass *createPI32V2ExpandPairFramePass();
+ 
+ namespace PI32V2 {
+ // An `if (...) {` block opener (PI32V2IfBlocks.cpp).
+@@ -40,6 +41,7 @@ unsigned branchWithImm(unsigned Br);
+ } // namespace PI32V2
+ void initializePI32V2AsmPrinterPass(PassRegistry &);
+ void initializePI32V2SizeReducePass(PassRegistry &);
++void initializePI32V2ExpandPairFramePass(PassRegistry &);
+ void initializePI32V2PacketizePass(PassRegistry &);
+ void initializePI32V2DAGToDAGISelLegacyPass(PassRegistry &);
+ } // namespace llvm
+diff --git a/llvm/lib/Target/PI32V2/PI32V2ExpandPairFrame.cpp b/llvm/lib/Target/PI32V2/PI32V2ExpandPairFrame.cpp
+new file mode 100644
+index 000000000..8fd2bd48a
+--- /dev/null
++++ b/llvm/lib/Target/PI32V2/PI32V2ExpandPairFrame.cpp
+@@ -0,0 +1,110 @@
++//===-- PI32V2ExpandPairFrame.cpp - pair spills and reloads ---------------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++//
++// A register pair is spilled and reloaded as one instruction while it is a
++// virtual register (LDP_FI, STP_FI: PI32V2InstrInfo::storeRegToStackSlot),
++// because the register allocator's spiller accounts for one instruction per
++// spill or reload. This pass, the first after register allocation, makes
++// them the two word accesses of the pair's halves, the low word first:
++//
++//   $r1_r0 = LDP_FI %stack.0, 0   ->   $r0 = LDW_FI %stack.0, 0
++//                                      $r1 = LDW_FI %stack.0, 4
++//
++// which is what the spiller's two instructions were after rewriting, so the
++// passes after it (PI32V2SizeReduce, frame index elimination) see what they
++// did before.
++//
++//===----------------------------------------------------------------------===//
++
++#include "MCTargetDesc/PI32V2MCTargetDesc.h"
++#include "PI32V2.h"
++#include "PI32V2InstrInfo.h"
++#include "PI32V2Subtarget.h"
++#include "llvm/CodeGen/MachineFunctionPass.h"
++#include "llvm/CodeGen/MachineInstrBuilder.h"
++
++using namespace llvm;
++
++#define DEBUG_TYPE "pi32v2-expand-pair-frame"
++
++namespace {
++class PI32V2ExpandPairFrame : public MachineFunctionPass {
++public:
++  static char ID;
++  PI32V2ExpandPairFrame() : MachineFunctionPass(ID) {}
++  bool runOnMachineFunction(MachineFunction &MF) override;
++  StringRef getPassName() const override {
++    return "PI32V2 pair spills and reloads";
++  }
++  MachineFunctionProperties getRequiredProperties() const override {
++    return MachineFunctionProperties().setNoVRegs();
++  }
++  void getAnalysisUsage(AnalysisUsage &AU) const override {
++    AU.setPreservesCFG();
++    MachineFunctionPass::getAnalysisUsage(AU);
++  }
++};
++} // namespace
++
++char PI32V2ExpandPairFrame::ID = 0;
++
++INITIALIZE_PASS(PI32V2ExpandPairFrame, DEBUG_TYPE,
++                "PI32V2 pair spills and reloads", false, false)
++
++FunctionPass *llvm::createPI32V2ExpandPairFramePass() {
++  return new PI32V2ExpandPairFrame();
++}
++
++bool PI32V2ExpandPairFrame::runOnMachineFunction(MachineFunction &MF) {
++  const PI32V2Subtarget &STI = MF.getSubtarget<PI32V2Subtarget>();
++  const PI32V2InstrInfo &TII = *STI.getInstrInfo();
++  const TargetRegisterInfo &TRI = *STI.getRegisterInfo();
++  bool Changed = false;
++  for (MachineBasicBlock &MBB : MF) {
++    for (MachineInstr &MI : make_early_inc_range(MBB)) {
++      unsigned Opc = MI.getOpcode();
++      if (Opc != PI32V2::LDP_FI && Opc != PI32V2::STP_FI)
++        continue;
++      bool Store = Opc == PI32V2::STP_FI;
++      const MachineOperand &RegOp = MI.getOperand(0);
++      Register Pair = RegOp.getReg();
++      int FI = MI.getOperand(1).getIndex();
++      int64_t Off = MI.getOperand(2).getImm();
++      MachineMemOperand *MMO =
++          MI.memoperands_empty() ? nullptr : *MI.memoperands_begin();
++      for (unsigned K = 0; K < 2; ++K) {
++        Register Half =
++            TRI.getSubReg(Pair, K ? PI32V2::sub_hi : PI32V2::sub_lo);
++        MachineInstrBuilder B =
++            BuildMI(MBB, MI, MI.getDebugLoc(),
++                    TII.get(Store ? PI32V2::STW_FI : PI32V2::LDW_FI));
++        RegState Flags = getRenamableRegState(RegOp.isRenamable());
++        if (Store)
++          Flags = Flags | getUndefRegState(RegOp.isUndef());
++        else
++          Flags = Flags | RegState::Define | getDeadRegState(RegOp.isDead());
++        B.addReg(Half, Flags).addFrameIndex(FI).addImm(Off + 4 * K);
++        if (MMO)
++          B.addMemOperand(MF.getMachineMemOperand(MMO, 4 * K, LLT::scalar(32)));
++        B.setMIFlags(MI.getFlags());
++        // The pair as a whole: killed by the second store, defined by the
++        // second load.
++        if (K == 1) {
++          if (Store && RegOp.isKill())
++            B.addReg(Pair, RegState::Implicit | RegState::Kill);
++          else if (!Store)
++            B.addReg(Pair, RegState::ImplicitDefine |
++                               getDeadRegState(RegOp.isDead()));
++        }
++      }
++      MI.eraseFromParent();
++      Changed = true;
++    }
++  }
++  return Changed;
++}
+diff --git a/llvm/lib/Target/PI32V2/PI32V2InstrInfo.cpp b/llvm/lib/Target/PI32V2/PI32V2InstrInfo.cpp
+index e8d1d9a9b..eb49df488 100644
+--- a/llvm/lib/Target/PI32V2/PI32V2InstrInfo.cpp
++++ b/llvm/lib/Target/PI32V2/PI32V2InstrInfo.cpp
+@@ -70,17 +70,24 @@ void PI32V2InstrInfo::storeRegToStackSlot(
+     bool IsKill, int FI, const TargetRegisterClass *RC, Register VReg,
+     MachineInstr::MIFlag Flags) const {
+   DebugLoc DL = I != MBB.end() ? I->getDebugLoc() : DebugLoc();
++  if (Src.isVirtual() && PI32V2::GPRPairRegClass.hasSubClassEq(RC)) {
++    // A virtual pair: one instruction (see STP_FI), its two words after
++    // register allocation.
++    BuildMI(MBB, I, DL, get(PI32V2::STP_FI))
++        .addReg(Src, getKillRegState(IsKill))
++        .addFrameIndex(FI)
++        .addImm(0)
++        .addMemOperand(frameMMO(MBB, FI, MachineMemOperand::MOStore))
++        .setMIFlag(Flags);
++    return;
++  }
+   if (PI32V2::GPRPairRegClass.hasSubClassEq(RC) ||
+       (Src.isPhysical() && PI32V2::GPRPairRegClass.contains(Src))) {
+-    // A pair: its two words, the low one first (a virtual pair by its
+-    // sub-registers, a physical one by its halves).
++    // A physical pair: the two words of its halves, the low one first.
+     for (unsigned K = 0; K < 2; ++K) {
+       unsigned Idx = K ? PI32V2::sub_hi : PI32V2::sub_lo;
+       auto B = BuildMI(MBB, I, DL, get(PI32V2::STW_FI));
+-      if (Src.isVirtual())
+-        B.addReg(Src, getKillRegState(IsKill && K == 1), Idx);
+-      else
+-        B.addReg(RI.getSubReg(Src, Idx), getKillRegState(IsKill));
++      B.addReg(RI.getSubReg(Src, Idx), getKillRegState(IsKill));
+       B.addFrameIndex(FI)
+           .addImm(4 * K)
+           .addMemOperand(frameMMO(MBB, FI, MachineMemOperand::MOStore))
+@@ -101,15 +108,21 @@ void PI32V2InstrInfo::loadRegFromStackSlot(
+     int FI, const TargetRegisterClass *RC, Register VReg, unsigned SubReg,
+     MachineInstr::MIFlag Flags) const {
+   DebugLoc DL = I != MBB.end() ? I->getDebugLoc() : DebugLoc();
++  if (Dst.isVirtual() && PI32V2::GPRPairRegClass.hasSubClassEq(RC)) {
++    // A virtual pair: one instruction (see LDP_FI).
++    BuildMI(MBB, I, DL, get(PI32V2::LDP_FI), Dst)
++        .addFrameIndex(FI)
++        .addImm(0)
++        .addMemOperand(frameMMO(MBB, FI, MachineMemOperand::MOLoad))
++        .setMIFlag(Flags);
++    return;
++  }
+   if (PI32V2::GPRPairRegClass.hasSubClassEq(RC) ||
+       (Dst.isPhysical() && PI32V2::GPRPairRegClass.contains(Dst))) {
+     for (unsigned K = 0; K < 2; ++K) {
+       unsigned Idx = K ? PI32V2::sub_hi : PI32V2::sub_lo;
+       auto B = BuildMI(MBB, I, DL, get(PI32V2::LDW_FI));
+-      if (Dst.isVirtual()) // the first half's definition leaves the other undefined
+-        B.addReg(Dst, K == 0 ? RegState::Define | RegState::Undef : RegState::Define, Idx);
+-      else
+-        B.addReg(RI.getSubReg(Dst, Idx), RegState::Define);
++      B.addReg(RI.getSubReg(Dst, Idx), RegState::Define);
+       B.addFrameIndex(FI)
+           .addImm(4 * K)
+           .addMemOperand(frameMMO(MBB, FI, MachineMemOperand::MOLoad))
+@@ -369,6 +382,9 @@ unsigned PI32V2InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
+     return 4; // goto.l at most
+   case PI32V2::PseudoDBNZ:
+     return 4;
++  case PI32V2::LDP_FI:
++  case PI32V2::STP_FI: // two word accesses (PI32V2ExpandPairFrame)
++    return 2 * get(PI32V2::LDW_FI).getSize();
+   case PI32V2::PseudoTRAP:
+     return 4; // btbclr, then a 16-bit goto (never in an if block)
+   case PI32V2::PseudoCALLR:
+diff --git a/llvm/lib/Target/PI32V2/PI32V2InstrInfo.td b/llvm/lib/Target/PI32V2/PI32V2InstrInfo.td
+index ebedbc7cf..993bed2ef 100644
+--- a/llvm/lib/Target/PI32V2/PI32V2InstrInfo.td
++++ b/llvm/lib/Target/PI32V2/PI32V2InstrInfo.td
+@@ -137,6 +137,17 @@ def STH_FI : PI32V2Pseudo<(outs), (ins GPR:$r, i32imm_op:$fi, i32imm_op:$off)>;
+ }
+ def ADDR_FI : PI32V2Pseudo<(outs GPR:$r), (ins i32imm_op:$fi, i32imm_op:$off)>;
+ 
++// A register pair's spill and reload while it is a virtual register: one instruction each, as the register
++// allocator's spiller keeps the live ranges of exactly one inserted instruction per spill or reload. Two word
++// accesses by sub-register left it with a stack slot interval and a reloaded register interval that began at the
++// second of them ("stores to dead spill slot", "no live segment at def" from -verify-machineinstrs), and the
++// allocator then reused the register or the slot while it was live. PI32V2ExpandPairFrame makes the two word
++// accesses of the physical halves right after register allocation, so nothing later sees these.
++let mayLoad = 1 in
++def LDP_FI : PI32V2Pseudo<(outs GPRPair:$r), (ins i32imm_op:$fi, i32imm_op:$off)>;
++let mayStore = 1 in
++def STP_FI : PI32V2Pseudo<(outs), (ins GPRPair:$r, i32imm_op:$fi, i32imm_op:$off)>;
++
+ // Post-increment loads and stores: the access at the base register, then the
+ // base plus the step, a multiple of the access size in 9 bits
+ // (PI32V2DAGToDAGISel; PI32V2AsmPrinter emits the .pin.l forms, the assembler
+diff --git a/llvm/lib/Target/PI32V2/PI32V2TargetMachine.cpp b/llvm/lib/Target/PI32V2/PI32V2TargetMachine.cpp
+index 0b8cb9f2c..5736f589e 100644
+--- a/llvm/lib/Target/PI32V2/PI32V2TargetMachine.cpp
++++ b/llvm/lib/Target/PI32V2/PI32V2TargetMachine.cpp
+@@ -39,6 +39,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializePI32V2Target() {
+   PassRegistry &PR = *PassRegistry::getPassRegistry();
+   initializePI32V2AsmPrinterPass(PR);
+   initializePI32V2SizeReducePass(PR);
++  initializePI32V2ExpandPairFramePass(PR);
+   initializePI32V2PacketizePass(PR);
+   initializePI32V2DAGToDAGISelLegacyPass(PR);
+   // Loop rotation with header duplication also at minsize (-Oz): it saves
+@@ -168,7 +169,10 @@ public:
+       addPass(createPI32V2AnchorBasePass());
+   }
+ 
++  // The pair spill and reload pseudos become word accesses first, at every
++  // optimization level.
+   void addPostRegAlloc() override {
++    addPass(createPI32V2ExpandPairFramePass());
+     if (getOptLevel() != CodeGenOptLevel::None)
+       addPass(createPI32V2SizeReducePass());
+   }
+diff --git a/llvm/test/CodeGen/PI32V2/pair-spill.ll b/llvm/test/CodeGen/PI32V2/pair-spill.ll
+new file mode 100644
+index 000000000..331e39d5c
+--- /dev/null
++++ b/llvm/test/CodeGen/PI32V2/pair-spill.ll
+@@ -0,0 +1,126 @@
++; RUN: llc -mtriple=pi32v2 -mcpu=r3 -O2 -verify-machineinstrs < %s | FileCheck %s
++; RUN: llc -mtriple=pi32v2 -mcpu=r3 -O2 -verify-machineinstrs -regalloc=basic < %s | FileCheck %s
++; RUN: llc -mtriple=pi32v2 -mcpu=r3 -O2 -verify-machineinstrs \
++; RUN:     -stop-after=greedy < %s | FileCheck %s --check-prefix=SPILL
++; RUN: llc -mtriple=pi32v2 -mcpu=r3 -O2 -verify-machineinstrs \
++; RUN:     -stop-after=pi32v2-expand-pair-frame < %s | FileCheck %s --check-prefix=WORDS
++;
++; Ten 64-bit products live across two calls: more register pairs than the six
++; callee-saved ones, so some are spilled and reloaded. The spiller takes one
++; instruction per spill and per reload: with two word accesses by sub-register
++; the machine verifier found "Instruction stores to dead spill slot" and "No
++; live segment at def" after the greedy allocator, and the allocator reused a
++; register that was still live. Each is one pseudo of the pair until register
++; allocation is done, then the two words of its halves.
++
++; SPILL:     STP_FI %{{[0-9]+}}, %stack.{{[0-9]+}}, 0 :: (store (s64) into %stack.
++; SPILL:     %{{[0-9]+}}:gprpair{{[a-z]*}} = LDP_FI %stack.{{[0-9]+}}, 0 :: (load (s64) from %stack.
++; SPILL-NOT: sub_lo:gprpair{{[a-z]*}} = LDW_FI
++; SPILL-NOT: STW_FI %{{[0-9]+}}.sub_
++
++; WORDS-NOT: LDP_FI
++; WORDS-NOT: STP_FI
++; WORDS:      STW_FI renamable $r{{[0-9]+}}, %stack.[[S:[0-9]+]], 0 :: (store (s32) into %stack.[[S]])
++; WORDS-NEXT: STW_FI renamable $r{{[0-9]+}}, %stack.[[S]], 4{{.*}} :: (store (s32) into %stack.[[S]] + 4)
++; WORDS:      $r{{[0-9]+}} = LDW_FI %stack.[[L:[0-9]+]], 0 :: (load (s32) from %stack.[[L]])
++; WORDS-NEXT: $r{{[0-9]+}} = LDW_FI %stack.[[L]], 4, implicit-def $r{{[0-9]+}}_r{{[0-9]+}} :: (load (s32) from %stack.[[L]] + 4)
++
++; CHECK-LABEL: f:
++; CHECK:       call sink
++; CHECK:       call sink
++
++declare void @sink(i64)
++
++define i64 @f(ptr %a, ptr %b) {
++entry:
++  %a0 = load i32, ptr %a
++  %b0 = load i32, ptr %b
++  %x0 = zext i32 %a0 to i64
++  %y0 = zext i32 %b0 to i64
++  %p0 = mul nuw i64 %x0, %y0
++  %pa1 = getelementptr inbounds i32, ptr %a, i32 1
++  %pb1 = getelementptr inbounds i32, ptr %b, i32 1
++  %a1 = load i32, ptr %pa1
++  %b1 = load i32, ptr %pb1
++  %x1 = zext i32 %a1 to i64
++  %y1 = zext i32 %b1 to i64
++  %p1 = mul nuw i64 %x1, %y1
++  %pa2 = getelementptr inbounds i32, ptr %a, i32 2
++  %pb2 = getelementptr inbounds i32, ptr %b, i32 2
++  %a2 = load i32, ptr %pa2
++  %b2 = load i32, ptr %pb2
++  %x2 = zext i32 %a2 to i64
++  %y2 = zext i32 %b2 to i64
++  %p2 = mul nuw i64 %x2, %y2
++  %pa3 = getelementptr inbounds i32, ptr %a, i32 3
++  %pb3 = getelementptr inbounds i32, ptr %b, i32 3
++  %a3 = load i32, ptr %pa3
++  %b3 = load i32, ptr %pb3
++  %x3 = zext i32 %a3 to i64
++  %y3 = zext i32 %b3 to i64
++  %p3 = mul nuw i64 %x3, %y3
++  %pa4 = getelementptr inbounds i32, ptr %a, i32 4
++  %pb4 = getelementptr inbounds i32, ptr %b, i32 4
++  %a4 = load i32, ptr %pa4
++  %b4 = load i32, ptr %pb4
++  %x4 = zext i32 %a4 to i64
++  %y4 = zext i32 %b4 to i64
++  %p4 = mul nuw i64 %x4, %y4
++  %pa5 = getelementptr inbounds i32, ptr %a, i32 5
++  %pb5 = getelementptr inbounds i32, ptr %b, i32 5
++  %a5 = load i32, ptr %pa5
++  %b5 = load i32, ptr %pb5
++  %x5 = zext i32 %a5 to i64
++  %y5 = zext i32 %b5 to i64
++  %p5 = mul nuw i64 %x5, %y5
++  %pa6 = getelementptr inbounds i32, ptr %a, i32 6
++  %pb6 = getelementptr inbounds i32, ptr %b, i32 6
++  %a6 = load i32, ptr %pa6
++  %b6 = load i32, ptr %pb6
++  %x6 = zext i32 %a6 to i64
++  %y6 = zext i32 %b6 to i64
++  %p6 = mul nuw i64 %x6, %y6
++  %pa7 = getelementptr inbounds i32, ptr %a, i32 7
++  %pb7 = getelementptr inbounds i32, ptr %b, i32 7
++  %a7 = load i32, ptr %pa7
++  %b7 = load i32, ptr %pb7
++  %x7 = zext i32 %a7 to i64
++  %y7 = zext i32 %b7 to i64
++  %p7 = mul nuw i64 %x7, %y7
++  %pa8 = getelementptr inbounds i32, ptr %a, i32 8
++  %pb8 = getelementptr inbounds i32, ptr %b, i32 8
++  %a8 = load i32, ptr %pa8
++  %b8 = load i32, ptr %pb8
++  %x8 = zext i32 %a8 to i64
++  %y8 = zext i32 %b8 to i64
++  %p8 = mul nuw i64 %x8, %y8
++  %pa9 = getelementptr inbounds i32, ptr %a, i32 9
++  %pb9 = getelementptr inbounds i32, ptr %b, i32 9
++  %a9 = load i32, ptr %pa9
++  %b9 = load i32, ptr %pb9
++  %x9 = zext i32 %a9 to i64
++  %y9 = zext i32 %b9 to i64
++  %p9 = mul nuw i64 %x9, %y9
++  call void @sink(i64 %p0)
++  call void @sink(i64 %p1)
++  %s0 = lshr i64 %p0, 3
++  %s1 = lshr i64 %p1, 5
++  %s2 = lshr i64 %p2, 7
++  %s3 = lshr i64 %p3, 9
++  %s4 = lshr i64 %p4, 11
++  %s5 = lshr i64 %p5, 13
++  %s6 = lshr i64 %p6, 15
++  %s7 = lshr i64 %p7, 17
++  %s8 = lshr i64 %p8, 19
++  %s9 = lshr i64 %p9, 21
++  %t1 = add i64 %s0, %s1
++  %t2 = add i64 %t1, %s2
++  %t3 = add i64 %t2, %s3
++  %t4 = add i64 %t3, %s4
++  %t5 = add i64 %t4, %s5
++  %t6 = add i64 %t5, %s6
++  %t7 = add i64 %t6, %s7
++  %t8 = add i64 %t7, %s8
++  %t9 = add i64 %t8, %s9
++  ret i64 %t9
++}
+-- 
+2.50.1 (Apple Git-155)
+

@@ -9,22 +9,18 @@
 #include "fm1_cpu1_worker.h"
 #include "fm1_time.h"
 extern uint32_t _ustack_lo[], _ustack_top[], _sstack_lo[], _sstack_top[];
-#if FM1_FAULT_RAM_CODE_SIDECAR
 extern uint32_t _rt_start[], _rt_end[], _ra_start[], _ra_end[];
-#endif
 #endif
 
 #if defined(FM1_DEVICE)
 volatile fm1_fault_diag_t fm1_fault_diag
     __attribute__((section(".noinit.cpu1_diag"), aligned(4), used));
-#if FM1_FAULT_C0_POPFRAME_SIDECAR
 #if !defined(FM1_DEVELOPMENT_DIAGNOSTICS) || FM1_DEVELOPMENT_DIAGNOSTICS
 volatile fm1_fault_popframe_diag_t fm1_fault_popframe_diag
     __attribute__((section(".noinit.end"), aligned(4), used));
 #else
 volatile uint8_t fm1_fault_popframe_reserved[sizeof(fm1_fault_popframe_diag_t)]
     __attribute__((section(".noinit.end"), aligned(4), used));
-#endif
 #endif
 #if FM1_FAULT_C1_TIMEOUT_SIDECAR
 #if !defined(FM1_DEVELOPMENT_DIAGNOSTICS) || FM1_DEVELOPMENT_DIAGNOSTICS
@@ -39,7 +35,6 @@ volatile uint8_t fm1_fault_c0_stack_window_reserved[sizeof(fm1_fault_c0_stack_wi
     __attribute__((section(".noinit.end.c0_stack_window"), aligned(4), used));
 #endif
 #endif
-#if FM1_FAULT_RAM_CODE_SIDECAR
 #if FM1_FAULT_RAM_CODE_CAPTURE_READ
 volatile fm1_fault_ram_code_record_t fm1_fault_ram_code_record
     __attribute__((section(".noinit.end.ram_code"), aligned(4), used));
@@ -48,15 +43,12 @@ volatile fm1_fault_ram_code_record_t fm1_fault_ram_code_record
 volatile uint8_t fm1_fault_ram_code_reserved[sizeof(fm1_fault_ram_code_record_t)]
     __attribute__((section(".noinit.end.ram_code"), aligned(4), used));
 #endif
-#endif
-#if FM1_FAULT_C1_CONTEXT_SIDECAR
 #if !defined(FM1_DEVELOPMENT_DIAGNOSTICS) || FM1_DEVELOPMENT_DIAGNOSTICS
 volatile fm1_fault_c1_context_record_t fm1_fault_c1_context_record
     __attribute__((section(".noinit.end.c1_context"), aligned(4), used));
 #else
 volatile uint8_t fm1_fault_c1_context_reserved[sizeof(fm1_fault_c1_context_record_t)]
     __attribute__((section(".noinit.end.c1_context"), aligned(4), used));
-#endif
 #endif
 volatile fm1_fault_diag_bundle_t fm1_fault_bundle
     __attribute__((section(".noinit.cpu1_fault_bundle"), aligned(4), used));
@@ -68,19 +60,15 @@ volatile uint32_t fm1_fault_phase[2] __attribute__((aligned(4), used));
 volatile uint8_t fm1_fault_owner_lock __attribute__((aligned(4), used));
 #else
 volatile fm1_fault_diag_t fm1_fault_diag;
-#if FM1_FAULT_C0_POPFRAME_SIDECAR
 volatile fm1_fault_popframe_diag_t fm1_fault_popframe_diag;
-#endif
 #if FM1_FAULT_C1_TIMEOUT_SIDECAR
 volatile fm1_fault_c1_timeout_record_t fm1_fault_c1_timeout_record;
 volatile fm1_fault_c0_stack_window_record_t fm1_fault_c0_stack_window_record;
 #endif
-#if FM1_FAULT_RAM_CODE_SIDECAR && FM1_FAULT_RAM_CODE_CAPTURE_READ
+#if FM1_FAULT_RAM_CODE_CAPTURE_READ
 volatile fm1_fault_ram_code_record_t fm1_fault_ram_code_record;
 #endif
-#if FM1_FAULT_C1_CONTEXT_SIDECAR
 volatile fm1_fault_c1_context_record_t fm1_fault_c1_context_record;
-#endif
 volatile fm1_fault_diag_bundle_t fm1_fault_bundle;
 volatile fm1_fault_diag_t fm1_fault_temp[2];
 volatile uint32_t fm1_fault_phase[2];
@@ -196,7 +184,7 @@ void fm1_fault_diag_capture_to(volatile fm1_fault_diag_t *out, uint32_t fault_co
     uint32_t stack_status = FM1_FAULT_DIAG_UNKNOWN;
 
     if (!out) return;
-#if FM1_FAULT_C0_POPFRAME_SIDECAR && (!defined(FM1_DEVELOPMENT_DIAGNOSTICS) || FM1_DEVELOPMENT_DIAGNOSTICS)
+#if (!defined(FM1_DEVELOPMENT_DIAGNOSTICS) || FM1_DEVELOPMENT_DIAGNOSTICS)
     /* A new C0 capture starts a fresh optional sidecar. CPU1 never touches it. */
     if (cpu == 0u) {
         fm1_fault_popframe_diag.magic = 0u;
@@ -243,7 +231,7 @@ void fm1_fault_diag_capture_to(volatile fm1_fault_diag_t *out, uint32_t fault_co
         uint32_t system_low = (uint32_t)(uintptr_t)_sstack_lo;
         uint32_t system_high = (uint32_t)(uintptr_t)_sstack_top;
         uint32_t sp = frame[24], usp = frame[22], ssp = frame[23];
-#if FM1_FAULT_C0_POPFRAME_SIDECAR && (!defined(FM1_DEVELOPMENT_DIAGNOSTICS) || FM1_DEVELOPMENT_DIAGNOSTICS)
+#if (!defined(FM1_DEVELOPMENT_DIAGNOSTICS) || FM1_DEVELOPMENT_DIAGNOSTICS)
         uint32_t pop_frame_sp;
         if (fm1_fault_popframe_range(sp, system_low, system_high, &pop_frame_sp))
             (void)fm1_fault_popframe_capture(
@@ -388,7 +376,7 @@ void fm1_vpd_fault_capture_owned(uint32_t epoch,uint32_t cpu)
 #endif
 #endif
 
-#if FM1_FAULT_RAM_CODE_SIDECAR && FM1_FAULT_RAM_CODE_CAPTURE_READ && defined(FM1_DEVICE)
+#if FM1_FAULT_RAM_CODE_CAPTURE_READ && defined(FM1_DEVICE)
 volatile fm1_fault_dual_code_record_t fm1_fault_dual_code_record
     __attribute__((section(".noinit.end.dual_code"), aligned(4), used));
 
@@ -414,13 +402,13 @@ void fm1_fault_dual_code_capture_owned(uint32_t epoch, uint32_t cpu)
             epoch, cpu, fm1_early_p33_snapshot, rt_low, rt_high, ra_low, ra_high,
             source_address, source);
 }
-#elif FM1_FAULT_RAM_CODE_SIDECAR && defined(FM1_DEVICE)
+#elif defined(FM1_DEVICE)
 /* Keep subsequent retained power/fault records at their development addresses. */
 volatile uint8_t fm1_fault_dual_code_reserved[sizeof(fm1_fault_dual_code_record_t)]
     __attribute__((section(".noinit.end.dual_code"), aligned(4), used));
 #endif
 
-#if FM1_FAULT_RAM_CODE_SIDECAR && FM1_FAULT_RAM_CODE_CAPTURE_READ && defined(FM1_DEVICE)
+#if FM1_FAULT_RAM_CODE_CAPTURE_READ && defined(FM1_DEVICE)
 void fm1_fault_ram_code_capture_owned(uint32_t epoch, uint32_t cpu,
                                       uint32_t fault_pc)
 {
@@ -448,13 +436,13 @@ void fm1_fault_ram_code_capture_owned(uint32_t epoch, uint32_t cpu,
         text_low, text_high, audio_low, audio_high, sample_start,
         (const volatile uint32_t *)(uintptr_t)sample_start);
 }
-#elif FM1_FAULT_RAM_CODE_SIDECAR
+#else
 void fm1_fault_ram_code_capture_owned(uint32_t epoch, uint32_t cpu,
                                       uint32_t fault_pc)
 { (void)epoch; (void)cpu; (void)fault_pc; }
 #endif
 
-#if FM1_FAULT_C1_CONTEXT_SIDECAR && defined(FM1_DEVICE) && (!defined(FM1_DEVELOPMENT_DIAGNOSTICS) || FM1_DEVELOPMENT_DIAGNOSTICS)
+#if defined(FM1_DEVICE) && (!defined(FM1_DEVELOPMENT_DIAGNOSTICS) || FM1_DEVELOPMENT_DIAGNOSTICS)
 extern uint8_t fm1_cpu1_worker_ustack[0x2000];
 extern uint32_t _fm1_cpu1_worker_ustack_top[];
 
@@ -562,7 +550,7 @@ void fm1_fault_cpu1_context_capture_owned(uint32_t epoch, uint32_t cpu)
     fm1_fault_c1_context_seal_payload(out, flags, stack_words, code_words);
     (void)fault_pc; /* The RAM-code sidecar records this; context binds RETS. */
 }
-#elif FM1_FAULT_C1_CONTEXT_SIDECAR
+#else
 void fm1_fault_cpu1_context_capture_owned(uint32_t epoch, uint32_t cpu)
 { (void)epoch; (void)cpu; }
 #endif

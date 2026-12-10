@@ -33,9 +33,7 @@
 #include "fm1_cc.h"
 #include "fm1_led_levels.h"       /* unified tree: self-contained (as fm1_input.h); platform.c included it first */
 
-#ifndef FM1_INPUT_IDLE
 #define FM1_INPUT_IDLE() ((void)0)
-#endif
 
 #define SMK_SPI2_CON (*(volatile uint32_t *)0x11E00u)
 #define SMK_SPI2_BAUD (*(volatile uint32_t *)0x11E04u)

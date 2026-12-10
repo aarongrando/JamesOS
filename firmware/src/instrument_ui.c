@@ -3364,11 +3364,7 @@ static br_chord_voices_t *br_chord_new(uint32_t key)
 /* Polyphony voices a chord may use: the allocator's, never more than eight. */
 static uint32_t br_smk_chord_voice_limit(void)
 {
-#ifdef BR_POLY_VOICES
-    return BR_POLY_VOICES > 8u ? 8u : BR_POLY_VOICES;
-#else
     return 6u;
-#endif
 }
 /* Chord mode applies to the selected synth track only (not the drum track, not a kit). */
 static uint32_t br_smk_chord_active(void)
@@ -4374,6 +4370,43 @@ static void br_midi_release_all(void)
     }
     br_midi_route_forget_all(&br_midi_routes);
 }
+/* Knobs of a track's other pages and of the shared effects over MIDI CC, as the knob sets them (0..127 each):
+ *   77 FILTER (the track's), 92 DRIVE send, 93 MODULATION send, 94 DELAY send, 91 REVERB send;
+ *   102 LFO 1 RATE, 103 LFO 1 DEPTH, 104 LFO 2 RATE, 105 LFO 2 DEPTH (a rate CC sets the free rate and ends the
+ *   LFO's tempo sync, as the knob does below its synced divisions);
+ *   106 GLOBAL FILTER, 107 GLOBAL LFO RATE, 108 GLOBAL LFO DEPTH: shared, on any channel a track or lane uses.
+ * A track's knobs go to the tracks on the channel, and to the kit when a drum lane is. 1: the CC was one of these. */
+static uint32_t br_midi_cc_knob(uint32_t cc, uint32_t value, uint32_t targets)
+{
+    uint32_t parts = (targets & 7u) | ((targets & BR_MIDI_DRUM_BITS) ? 1u << BR_DRUM_PART : 0u);
+    if (cc == 106u || cc == 107u || cc == 108u) {
+        if (!parts) return 1u;
+        br_master.revision++;
+        if (cc == 106u) br_master.fx.filter = value;
+        else if (cc == 107u) { br_global_lfo_sync_div = 0u; br_master.global_lfo.rate = value; }
+        else br_master.global_lfo.depth = value;
+        RING_PUBLISH(); br_master.revision++;
+        return 1u;
+    }
+    if (cc != 77u && (cc < 91u || cc > 94u) && (cc < 102u || cc > 105u)) return 0u;
+    for (uint32_t p = 0u; p < BR_PARTS; ++p) if (parts & (1u << p)) {
+        br_part_t *t = &br_part[p];
+        t->revision++;
+        if (cc == 77u) t->sound.filter = value;
+        else if (cc == 91u) t->sound.reverb = value;
+        else if (cc == 92u) t->sound.drive = value;
+        else if (cc == 93u) t->fx.mod_mix = value;
+        else if (cc == 94u) t->sound.delay = value;
+        else {
+            uint32_t lfo = (cc - 102u) >> 1;
+            if (cc & 1u) t->mod.lfo[lfo].depth = value;
+            else { br_part_pending[p].lfo_sync[lfo] = 0u; t->mod.lfo[lfo].rate = value; }
+        }
+        RING_PUBLISH(); t->revision++;
+    }
+    return 1u;
+}
+
 static void br_midi(uint8_t status, uint8_t d1, uint8_t d2)
 {
     uint32_t channel = (status & 15u) + 1u, cmd = status & 0xF0u;
@@ -4463,11 +4496,16 @@ static void br_midi(uint8_t status, uint8_t d1, uint8_t d2)
             for (uint32_t p = 0u; p < BR_PARTS; ++p) if (parts & (1u << p)) {
                 br_engine_part_off(p); br_record_note_cancel_part(p, 1u);
             }
-        } else if (d1 == 74u || d1 == 71u || d1 == 7u) {
+        } else if (br_midi_cc_knob(d1, d2, targets)) {
+        } else if (d1 == 74u || d1 == 71u || d1 == 7u || d1 == 75u || d1 == 76u) {
+            /* The HOME knobs: CC 74 TIMBRE, 75 HARMONICS, 71 MORPH, 76 the fourth (a synth track's OSC MIX, the
+             * kit's GATE, where 127 is OPEN); CC 7 the level (a drum lane's, on that lane's channel). */
             for (uint32_t p = 0u; p < BR_SYNTH_PARTS; ++p) if (targets & (1u << p)) {
                 br_part[p].revision++;
                 if (d1 == 74u) br_part[p].sound.timbre = d2;
                 else if (d1 == 71u) br_part[p].sound.color = d2;
+                else if (d1 == 75u) br_part[p].sound.plaits_harmonics = d2;
+                else if (d1 == 76u) br_part[p].sound.plaits_aux = d2;
                 else br_part[p].sound.level = d2;
                 RING_PUBLISH(); br_part[p].revision++;
             }
@@ -4477,6 +4515,8 @@ static void br_midi(uint8_t status, uint8_t d1, uint8_t d2)
                     for (uint32_t lane = 0u; lane < BR_DRUM_LANES; ++lane)
                         if (targets & (1u << (lane + BR_SYNTH_PARTS))) br_part[BR_DRUM_PART].lane_level[lane] = d2;
                 } else if (d1 == 74u) br_part[BR_DRUM_PART].sound.timbre = d2;
+                else if (d1 == 75u) br_part[BR_DRUM_PART].sound.plaits_harmonics = d2;
+                else if (d1 == 76u) br_part[BR_DRUM_PART].sound.gate = d2 >= 127u ? BR_GATE_OPEN : d2;
                 else br_part[BR_DRUM_PART].sound.color = d2;
                 RING_PUBLISH(); br_part[BR_DRUM_PART].revision++;
             }
@@ -8646,11 +8686,6 @@ static void br_intro_frame(void)
                 remaining = run & 15u;
                 if (!remaining) remaining = br_startup_art_rle[offset++];
                 color = br_startup_art_palette[run >> 4];
-#elif BR_STARTUP_ART_SHORT_RUNS
-                uint32_t run = br_startup_art_rle[offset++];
-                remaining = run & 7u;
-                if (!remaining) remaining = br_startup_art_rle[offset++];
-                color = br_startup_art_palette[run >> 3];
 #else
                 remaining = br_startup_art_rle[offset++];
                 color = br_startup_art_palette[br_startup_art_rle[offset++]];

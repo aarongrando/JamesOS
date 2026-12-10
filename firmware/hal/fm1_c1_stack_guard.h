@@ -8,12 +8,8 @@
 #define FM1_C1_STACK_C1_WR_EN_ADDR 0x1EEE34Cu
 #define FM1_C1_STACK_LIMIT_H3_ADDR 0x1EEE28Cu
 #define FM1_C1_STACK_LIMIT_L3_ADDR 0x1EEE2CCu
-#ifndef FM1_C1_STACK_GUARD_MMIO
 #define FM1_C1_STACK_GUARD_MMIO(addr) (*(volatile uint32_t *)(uintptr_t)(addr))
-#endif
-#ifndef FM1_C1_STACK_GUARD_CSYNC
 #define FM1_C1_STACK_GUARD_CSYNC() __asm__ volatile("csync" ::: "memory")
-#endif
 
 /* C1 is held reset at the only install call. Slot 3 is shared, but C0 bit 3
  * must be clear. Never replace an active conflicting range. */

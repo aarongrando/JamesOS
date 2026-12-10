@@ -3,7 +3,9 @@
 
 Two programs from tests/test_overrun_counter.c, each built with -DFM1_DEVELOPMENT_DIAGNOSTICS=1 and =0:
   platform  the actual audio IRQ and counter functions extracted from firmware/src/platform.c, driven
-            with late and over-budget halves through the real render wrapper (fake DMA and app);
+            with late and over-budget halves through the real render wrapper (fake DMA and app); with
+            the overrun count the chord voices' room word carries, as dinghy.c writes it (device-only
+            code, so its argument is taken from the source), which a 0x61 reset must not move;
   protocol  the actual app command handler (dinghy.c with BR_DIAGNOSTIC_TEST, as run_late_drop_protocol.py)
             with the same extracted counter functions in place of stubs: exact reply bytes, and the
             distribution build refuses the development-only commands.
@@ -12,6 +14,7 @@ from pathlib import Path
 import argparse
 import concurrent.futures
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -44,6 +47,17 @@ irq = '\n\n'.join(function(s) for s in (
     'static uint32_t platform_audio_render_half(int32_t *out, uint32_t frames)',
     'void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) */'))
 
+# The overrun count in the chord voices' room word (dinghy.c, FM1_DEVICE only): the audio side lets a
+# chord voice go whenever its low byte moves (br_chord_voice_audit), so it must be a count 0x61 leaves alone.
+dinghy = (root / 'firmware/src/dinghy.c').read_text()
+writes = re.findall(r'br_chord_voice_room\s*=[^=]', dinghy)
+room = re.findall(r'br_chord_voice_room = BR_CHORD_ROOM\(room, ([^,()]+), fm1_ms', dinghy)
+if len(writes) != 1:
+    raise SystemExit('dinghy.c: expected one write of br_chord_voice_room, found %d' % len(writes))
+if len(room) != 1:
+    raise SystemExit('dinghy.c: expected one BR_CHORD_ROOM(room, <overruns>, fm1_ms ...) write, found %d' % len(room))
+room_overruns = room[0].strip()
+
 objects = sorted((root / 'build/host/braids').glob('*.o')) + sorted((root / 'build/host/plaits_reference').glob('*.o'))
 if not objects:
     raise SystemExit('Missing host DSP objects; run tools/build_braids_host.sh first')
@@ -65,6 +79,7 @@ with tempfile.TemporaryDirectory(prefix='fm1-overrun-') as tmp:
         exe = tmp / ('platform-' + level)
         builds.append((exe, ['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wno-unused-variable',
                              '-Wno-unused-function', '-Wno-unused-but-set-variable', '-DOVERRUN_PLATFORM=1',
+                             '-DCHORD_ROOM_OVERRUNS=' + room_overruns,
                              '-DFM1_DEVELOPMENT_DIAGNOSTICS=' + dev, '-I', str(tmp / 'tests'),
                              '-I', str(tmp / 'firmware/hal'), str(tmp / 'tests/test_overrun_counter.c'),
                              '-o', str(exe)]))

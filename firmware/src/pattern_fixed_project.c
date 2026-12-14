@@ -58,7 +58,7 @@ int fm1_fixed_project_valid(const void *p, uint32_t n) {
     if (len < 12 || len > FM1_FIXED_COMPRESSED_MAX || memcmp(b + 4, "PSC\3", 4))
         return 0;
     decoded = get32(b + 8);
-    if (decoded < FM1_PROJECT_HEADER_BYTES + FM1_PROJECT_SESSION || decoded > FM1_PROJECT_MAX)
+    if (decoded < FM1_PROJECT_HEADER_BYTES + FM1_PROJECT_MIN_SESSION || decoded > FM1_PROJECT_MAX)
         return 0;
     for (i = 4 + len; i < n; i++)
         if (b[i] != 0xffu)

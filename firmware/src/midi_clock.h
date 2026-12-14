@@ -15,7 +15,16 @@
  * Pulses with the same frame: a host that held pulses back delivers them
  * together (one USB packet has one receipt time). Each is a pulse and is
  * counted; none but the first has an interval, so they tell nothing about
- * tempo, and a long gap before them was the wait, not a missing pulse. */
+ * tempo, and a long gap before them was the wait, not a missing pulse.
+ * Until the follower has locked since its window began from nothing (start-up,
+ * a lost clock, a failure), a clock in which no pulse after the first came
+ * alone is refused (INVALID) when that window closes, 24 pulses in. Pulses that
+ * come within 1.5 ms of the one before count as together here (a clock sent
+ * twice reaches the TRS input, polled at 2 kHz, one poll apart about two times
+ * in three); single pulses at 300 BPM with 3 ms of jitter are 2.3 ms apart or
+ * more. A clock sent twice or three times is that, jitter or not. So is a host
+ * whose every pulse in that first window came with another, which cannot be
+ * told from it. */
 #include <stdint.h>
 #include <string.h>
 #include "midi_clock_math.h"
@@ -52,8 +61,13 @@ typedef struct {
      * acquisition_group: the pulses that came with the last one (low 7 bits), and bit 7
      *   once any did since acquisition began;
      * counted: 0, or 1 + n when the phase was set at the last pulse's frame from a count
-     *   that already holds n pulses still to arrive with it. */
-    uint8_t window_owed, acquisition_group, counted;
+     *   that already holds n pulses still to arrive with it;
+     * window_packet: the pulses that came together (within 1.5 ms) up to the last one so far,
+     *   at most 255;
+     * window_lone, since the window began from nothing: bit 0 once a pulse other than the
+     *   first came alone, bit 1 while the first pulse's group is the last one, bit 2 once the
+     *   follower has locked (the sent-twice check is off). */
+    uint8_t window_owed, acquisition_group, counted, window_packet, window_lone;
 } fm1_midi_clock_t;
 
 /* The pulses a gap stands for at the period: the nearest whole number, 1..most. Locked, a
@@ -164,6 +178,7 @@ BR_COLD_SIZE static uint32_t fm1_mc_event(fm1_midi_clock_t *c, uint8_t status, u
         c->window_have = 1u; c->window_start = c->window_last = frame;
         c->window_intervals = c->window_ticks = 0u;
         c->window_owed = 0u;
+        c->window_packet = 1u; c->window_lone = 2u;
     } else {
         uint64_t window_period;
         uint32_t elapsed_ticks = 1u;
@@ -171,6 +186,12 @@ BR_COLD_SIZE static uint32_t fm1_mc_event(fm1_midi_clock_t *c, uint8_t status, u
         same = frame == c->window_last;
         raw_elapsed = frame - c->window_last;
         c->window_last = frame;
+        if (raw_elapsed <= (uint64_t)c->sample_rate * 3u / 2000u) {
+            if (c->window_packet < 255u) ++c->window_packet;
+        } else {
+            if (c->window_packet == 1u && !(c->window_lone & 2u)) c->window_lone |= 1u;
+            c->window_lone &= (uint8_t)~2u; c->window_packet = 1u;
+        }
         if (same) {
             /* Delivered with the pulse before it. If that pulse's gap was
              * taken to stand for missed clocks, this is one of them. */
@@ -208,6 +229,15 @@ BR_COLD_SIZE static uint32_t fm1_mc_event(fm1_midi_clock_t *c, uint8_t status, u
         if (++c->window_intervals == 24u || c->window_ticks > 255u - FM1_MC_LOCKED_GAP_PULSES) {
             /* window_ticks is never 0 here: an interval adds none only after one that added two or more. */
             window_period = fm1_clock_div64((frame - c->window_start) << 16, c->window_ticks ? c->window_ticks : 1u, 0);
+            /* Not locked since the window began from nothing, and no pulse after the first came
+             * alone: a clock sent twice or three times, or a host that cannot be told from one
+             * (see the top of this file). Refuse it rather than follow two or three times its
+             * tempo. Only the first window after start-up, a lost clock or a refusal can get
+             * here: the lock comes no sooner than its close. */
+            if (!c->locked && !(c->window_lone & 5u)) {
+                c->window_have = 0u; c->window_good = 0u;
+                return result | FM1_MC_INVALID;
+            }
             if (window_period >= (uint64_t)(c->min_period - c->min_period / 25u) * 65536u &&
                 window_period <= (uint64_t)(c->max_period + c->max_period / 25u) * 65536u) {
                 /* Endpoints can move a little outside the supported range
@@ -259,7 +289,7 @@ BR_COLD_SIZE static uint32_t fm1_mc_event(fm1_midi_clock_t *c, uint8_t status, u
                         if (!c->intervals) c->intervals = 1u;
                         c->phase_adjust_q16 = 0;
                         c->locked = 1u; c->lost = 0u; result |= FM1_MC_LOCKED;
-                        c->window_good = 0u;
+                        c->window_good = 0u; c->window_lone |= 4u;
                     } else {
                         c->window_candidate_q16 = window_period;
                         c->window_good = 1u;

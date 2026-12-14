@@ -20,9 +20,17 @@ static int valid(const br_pattern_bank *b) {
     for(i=0;i<FM1_PATTERN_COUNT;i++) {
         size_t o=b->offset[i], n=b->length[i];
         if(!n) { if(i!=b->active && (b->used&(1u<<i))) return 0; continue; }
-        if(!(b->used&(1u<<i)) || o>b->size || n>b->size-o || sum>b->size-n) return 0;
-        for(j=0;j<i;j++) if(b->length[j] && o<b->offset[j]+b->length[j] && b->offset[j]<o+n) return 0;
-        sum+=n;
+        if(!(b->used&(1u<<i)) || o>b->size || n>b->size-o) return 0;
+        /* A shared record must be the exact same interval. Count its bytes
+         * only once. Earlier intervals have already passed the bounds check. */
+        for(j=0;j<i;j++) if(b->length[j]) {
+            if(o==b->offset[j] && n==b->length[j]) break;
+            if(o<b->offset[j]+b->length[j] && b->offset[j]<o+n) return 0;
+        }
+        if(j==i) {
+            if(sum>b->size-n) return 0;
+            sum+=n;
+        }
     }
     if(b->clip_length) {
         size_t o=b->clip_offset, n=b->clip_length;
@@ -65,25 +73,47 @@ static int unpack(const br_pattern_bank *b, unsigned slot, br_pattern_snapshot *
     return fm1_pattern_codec_decode(b->arena+b->offset[slot],b->length[slot],
              (uint8_t *)dst,sizeof *dst)==FM1_CODEC_OK?BR_BANK_OK:BR_BANK_CORRUPT;
 }
-static int fits(const br_pattern_bank *b, unsigned slot, size_t n) {
-    return n<=b->capacity-(b->size-b->length[slot]);
+/* No reference counters. The eleven slots are the complete ownership list.
+ * The clipboard owns a separate record and never matches a slot. */
+static size_t matching(const br_pattern_bank *b, const uint8_t *data, size_t n) {
+    for(unsigned i=0;i<FM1_PATTERN_COUNT;i++)
+        if(b->length[i]==n && !memcmp(b->arena+b->offset[i],data,n)) return b->offset[i];
+    return b->size;
 }
-/* The decoded target becomes the active live snapshot and its old encoded
- * copy can be reclaimed when the outgoing snapshot is committed. */
-static int fits_switch(const br_pattern_bank *b,unsigned target,size_t n) {
-    return n<=b->capacity-(b->size-b->length[b->active]-b->length[target]);
+static size_t released(const br_pattern_bank *b, unsigned slot, unsigned ignore) {
+    if(!b->length[slot]) return 0;
+    for(unsigned i=0;i<FM1_PATTERN_COUNT;i++)
+        if(i!=slot && i!=ignore && b->length[i] && b->offset[i]==b->offset[slot]) return 0;
+    return b->length[slot];
+}
+/* A switch drops the staged target, then replaces outgoing live. Account
+ * for both removals in that order, even if they share a physical record.
+ * For a single replacement pass the same slot twice. A reservation cannot
+ * count on a future match, since live may still change before commit. */
+static int fits(const br_pattern_bank *b, unsigned slot, unsigned drop,
+                const uint8_t *data, size_t n, size_t limit) {
+    size_t saved=released(b,slot,drop);
+    if(drop!=slot) saved+=released(b,drop,drop);
+    size_t rest=b->size-saved;
+    return n<=saved || (rest<=limit && n<=limit-rest) || (data && matching(b,data,n)<b->size);
 }
 /* Caller has checked all capacity and validation; this cannot fail. */
 static void replace(br_pattern_bank *b, unsigned slot, const uint8_t *data, size_t n) {
-    size_t old=b->length[slot], off=b->offset[slot]; unsigned i;
+    size_t old=released(b,slot,slot), off=b->offset[slot]; unsigned i;
+    b->length[slot]=0;
     if(old) {
         memmove(b->arena+off,b->arena+off+old,b->size-off-old);
         b->size-=old;
-        for(i=0;i<FM1_PATTERN_COUNT;i++) if(i!=slot && b->length[i] && b->offset[i]>off) b->offset[i]-=old;
+        for(i=0;i<FM1_PATTERN_COUNT;i++) if(b->length[i] && b->offset[i]>off) b->offset[i]-=old;
         if(b->clip_length && b->clip_offset>off) b->clip_offset-=old;
     }
-    b->offset[slot]=b->size; b->length[slot]=n;
-    memcpy(b->arena+b->size,data,n); b->size+=n; b->used|=(uint16_t)(1u<<slot);
+    if(!n) return;
+    off=matching(b,data,n);
+    if(off==b->size) {
+        memcpy(b->arena+off,data,n);
+        b->size+=n;
+    }
+    b->offset[slot]=off; b->length[slot]=n; b->used|=(uint16_t)(1u<<slot);
 }
 #define BR_BANK_WORST (sizeof(br_pattern_snapshot)+(sizeof(br_pattern_snapshot)+63u)/64u+12u)
 int br_pattern_bank_prepare(br_pattern_bank *b, unsigned target,
@@ -99,7 +129,7 @@ int br_pattern_bank_prepare(br_pattern_bank *b, unsigned target,
        intersects(b->arena,b->capacity,live,sizeof *live) ||
        intersects(b->arena,b->capacity,work,sizeof *work) ||
        intersects(b,sizeof *b,live,sizeof *live) || intersects(b,sizeof *b,work,sizeof *work)) return BR_BANK_INVALID;
-    if(encoded_capacity<worst || !fits_switch(b,target,worst)) return BR_BANK_FULL;
+    if(encoded_capacity<worst || !fits(b,b->active,target,NULL,worst,b->capacity)) return BR_BANK_FULL;
     if(b->used&(1u<<target)) {
         int r=unpack(b,target,work); if(r!=BR_BANK_OK) return r;
     } else memcpy(work,live,sizeof *work);
@@ -115,7 +145,7 @@ int br_pattern_bank_commit(br_pattern_bank *b, br_pattern_snapshot *live,
     if(!valid(b) || !b->reserved || !buffers(b,live,work,encoded,cap)) return BR_BANK_INVALID;
     r=pack(live,encoded,cap,&n); if(r!=BR_BANK_OK) return r;
     target=b->reserved_target;
-    if(!fits_switch(b,target,n)) return BR_BANK_FULL;
+    if(!fits(b,b->active,target,encoded,n,b->capacity)) return BR_BANK_FULL;
     /* The target is already staged and the only remaining operations cannot
      * fail. Do not release its bytes at prepare: cancel must be lossless. */
     if(b->length[target]) replace(b,target,encoded,0u);
@@ -129,7 +159,7 @@ int br_pattern_bank_select(br_pattern_bank *b, unsigned target, br_pattern_snaps
     if(!valid(b) || b->reserved || target>=FM1_PATTERN_COUNT || !buffers(b,live,work,encoded,cap)) return BR_BANK_INVALID;
     active=b->active; if(target==active) return BR_BANK_OK;
     r=pack(live,encoded,cap,&n); if(r!=BR_BANK_OK) return r;
-    if(!fits_switch(b,target,n)) return BR_BANK_FULL;
+    if(!fits(b,b->active,target,encoded,n,b->capacity)) return BR_BANK_FULL;
     if(b->used&(1u<<target)) { r=unpack(b,target,work); if(r!=BR_BANK_OK) return r; }
     else memcpy(work,live,sizeof *work);
     if(b->length[target]) replace(b,target,encoded,0u);
@@ -152,7 +182,7 @@ int br_pattern_bank_paste(br_pattern_bank *b, unsigned dest, br_pattern_snapshot
     if(!valid(b) || b->reserved || dest>=FM1_PATTERN_COUNT || !buffers(b,live,clipboard,encoded,cap)) return BR_BANK_INVALID;
     if(dest==b->active) { memcpy(live,clipboard,sizeof *live); return BR_BANK_OK; }
     r=pack(clipboard,encoded,cap,&n); if(r!=BR_BANK_OK) return r;
-    if(!fits(b,dest,n)) return BR_BANK_FULL;
+    if(!fits(b,dest,dest,encoded,n,b->capacity)) return BR_BANK_FULL;
     replace(b,dest,encoded,n); return BR_BANK_OK;
 }
 size_t br_pattern_bank_stored_limit(const br_pattern_bank *b) {
@@ -160,14 +190,13 @@ size_t br_pattern_bank_stored_limit(const br_pattern_bank *b) {
 }
 int br_pattern_bank_store(br_pattern_bank *b, unsigned dest, const br_pattern_snapshot *s,
     uint8_t *encoded, size_t cap) {
-    size_t n, rest, limit; int r;
+    size_t n; int r;
     if(!valid(b) || b->reserved || dest>=FM1_PATTERN_COUNT || dest==b->active || !s || !encoded || !cap ||
        intersects(s,sizeof *s,encoded,cap) || intersects(b->arena,b->capacity,s,sizeof *s) ||
        intersects(b->arena,b->capacity,encoded,cap) || intersects(b,sizeof *b,s,sizeof *s) ||
        intersects(b,sizeof *b,encoded,cap)) return BR_BANK_INVALID;
     r=pack(s,encoded,cap,&n); if(r!=BR_BANK_OK) return r;
-    rest=b->size-b->length[dest]; limit=br_pattern_bank_stored_limit(b);
-    if(n>b->length[dest] && (rest>limit || n>limit-rest)) return BR_BANK_FULL;
+    if(!fits(b,dest,dest,encoded,n,br_pattern_bank_stored_limit(b))) return BR_BANK_FULL;
     replace(b,dest,encoded,n); return BR_BANK_OK;
 }
 
@@ -201,6 +230,6 @@ int br_pattern_bank_clip_paste(br_pattern_bank *b, unsigned target,
         (uint8_t *)work,sizeof *work)!=FM1_CODEC_OK) return BR_BANK_CORRUPT;
     if(target==b->active) { memcpy(live,work,sizeof *live); return BR_BANK_OK; }
     r=pack(work,encoded,cap,&n); if(r!=BR_BANK_OK) return r;
-    if(!fits(b,target,n)) return BR_BANK_FULL;
+    if(!fits(b,target,target,encoded,n,b->capacity)) return BR_BANK_FULL;
     replace(b,target,encoded,n); return BR_BANK_OK;
 }

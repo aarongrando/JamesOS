@@ -45,7 +45,7 @@ int main(void)
     setup(); br_swing = 0u; br_seq_synth_micro[0][0] = 3;
     render();
     uint32_t slot = 0u;
-    while (slot < BR_SEQ_EVENT_SLOTS && !br_micro_event[0][slot].active) ++slot;
+    while (slot < BR_SEQ_EVENT_SLOTS && !(br_micro_active[0] & (1u << slot))) ++slot;
     assert(slot < BR_SEQ_EVENT_SLOTS);
     assert(br_micro_event[0][slot].clock_base_duration == 6000u);
     uint32_t before = br_seq_frames[0];

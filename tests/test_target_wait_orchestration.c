@@ -13,7 +13,6 @@
 #define TEST_BLOCK FM1_AUDIO_HALF_FRAMES
 #endif
 #define BR_BLOCK TEST_BLOCK
-#define BR_AUDIO_FUSION_FIXED_PLAN 1
 #define BR_AUDIO_C1_LATE_OWNER_KNOWN owner_known
 /* instrument_audio.c's owner-known condition is (BR_AUDIO_FUSION_JOB_TIMING_DIAG ||
  * BR_AUDIO_FUSION_EWMA_SCHEDULER). With BR_POLY_SUPPORT (every SMK-37 build, any polyphony

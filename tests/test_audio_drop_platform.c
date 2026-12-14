@@ -37,6 +37,7 @@ static volatile uint32_t fm1_audio_tail_last_half_duration, fm1_audio_tail_max_h
 static volatile uint32_t fm1_audio_tail_valid_halves;
 
 static uint32_t fault, app_result, app_commit, app_fault, app_calls, contained_latched;
+static const int32_t *app_samples;
 static uint32_t fake_tick, app_ticks, free_half, toggle_half_on_ack;
 static uint32_t pending, ack_count, uac_start_count, commit_count, uac_tap_count;
 static uint32_t deadline_sets, deadline_clears, irq_seals, trace_seals, drum_seals;
@@ -106,7 +107,7 @@ static uint32_t app_audio(int32_t *out, uint32_t frames)
     ++app_calls;
     for (uint32_t i = 0u; i < 2u * frames; ++i) {
         assert(out[i] == 0); /* wrapper's existing preclear */
-        out[i] = (int32_t)(100u + i); /* canary against later writes */
+        out[i] = app_samples ? app_samples[i] : (int32_t)(100u + i); /* canary against later writes */
     }
     fake_tick += app_ticks;
     if (app_commit) {
@@ -316,6 +317,20 @@ int main(void)
     assert(commit_count == commits_before && uac_tap_count == taps_before);
     assert_canary(0u, 0u, 0u);
     CLOCK_EXPECT(9u, 5u);
+
+    /* Exercise a partial group at the end, with both signs and guards. */
+    const int32_t samples[] = { 1, -1, 0, 32767, -32767, 42, -42, -8192, INT32_MAX, INT32_MIN };
+    fault = app_fault = 0u;
+    app_commit = 1u;
+    app_result = FM1_AUDIO_RENDER_OK;
+    app_samples = samples;
+    for (uint32_t frames = 0u; frames <= 5u; ++frames) {
+        for (uint32_t i = 0u; i < 2u * HALF_WORDS; ++i) abuf[i] = 999;
+        assert(platform_audio_render_half(abuf + 1, frames) == FM1_AUDIO_RENDER_OK);
+        assert(abuf[0] == 999 && abuf[1u + 2u * frames] == 999);
+        for (uint32_t i = 0u; i < 2u * frames; ++i)
+            assert((uint32_t)abuf[1u + i] == (uint32_t)samples[i] * 128u);
+    }
 #if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
     puts("PASS: following a MIDI clock, dropped blocks and resync repeats keep the clock anchor; faults end it");
 #endif

@@ -1252,8 +1252,16 @@ static void t_save(void)
           "quantize and arp field (%u cells, %u fields differ; %s)", cells, fields, br_ui.message);
     /* SAVE while playing stops the transport and saves (owner, 28 Nov 2026). */
     tap_btn(BTN_PLAY); run_ms(50); host_store[0] = 0; tap_btn(BTN_SAVE); run_ms(100);
-    run_ms(2000);
-    CHECK(!br_playing && host_store[0] != 0u, "SAVE while playing stops and saves: \"%s\"", br_ui.message);
+    CHECK(!br_playing && (br_save_pending || host_store[0]), "SAVE stops playback and accepts the request");
+    /* The FM-1 starts with tape delay and reverb. Wait only while the
+     * effects are ringing, then require the next foreground poll to save. */
+    uint32_t waited = 100u;
+    while (br_save_pending && (!br_engine_quiet() || !br_fx_quiet()) && waited < 6000u) {
+        run_ms(10); waited += 10u;
+    }
+    run_ms(20);
+    CHECK(!br_playing && !br_save_pending && host_store[0] != 0u,
+          "SAVE finishes after the tail (%u ms): \"%s\"", waited, br_ui.message);
     NOTE("not persisted: insertion defaults (KNOB values on the grid), cursor/bank, REC/ARP/HOLD state, fill");
 }
 

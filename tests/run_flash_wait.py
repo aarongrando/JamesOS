@@ -65,6 +65,20 @@ def main():
                            cwd=ROOT, env=env, check=True)
             print(f'--- {name}', flush=True)
             subprocess.run([str(exe)], cwd=ROOT, check=True)
+        # Isolated reference only. An accidental device compile must fail,
+        # even when host fixture definitions are present.
+        flags = ['-DFM1_PAIR_STREAM_HOST_TEST=1', '-DFM1_SAVE_SLICES_FIXTURE=1']
+        model = 'tests/fixtures/save_slices.c'
+        target = subprocess.run([*CC, *flags, '-DFM1_DEVICE=1', '-fsyntax-only', model],
+                                cwd=ROOT, env=env, text=True, capture_output=True)
+        if target.returncode == 0 or 'require an isolated host fixture' not in target.stderr:
+            raise RuntimeError('save slices must reject device compilation')
+        for compact in (0, 1):
+            exe = d / f'save-slices-{compact}'
+            subprocess.run([*CC, *flags, f'-DFM1_SLICES_COMPACT={compact}', model,
+                            'firmware/src/pattern_pair_stream.c', 'tests/test_save_slices.c',
+                            '-o', str(exe)], cwd=ROOT, env=env, check=True)
+            subprocess.run([str(exe)], cwd=ROOT, check=True)
     print('flash wait: all checks passed (FM-1 units + callers, SMK-37 Pro units)')
 
 

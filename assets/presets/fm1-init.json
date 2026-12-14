@@ -1,0 +1,12 @@
+{
+  "name": "ANALOG VCF",
+  "engine": "ANALOG VCF",
+  "sound": [63, 64, 64],
+  "filter": [127, 0],
+  "envelope": [5, 71, 110, 49],
+  "effects": [9, 24, 0],
+  "lfo": [0, 0, 0],
+  "mod_envelope": [2, 48, 71],
+  "aux": 32,
+  "voice_mode": "POLY"
+}

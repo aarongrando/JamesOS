@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 import subprocess
+import sys
 import host_target                      # product selection: BR_HOST_TARGET / --target
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +29,7 @@ def main():
     if args.target and args.target != host_target.target():
         FLAGS[:] = [f for f in FLAGS if f not in host_target.product_flags()]
         FLAGS.extend(host_target.activate(args.target))
+    subprocess.run([sys.executable, 'tools/gen_bank.py', '--check'], cwd=ROOT, check=True)
     out = ROOT / 'build/bank-test'
     out.mkdir(parents=True, exist_ok=True)
     with (out / 'compile.log').open('w') as log:

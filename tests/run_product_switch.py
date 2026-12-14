@@ -14,8 +14,8 @@ command-line BR_POLY_SUPPORT, BR_POLY_SIZE_CONSTRAINED or BR_POLY_COLD.
 
 build.py --print-config: each target resolves to its product define, identity, slot, layout and
 paths; the WP0 reference build commands predict the reference build-settings.json
-(tests/baselines/build-settings-*.json), with the later
-project transfer SHA-256 source added, on every key that does not depend on the build output
+(tests/baselines/build-settings-*.json), adjusted for project transfer, deletion, Plaits
+and LLVM size options, on every key that does not depend on the build output
 (FM-1: the reference was cut before polyphony, so its polyphony keys and the one unit polyphony
 compiles for size are allowed for);
 a wrong-prefix identity is refused. Interface: HD (-DBR_UI_HD=1, "ui_hd": true, plain output
@@ -76,13 +76,13 @@ def expect_error(defines, message):
 FM1_VALUES = {'BR_PRODUCT_FM1': 1, 'BR_PRODUCT_SMK37': 0, 'BR_PRODUCT_PLAY_KEYS': '27u', 'BR_PRODUCT_APP_SLOT': '0x8DFBCu',
               'BR_PRODUCT_APP_WINDOW_END': '0x93000u', 'BR_PRODUCT_SETTINGS_MAGIC': '0x59474E44u', 'BR_CAP_PADS': 0,
               'BR_CAP_FADERS': 0, 'BR_CAP_WHEELS': 0, 'BR_CAP_VELOCITY': 0, 'BR_CAP_DIN_MIDI': 1,
-              'BR_CAP_SUPPLY396': 1, 'BR_CAP_POLY': 1, 'BR_POLY_SCHEDULER': 1, 'BR_POLY_SUPPORT': 1,
+              'BR_CAP_POLY': 1, 'BR_POLY_SCHEDULER': 1, 'BR_POLY_SUPPORT': 1,
               'BR_POLY_SIZE_CONSTRAINED': 1,
               'sizeof BR_PRODUCT_NAME': 5, 'sizeof BR_PRODUCT_LOADER_IDENTITY': len('ota-FM-1_904') + 1}
 SMK_VALUES = {'BR_PRODUCT_FM1': 0, 'BR_PRODUCT_SMK37': 1, 'BR_PRODUCT_PLAY_KEYS': '37u', 'BR_PRODUCT_APP_SLOT': '0x97400u',
               'BR_PRODUCT_APP_WINDOW_END': '0x9D000u', 'BR_PRODUCT_SETTINGS_MAGIC': '0x4B534F4Au', 'BR_CAP_PADS': 1,
               'BR_CAP_FADERS': 1, 'BR_CAP_WHEELS': 1, 'BR_CAP_VELOCITY': 1, 'BR_CAP_DIN_MIDI': 0,
-              'BR_CAP_SUPPLY396': 1, 'BR_POLY_SUPPORT': 1, 'BR_POLY_SIZE_CONSTRAINED': 0,
+              'BR_POLY_SUPPORT': 1, 'BR_POLY_SIZE_CONSTRAINED': 0,
               'sizeof BR_PRODUCT_NAME': 11, 'sizeof BR_PRODUCT_LOADER_IDENTITY': len('ota-SMK-37 Pro_9260001') + 1}
 # FM-1 with polyphony: the engine switch, the support code and the size-constrained mode
 FM1_POLY = {'BR_PRODUCT_FM1': 1, 'BR_CAP_POLY': 1, 'BR_POLY_SCHEDULER': 1, 'BR_POLY_SUPPORT': 1,
@@ -99,6 +99,9 @@ def header_checks():
     expect_values([], dict(FM1_VALUES, **COLD_SET))
     expect_values(['-DBR_PRODUCT=BR_PRODUCT_ID_FM1'], FM1_VALUES)
     expect_values(['-DBR_PRODUCT=1'], {'BR_PRODUCT_FM1': 1})
+    expect_values(['-DBR_INSTRUMENT_BUILD=1'], {'FM1_SIX_OP_PACK_BANKS': 1})
+    expect_values([SMK, '-DBR_INSTRUMENT_BUILD=1'], {'FM1_SIX_OP_PACK_BANKS': 0})
+    expect_values(['-DBR_INSTRUMENT_BUILD=1', '-DFM1_SIX_OP_PACK_BANKS=0'], {'FM1_SIX_OP_PACK_BANKS': 0})
     # asking for polyphony, by either name, is accepted and changes nothing
     expect_values(['-DBR_CAP_POLY=1'], dict(FM1_POLY, **COLD_SET))
     expect_values(['-DBR_PRODUCT=BR_PRODUCT_ID_FM1', '-DBR_CAP_POLY=1'], FM1_POLY)
@@ -126,6 +129,10 @@ def header_checks():
     for cap in ('PADS', 'FADERS', 'WHEELS', 'VELOCITY', 'DIN_MIDI', 'SUPPLY396'):
         for v in ('0', '1'):
             expect_error([f'-DBR_CAP_{cap}={v}'], 'do not define BR_CAP_*')
+    # the screen reader is part of every build (its switch was removed, Dec 2026)
+    for prod in ([], [SMK]):
+        for v in ('0', '1'):
+            expect_error(prod + [f'-DBR_CAP_READER={v}'], 'do not define BR_CAP_READER')
     expect_error([SMK, '-DBR_CAP_DIN_MIDI=1'], 'do not define BR_CAP_*')
     for flag in ('-DBR_PRODUCT_FM1=1', '-DBR_PRODUCT_SMK37=1', '-DBR_PRODUCT_SMK37=0'):
         expect_error([flag], 'select the product with -DBR_PRODUCT')
@@ -272,14 +279,20 @@ def build_py_checks():
               'build.py --target smk37 --pattern-device-candidate: poly on (-DBR_CAP_POLY=1)')
     poly_checks()
     ui_checks()
+    # a switch collapsed out of the source is refused as a --define; a kept bench switch is not
+    for define in ('BR_SEQ_2X8=0', 'BR_CAP_READER=0', 'BR_FILTER_LADDER'):
+        rc, out, err = build_py('--define', define)
+        check(rc == 2 and 'this switch was removed from the source' in err and not out,
+              f'build.py --define {define}: a removed switch is refused')
+    rc, _, err = build_py('--define', 'BR_IDLE_STAGE_TICKS=1')
+    check(rc == 0, f'build.py --define BR_IDLE_STAGE_TICKS=1: the kept profiler switch is accepted\n{err}')
     for target, bad in (('fm1', 'SMK-37 Pro_9260012'), ('smk37', 'FM-1_9262153'), ('fm1', 'FM-2_1'),
                         ('smk37', 'SMK-37_1'), (None, 'SMK-37 Pro_1')):
         args = (['--target', target] if target else []) + ['--product', bad]
         rc, out, err = build_py(*args)
         check(rc == 2 and '--product must be' in err and not out,
               f'build.py {" ".join(args)}: wrong-prefix identity refused')
-    # The WP0 reference commands predict the reference build-settings.json,
-    # with the project transfer SHA-256 source added since those builds.
+    # Apply the known changes since WP0 to the original reference settings.
     # FM-1_9262153 was cut before polyphony: today's build adds the polyphony keys (allowed below).
     refs = (('fm1', ['--product', 'FM-1_9262153', '--ui-hd'], 'build-settings-fm1-2153.json',
              {'polyphony', 'poly_size_os_sources'}),
@@ -296,6 +309,25 @@ def build_py_checks():
         want['per_source_optimization'].update({'src/project_delete_gate.c': 'Oz', 'src/project_delete_protocol.c': 'Oz'})
         # The kit interface moved out of the Plaits package's directory (firmware/plaits is a submodule).
         want['per_source_optimization']['plaits_kit/plaits_kit_c_api.cc'] = want['per_source_optimization'].pop('plaits/plaits_kit_c_api.cc')
+        # Plaits 1372e5c moved these six units back to the DSP optimization level.
+        for unit in ('engine/string_engine', 'engine/particle_engine', 'engine/swarm_engine',
+                     'engine2/chiptune_engine', 'engine2/wave_terrain_engine', 'speech/sam_speech_synth'):
+            path = f'upstream/plaits/dsp/{unit}.cc'
+            for field in ('allowlist', 'selected_sources'):
+                want['plaits_cold_tu_os'][field].remove(path)
+            want['per_source_optimization']['plaits/' + path] = 'O3'
+        # Without a selected compiler --print-config reports the reference flags.
+        tc = os.environ.get('JIELI_TOOLCHAIN')
+        llvm = tc and (Path(tc) / 'PI32V2_LLVM').is_file()
+        if llvm:
+            want['toolchain'] = (Path(tc) / 'PI32V2_LLVM').read_text().strip()
+            want['llvm_units'] = 'all'
+            want['llvm_tu_flags'] = os.environ.get('FM1_LLVM_TU_FLAGS', '')
+        fm1_llvm = name == 'fm1' and llvm
+        want['dinghy_and_pattern_size_flags'] = (
+            ['-mllvm', '-enable-machine-outliner=always', '-mllvm', '-outliner-benefit-threshold=10']
+            if fm1_llvm else [])
+        want['app_size_link_flags'] = ['--icf=safe'] if fm1_llvm else []
         got, pending = c['build_settings'], {p.split('.')[0] for p in c['build_settings_pending']}
         # Polyphony on the FM-1 compiles its size-constrained units at -Os; the reference predates it.
         for unit in got.get('poly_size_os_sources', ()):
@@ -314,7 +346,7 @@ def build_py_checks():
         extra = sorted(set(got) - set(want) - extra_ok -
                        {'product_identity', 'app_version', 'requested_defines', 'compiler_flags', 'sdk_required_sha256'})
         check(not differ and not missing and not extra,
-              f'{name}: predicted build-settings.json equals {ref} plus transfer source on {len(same)} keys '
+              f'{name}: predicted build-settings.json matches adjusted {ref} on {len(same)} keys '
               f'(build-output keys not compared: {", ".join(sorted(pending))})'
               + (f'\n  differ {differ} missing {missing} extra {extra}' if differ or missing or extra else ''))
     c = config('--pattern-device-candidate', '--app-opt', 'Oz', '--diagnostics', 'distribution',

@@ -141,7 +141,7 @@ static void icon_grab(unsigned k, uint16_t *out)       /* the 34 x 32 tile */
 {
     for (unsigned y = 0; y < 32u; ++y) memcpy(out + y * 34u, fb + (ICON_Y + y) * 240u + ICON_X(k), 34u * 2u);
 }
-static unsigned icon_leak(unsigned k)                  /* canvas pixels beside the tile (rows 0..31) that are not background */
+static unsigned icon_margin_errors(unsigned k)
 {
     unsigned n = 0;
     for (unsigned y = 0; y < 32u; ++y)       /* (rows 32 and below hold the value and label text) */
@@ -161,7 +161,7 @@ static void icon_test(void)
     for (unsigned i = 0; i < 5u; ++i) {
         br_arr.bars = (uint8_t)bars[i]; quiet(); settle(150);
         icon_grab(1u, pic[i]);
-        CHECK(icon_leak(1u) == 0u);
+        CHECK(icon_margin_errors(1u) == 0u);
         for (unsigned j = 0; j < i; ++j) CHECK(memcmp(pic[i], pic[j], sizeof pic[i]));
         { char name[16]; snprintf(name, sizeof name, "icon-bars-%u", bars[i]); shot(name); }
     }
@@ -172,7 +172,7 @@ static void icon_test(void)
             quiet(); settle(150);
             icon_grab(k, pic[st]);
             shot(k == 2u ? (st ? "icon-loop-on" : "icon-loop-off") : (st ? "icon-perform-arrange" : "icon-perform-pattern"));
-            CHECK(icon_leak(k) == 0u);
+            CHECK(icon_margin_errors(k) == 0u);
         }
         CHECK(memcmp(pic[0], pic[1], sizeof pic[0]));
     }

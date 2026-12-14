@@ -8,6 +8,24 @@
 #define FM1_PROJECT_SESSION 3584u
 #define FM1_PROJECT_HEADER_BYTES 24u
 #define FM1_PROJECT_ENVELOPE_VERSION 7u
+/* Version 8 omits only the 3008-byte PATTERN payload. Its four-byte section
+ * header stays in the session prefix. Ordinary saves still produce version 7. */
+#define FM1_PROJECT_COMPACT_VERSION 8u
+#if defined(FM1_DEVICE) && (!defined(FM1_PROJECT_COMPACT_WRITES) || !FM1_PROJECT_COMPACT_WRITES)
+#define FM1_PROJECT_CAN_WRITE_COMPACT 0
+#else
+#define FM1_PROJECT_CAN_WRITE_COMPACT 1
+#endif
+#define FM1_V8_SESSION_PREFIX 576u
+#define FM1_PROJECT_MIN_SESSION FM1_V8_SESSION_PREFIX
+/* Fill PATTERN from a contiguous snapshot before session range checks. */
+int fm1_project_pattern_pack(const br_pattern_snapshot *, uint8_t session[FM1_PROJECT_SESSION]);
+/* Serialize one PATTERN block from the snapshot split across two loans.
+ * The first FM1_PROJECT_SESSION bytes are in head, the remainder in tail.
+ * Return the completed block for the caller to apply session range rules. */
+#define FM1_PROJECT_PATTERN_BLOCKS 11u
+uint8_t *fm1_project_pattern_block(const uint8_t *head, const uint8_t *tail,
+                                   unsigned block, uint8_t session[FM1_PROJECT_SESSION]);
 #define FM1_PROJECT_ARRANGEMENT FM1_SONG_RECORD_BYTES
 /* Version 5 (no arrangement) is read with an empty arrangement, version 6 with
  * no per-block settings; both are saved back as version 7. Set when a decoder met an older project envelope (FMP1 version
@@ -34,6 +52,7 @@ typedef struct {
     br_pattern_snapshot *pattern;
     br_pattern_bank bank;
     fm1_pattern_song song;
+    uint8_t decoded_version; /* Valid only after a successful decode. */
 } fm1_project_work;
 int fm1_project_encode(const uint8_t session[FM1_PROJECT_SESSION], const br_pattern_bank *,
                        const br_pattern_snapshot *, const fm1_pattern_song *,
@@ -52,12 +71,21 @@ typedef struct {
     const br_pattern_snapshot *live;
     fm1_project_work *work;
     uint8_t header[FM1_PROJECT_HEADER_BYTES], arrangement[FM1_PROJECT_ARRANGEMENT];
-    uint32_t offset[11], length[11], total;
+    uint32_t offset[11], total;
+    uint16_t length[11]; /* Each pattern is bounded by FM1_PROJECT_RECORD_MAX. */
+    uint16_t direct; /* Inactive bank records identical to the canonical encoder output. RAM only. */
 } fm1_project_source;
 int fm1_project_source_init(fm1_project_source *, const uint8_t *, const br_pattern_bank *,
                             const br_pattern_snapshot *, const fm1_pattern_song *,
                             fm1_project_session_valid, void *, fm1_project_work *);
+/* Explicit conversion only. Version 8 rejects a session whose final PATTERN
+ * section cannot be reconstructed byte for byte. Callers can keep v7 instead. */
+int fm1_project_source_init_version(fm1_project_source *, const uint8_t *, const br_pattern_bank *,
+                                    const br_pattern_snapshot *, const fm1_pattern_song *,
+                                    fm1_project_session_valid, void *, fm1_project_work *, unsigned);
 int fm1_project_source_read(void *, uint32_t, void *, uint32_t);
+/* Required staging bytes for an initialized, immutable source. */
+size_t fm1_project_source_inactive_size(const fm1_project_source *);
 int fm1_project_decode_stream(fm1_project_read_fn, void *, uint32_t, fm1_project_session_valid,
                               void *, fm1_project_work *, uint8_t *, br_pattern_bank *, uint8_t *,
                               size_t, br_pattern_snapshot *, fm1_pattern_song *);

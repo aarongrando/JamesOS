@@ -90,12 +90,10 @@ static inline uint32_t fm1_cpu1_stack_march_ranges_safe(
 
 #define FM1_CPU1_STACK_MARCH_STORE(address, value) (*(address) = (uint8_t)(value))
 #define FM1_CPU1_STACK_MARCH_LOAD(address) (*(address))
-#ifndef FM1_CPU1_STACK_MARCH_BARRIER
 #if defined(FM1_DEVICE)
 #define FM1_CPU1_STACK_MARCH_BARRIER() __asm__ volatile("csync" ::: "memory")
 #else
 #define FM1_CPU1_STACK_MARCH_BARRIER() __sync_synchronize()
-#endif
 #endif
 
 static inline uint32_t fm1_cpu1_stack_march_pattern(uintptr_t word_address,

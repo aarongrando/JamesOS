@@ -58,9 +58,45 @@ static uint32_t voice_with(uint32_t part, uint32_t note)
 static void start(void) { br_chord_voice_room = 7u; energy = 0.0; tap(BTN_PLAY); assert(br_playing); }   /* the room the device foreground would give */
 static void stop(void) { tap(BTN_PLAY); assert(!br_playing); ticks(400); }
 
+/* Compare the segment mixer with single-sample progression, including
+ * the last tick on either side of each stage boundary and signed rounding. */
+static void check_chord_mix(void)
+{
+    const uint32_t step = 1u << 19;
+    int16_t in[BR_BLOCK];
+    int32_t row[BR_BLOCK], ref[BR_BLOCK];
+    br_sound_t s = {.level = 117u, .sustain = 48u, .decay = 70u, .release = 80u};
+    for (uint32_t stage = BR_ENV_ATTACK; stage <= BR_ENV_RELEASE; ++stage)
+    for (uint32_t n = 1; n <= BR_BLOCK; n *= 2u)
+    for (int edge = -1; edge <= 1; ++edge) {
+        br_chord_voice_t c = {0};
+        br_env_t *e = &c.env;
+        br_env_start_state(e, 60u, 110u, &s, 1u);
+        br_env_refresh(e, &s, 1u);
+        e->stage = stage;
+        e->attack_step = e->decay_step = e->release_step = step;
+        if (stage == BR_ENV_ATTACK) e->pos = (32767u << 16) - n * step + edge;
+        else e->pos = (stage == BR_ENV_DECAY ? e->decay_target : 0u) + n * step + edge;
+        e->amp = stage == BR_ENV_SUSTAIN ? e->sustain : br_env_level(e->pos);
+        br_env_t expected = *e;
+        uint32_t gain = br_env_level_gain(e->velocity, s.level, 114u);
+        for (uint32_t i = 0; i < BR_BLOCK; ++i) {
+            in[i] = (int16_t)(i * 5327u + 32768u);
+            ref[i] = row[i] = (int32_t)i - 98;
+            if (i >= n) continue;
+            br_env_advance(&expected);
+            ref[i] += br_div16129_exact(((in[i] * (int32_t)expected.amp) >> 15) * (int32_t)gain);
+        }
+        br_chord_mix_samples(&c, &s, 114u, in, row, n);
+        assert(!memcmp(row, ref, sizeof row));
+        assert(!memcmp(e, &expected, sizeof expected));
+    }
+}
+
 int main(void)
 {
     uint32_t starts, refusals;
+    check_chord_mix();
     br_app_init();
     ticks(50);
     sound(0, 8); sound(1, 13); sound(2, 0);            /* DUAL WAVE, WAVETABLE, ANALOG VCF: all three lend */

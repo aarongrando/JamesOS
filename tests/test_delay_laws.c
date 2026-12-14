@@ -221,6 +221,9 @@ int main(int argc, char **argv)
     uint32_t i, t, fb;
     if (argc > 1 && !strcmp(argv[1], "--measure")) strict = 0;
     br_app_init();
+    /* Measure feedback gain without the starting patch's tone filter
+     * attenuating the 1 kHz burst on each trip through the delay. */
+    br_part_pending[0].delay_tone = 127u;
     /* Both effects use the same gentle send taper, with silent/full endpoints. */
     setup(BR_DELAY_DIGITAL, 0u, 0u, 120u);
     for (uint32_t amount = 0u; amount <= 127u; ++amount) {
@@ -236,7 +239,11 @@ int main(int argc, char **argv)
 
     /* The visible reverb page selects and stores the synced note division. */
     br_ui.page = BR_PAGE_FX; br_ui.screen[BR_PAGE_FX] = BR_FX_REVERB;
-    CHECK(!strcmp(br_control(3u).text, "AUTO"), "reverb pre-delay starts AUTO");
+#if BR_PRODUCT_FM1
+    CHECK(!strcmp(br_control(3u).text, "1/64T"), "Analog VCF starts with synced pre-delay");
+    br_control_turn(3u, -1);
+#endif
+    CHECK(!strcmp(br_control(3u).text, "AUTO"), "reverb pre-delay at AUTO");
     br_control_turn(3u, 1);
     CHECK(!strcmp(br_control(3u).text, "1/64T"), "reverb pre-delay selected via UI");
     CHECK((br_master.reverb_manual & 32u) && br_master.reverb_extra[0] == 1u, "reverb sync stored");

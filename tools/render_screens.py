@@ -4,7 +4,7 @@
 reviews. No hardware is touched.
 
     python3 tools/render_screens.py OUTDIR [--scale 2] [--only name,name] [--target fm1|smk37]
-                                    [--seq2x8 0|1] [--work NAME] [--poly] [--pixel-icons 0|1]
+                                    [--work NAME] [--poly] [--pixel-icons 0|1]
 
 Each screen is a small script of button presses and encoder turns, then a screenshot.
 --target smk37 (alias --smk-preview) renders the SMK-37 Pro labels and its screen list
@@ -673,7 +673,6 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument('out'); ap.add_argument('--scale', type=int, default=2); ap.add_argument('--only', default='')
     ap.add_argument('--hd', action='store_true', help=argparse.SUPPRESS)   # deprecated no-op: HD is the only interface
     ap.add_argument('--work', default='', help='name of a private build folder, so parallel runs do not collide')
-    ap.add_argument('--seq2x8', choices=('0', '1'), default='', help='BR_SEQ_2X8: 2x8 sequencer layouts (default: the firmware default)')
     ap.add_argument('--target', choices=host_target.TARGETS, default='fm1', help='product (default fm1)')
     ap.add_argument('--poly', action='store_true', help='FM-1 with polyphony (the POLY switch on TEMPO)')
     ap.add_argument('--smk-preview', action='store_true', help='alias for --target smk37 (SMK-37 Pro labels and all modules)')
@@ -683,7 +682,6 @@ def main():
     a = ap.parse_args()
     if a.smk_preview: a.target = 'smk37'
     smk = a.target == 'smk37'
-    if a.seq2x8: FLAGS.append('-DBR_SEQ_2X8=' + a.seq2x8)
     if a.pixel_icons:
         import os
         FLAGS.append('-DBR_PIXEL_ICONS=' + a.pixel_icons)
@@ -723,7 +721,7 @@ def main():
             shot = work / ('%s-%d.ppm' % (name, at))
             if not shot.exists(): print('no screenshot for', name); continue
             w, h, rgb = ppm(shot); png(out / (name + '.png'), w, h, rgb, a.scale); print('wrote', name)
-    if not a.poly and not a.seq2x8:               # the pattern arranger's views (ARR_STATES)
+    if not a.poly:                                # the pattern arranger's views (ARR_STATES)
         arranger_states(out, a.target, a.scale, a.only.split(',') if a.only else [])
 
 

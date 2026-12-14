@@ -62,13 +62,13 @@ int main(void)
     setup(); br_seq_synth_micro[0][0] = 3;
     br_engine_midi_transport(0xFAu); render(1u);
     uint32_t slot = 0u;
-    while (slot < BR_SEQ_EVENT_SLOTS && !br_micro_event[0][slot].active) ++slot;
+    while (slot < BR_SEQ_EVENT_SLOTS && !(br_micro_active[0] & (1u << slot))) ++slot;
     assert(slot < BR_SEQ_EVENT_SLOTS);
     uint32_t pending = br_micro_event[0][slot].remaining;
     br_engine_midi_transport(0xFCu); render(8u);
-    assert(br_micro_event[0][slot].active && br_micro_event[0][slot].remaining == pending);
+    assert((br_micro_active[0] & (1u << slot)) && br_micro_event[0][slot].remaining == pending);
     br_engine_midi_transport(0xFBu); render(1u);
-    assert(br_micro_event[0][slot].active && br_micro_event[0][slot].remaining == pending - BR_BLOCK);
+    assert((br_micro_active[0] & (1u << slot)) && br_micro_event[0][slot].remaining == pending - BR_BLOCK);
     /* A real drum hit's queued retrigger is frozen while stopped. */
     setup(); br_load_preset(BR_DRUM_PART, BR_KIT_PLAITS);
     br_part[BR_DRUM_PART].length = 4u; br_part[BR_DRUM_PART].division = 1u;

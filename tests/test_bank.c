@@ -52,16 +52,17 @@ int main(void)
     for (uint32_t i = 0u; i < BR_BANK_COUNT; ++i) {
         assert(br_bank[i].name[0] && strlen(br_bank[i].name) <= 10u);
         assert(br_bank[i].model < BR_PLAITS_MODEL_COUNT);
-        assert(br_bank[i].voice_mode == 1u || br_bank[i].voice_mode == 2u);
-        assert(br_bank[i].lfo_target < BR_TARGET_COUNT && br_bank[i].env_target < BR_TARGET_COUNT);
         for (uint32_t j = 0u; j < i; ++j) assert(strcmp(br_bank[i].name, br_bank[j].name));
         br_bank_state_t s;
         br_bank_state(&br_bank[i], &s);
+        assert(s.voice_mode == 1u || s.voice_mode == 2u);
+        if (i == 0u) assert(s.voice_mode == 1u);
+        if (i == 23u) assert(s.voice_mode == 2u);
+        assert(s.lfo[0].target < BR_TARGET_COUNT && s.env_target < BR_TARGET_COUNT);
         assert(br_preset_allowed_on_part(0u, s.preset) && s.filter <= 64u);
         assert(s.sustain <= 127u && s.reverb <= 127u && s.delay <= 127u);
     }
     assert(!strcmp(br_bank[0].name, "LADDER SEQ") && !strcmp(br_bank[127].name, "ENDLS LITE"));
-    assert(br_bank[0].voice_mode == 1u && br_bank[23].voice_mode == 2u);
     assert(!strcmp(br_bank_category(31u), "FAVORITES") && !strcmp(br_bank_category(32u), "BASS"));
     assert(br_sel_wrap(0u, -1) == 127u && br_sel_wrap(127u, 1) == 0u && br_sel_wrap(5u, 200) == (5u + 200u) % 128u);
     { char line[16]; br_ui.part = 0u; br_sel_row_text(line, 99u); assert(!strncmp(line, "100 ", 4));

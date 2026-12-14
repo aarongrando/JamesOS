@@ -46,8 +46,8 @@ int fm1_pair_project_save(const pps_store *store, uint32_t slot, const char *nam
         !fm1_fixed_project_source_separate(source, encoded, PPS_MAX_PAYLOAD) ||
         !fm1_fixed_project_source_separate(source, scratch, 256))
         return PS_INVALID;
-    rc = fm1_codec_source_encode(fm1_project_source_read, source, source->total, encoded,
-                                 PPS_MAX_PAYLOAD, &n);
+    rc = fm1_codec_source_fit(fm1_project_source_read, source, source->total, encoded,
+                               PPS_MAX_PAYLOAD, &n);
     if (rc == FM1_CODEC_FULL)
         return FM1_FIXED_FULL;
     if (rc != FM1_CODEC_OK)

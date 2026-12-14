@@ -64,6 +64,27 @@ int main(void)
     br_meter_hold[0] = 5u;
     br_draw_meter_line(0u, 0u, 2u);
     assert(br_meter_hold[0] == br_meter_segments(94u, BR_METER_STEPS));
+#if BR_FX_METER_SCAN_SPECIALIZE
+    /* Partial groups, both signs, dry truncation, and a stale silent row. */
+    for (i = 0u; i < 8u; ++i) {
+        bus[0][i] = i == 7u ? INT32_MIN : -(int32_t)(13u * i + 3u);
+        br_fx_track_stereo[0][i][0] = i == 7u ? INT32_MIN : (int32_t)i;
+        br_fx_track_stereo[0][i][1] = -(int32_t)(11u * i + 1u);
+        br_fx_track_stereo[1][i][0] = INT32_MIN;
+    }
+    br_fx_track_silent_seq[0] = br_fx_block_seq - 1u;
+    br_fx_track_silent_seq[1] = br_fx_block_seq;
+    for (i = 0u; i <= 8u; ++i) {
+        br_fx_meter_value[0] = 0u;
+        br_fx_meter_capture(bus, i, 1u);
+        assert(br_fx_meter_value[0] == (i == 8u ? 32768u : i ? (13u * (i - 1u) + 3u) / 4u : 0u));
+        br_fx_meter_value[0] = 0u;
+        br_fx_meter_value[1] = 80u;
+        br_fx_meter_capture(bus, i, 0u);
+        assert(br_fx_meter_value[0] == (i == 8u ? 32768u : i ? 11u * (i - 1u) + 1u : 0u));
+        assert(br_fx_meter_value[1] == 70u);
+    }
+#endif
     printf("mixer meter: ok\n");
     return 0;
 }

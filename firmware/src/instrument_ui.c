@@ -16,16 +16,10 @@
 #define BR_POLY_UI 0
 #define br_poly_user_off 0u   /* no POLY switch without polyphony */
 #endif
-/* BR_SEQ_2X8: the HD sequencer screens as two rows of eight steps (tonal) and an open drum lane; the header
- * strip as a map of every bank. On by default; -DBR_SEQ_2X8=0 keeps the earlier HD sequencer screens. */
-#ifndef BR_SEQ_2X8
-#define BR_SEQ_2X8 1
-#endif
-#if BR_PRODUCT_SMK37 && !BR_SEQ_2X8
-#error "SMK-37 Pro HD draws its step grid and pattern slots as two rows of eight (pads): BR_SEQ_2X8 must be 1"
-#endif
+/* The HD sequencer screens are two rows of eight steps (tonal) and an open drum lane; the header strip is a
+ * map of every bank. */
 /* BR_ARR_UI: the pattern arranger's PATTERNS / ARRANGE views (pattern_arranger_ui.c), with the arranger engine. */
-#if defined(BR_ARRANGER) && BR_SEQ_2X8
+#if defined(BR_ARRANGER)
 #define BR_ARR_UI 1
 #else
 #define BR_ARR_UI 0
@@ -616,6 +610,7 @@ static uint16_t br_track_background(uint32_t part)
     return colors[part < BR_PARTS ? part : BR_DRUM_PART];
 }
 #define BR_BACKGROUND C_BLACK
+#define BR_WELL_BG RGB(10, 12, 13)
 #define BR_GLOBAL_ACC br_palette_color(BR_PARTS, 0u)
 /* Resolve the page accent once per redraw. A scoped card color keeps SWING
  * and MUTE tied to their track without branching at every drawn pixel. */
@@ -625,7 +620,6 @@ static uint16_t br_ui_accent = BR_ACCENT_DEFAULT;
 #define BR_DIM RGB(150, 158, 162)
 #define BR_CARD RGB(16, 20, 24)
 #define BR_LINE RGB(48, 56, 58)
-#define BR_LENGTH_BG RGB(32, 40, 42)
 
 /* Periodic redraws (animation, playhead, meters) run at 24 frames/s: one every 42 ms. A knob or button redraws at once (br_ui.redraw). Every animation takes its speed
  * from fm1_ms or the audio clock, never from the frame count, so none runs slower at this rate. */
@@ -650,21 +644,32 @@ static uint32_t br_mon_dirty;      /* something else was drawn over the monitor'
  * layout) changes br_pass.epoch, which every region's hash includes, so each region is then drawn once.
  * Outside br_draw_pass_with (br_pass.on == 0: tests, br_draw) nothing is deferred.
  * A pass is also bounded in TIME: once BR_PASS_TICKS have gone since it began, or as soon as a played
- * note or MIDI message waits (BR_INPUT_WAITING), the next region waits for a later pass (the audio
+ * note or MIDI message waits (br_input_waiting), the next region waits for a later pass (the audio
  * interrupt takes most of the CPU while a pattern plays, so a pass's bytes say little about how long it
  * holds the loop). The first region of a pass always goes ahead, so every pass makes progress. BR_DRAW_NOW: the 24 MHz timer (a host probe may supply its own clock). */
 #define BR_PASS_BYTES 7200u
 #ifndef BR_PASS_TICKS
-#define BR_PASS_TICKS (8u * 24000u)            /* 8 ms; a pass ends sooner when a note waits (BR_INPUT_WAITING) */
+#define BR_PASS_TICKS (8u * 24000u)            /* 8 ms, less when a note waits */
 #endif
-/* A played note or a MIDI message waiting for the loop: the pass ends at the next region boundary. */
+#if defined(FM1_DEVICE) && BR_PRODUCT_FM1
+#define BR_LCD_PENDING() (lcd_busy && fm1_lcd_pending(64u))
+#endif
+#define BR_LCD_POLL_LIMIT 8192u
+/* Read the flags without consuming input. Share the check between
+ * band boundaries and the FM-1 display wait. */
+#if defined(FM1_DEVICE) && BR_PRODUCT_FM1
+__attribute__((noinline))
+#endif
+static uint32_t br_input_waiting(void)
+{
 #if defined(FM1_DEVICE)
-#define BR_INPUT_WAITING() (mi_r != mi_w || fm1_in.notes_pressed)
+    return mi_r != mi_w || fm1_in.notes_pressed;
 #elif defined(DINGHY_HOST)
-#define BR_INPUT_WAITING() (mq_r != mq_w || host_note_pressed)
+    return mq_r != mq_w || host_note_pressed;
 #else
-#define BR_INPUT_WAITING() 0
+    return 0u;
 #endif
+}
 #ifndef BR_DRAW_NOW
 #ifdef BR_NOTE_NOW
 #define BR_DRAW_NOW() BR_NOTE_NOW()
@@ -684,7 +689,7 @@ static uint8_t br_badge_model_target;
 static uint32_t br_open(void)                 /* is there room left in this pass? (sent: 0 outside passes) */
 {
     if (br_pass.sent < BR_PASS_BYTES && (!br_pass.drawn || !br_pass.on ||
-        (!BR_INPUT_WAITING() && (uint32_t)(BR_DRAW_NOW() - br_pass.t0) < BR_PASS_TICKS))) {
+        (!br_input_waiting() && (uint32_t)(BR_DRAW_NOW() - br_pass.t0) < BR_PASS_TICKS))) {
         br_pass.drawn = 1u;
         return 1u;
     }
@@ -731,6 +736,20 @@ static void br_canvas_shade(uint32_t x, uint32_t y)
     (void)x; (void)y;
 }
 static uint32_t br_dots_old = 0xffffffffu;
+/* Pack a changed rectangle for a single LCD window. The destination always precedes
+ * or equals the source, even when the first row overlaps. */
+static void br_canvas_crop(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    uint16_t *dst = cv_px;
+    if (x || y || w != cv_w) {
+        for (uint32_t j = 0; j < h; ++j) {
+            const uint16_t *src = cv_px + (y + j) * cv_w + x;
+            for (uint32_t i = 0; i < w; ++i) *dst++ = src[i];
+        }
+    }
+    cv_w = w; cv_h = h;
+}
+
 static void br_canvas_send(uint32_t x, uint32_t y)
 {
     uint32_t rows = cv_h;
@@ -742,6 +761,15 @@ static void br_canvas_send(uint32_t x, uint32_t y)
     if (y + cv_h > 238u) br_mon_dirty = 1u;
     if (br_pass.on) {
         uint32_t room = br_pass.sent < BR_PASS_BYTES ? BR_PASS_BYTES - br_pass.sent : 0u;
+#if BR_PRODUCT_FM1 && defined(BR_LCD_PENDING)
+        /* The next window must wait for the last transfer. Check input
+         * every 64 status reads. At an event, keep this whole strip for
+         * the next pass. Leave the time limit at the band boundary and
+         * fall back to the driver's ordinary timeout on a stalled SPI. */
+        for (uint32_t n = BR_LCD_POLL_LIMIT; n && BR_LCD_PENDING(); --n) {
+            if (br_input_waiting()) { room = 0u; break; }
+        }
+#endif
         if (room / (cv_w * 2u) < rows) {       /* the rest of the rows go out in the next pass */
             rows = room / (cv_w * 2u); br_pass.sent = BR_PASS_BYTES; br_pass.more = 1u;
         } else br_pass.sent += rows * cv_w * 2u;
@@ -766,7 +794,8 @@ static void br_crc_blit(uint32_t x, uint32_t y, uint32_t *crc)
 {
     uint32_t v = br_pass.epoch, n = cv_w * cv_h;
     for (uint32_t i = 0; i < n; ++i) v = (v ^ cv_px[i]) * 16777619u;
-    if (v == *crc) return;
+    /* Zero is invalid. A real zero hash must always be sent. */
+    if (v && v == *crc) return;
     *crc = v;
     cv_blit(x, y);
 }
@@ -967,28 +996,6 @@ static void br_comp_source_text(uint32_t source, char *text, uint32_t capacity)
     br_text_copy(text, br_comp_source_name[source], capacity);
 }
 
-static void br_comp_route_text(uint32_t source, char *text, uint32_t capacity)
-{
-    uint32_t part, target;
-    char number[8];
-    if (source >= BR_COMP_SOURCE_COUNT) source = BR_COMP_OFF;
-    if (source == BR_COMP_OFF) { br_text_copy(text, "COMPRESSOR OFF", capacity); return; }
-    if (source == BR_COMP_ALL) { br_text_copy(text, "ALL TRACKS", capacity); return; }
-    part = br_comp_source_part(source);
-    if (part >= BR_PARTS) { br_text_copy(text, "COMPRESSOR OFF", capacity); return; }
-    if (source >= BR_COMP_DRUM_1) {
-        br_text_copy(text, "DK", capacity);
-    } else {
-        if (part == BR_DRUM_PART) br_text_copy(text, "DK", capacity);
-        else { br_text_copy(text, "T", capacity); br_number(number, (int32_t)part + 1); br_text_append(text, number, capacity); }
-    }
-    br_text_append(text, " >", capacity);
-    for (target = 0; target < BR_PARTS; ++target) if (target != part) {
-        if (target == BR_DRUM_PART) br_text_append(text, " DK", capacity);
-        else { br_text_append(text, " T", capacity); br_number(number, (int32_t)target + 1); br_text_append(text, number, capacity); }
-    }
-}
-
 static void br_note_text(char *out, int32_t note)
 {
     static const char *const name[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
@@ -999,7 +1006,6 @@ static void br_note_text(char *out, int32_t note)
     br_text_append(out, number, 16);
 }
 
-#if BR_SEQ_2X8
 static int32_t br_widget_text_width(const char *text);                       /* instrument_widgets.c */
 static void br_widget_text(int32_t x, int32_t y, const char *text, uint16_t color);
 /* One note name of a chord block in the small face: the letter, a sharp as a 3x5 mark (two sharp notes then
@@ -1044,7 +1050,6 @@ static void br_chord_block(const uint8_t *notes, uint32_t n, int32_t y)
         }
     }
 }
-#endif
 
 /* "+N" after a note name when the step word holds N more notes (chord steps). */
 static void br_chord_suffix(char *text, uint32_t word)
@@ -4568,7 +4573,12 @@ static void br_leds_mode(uint32_t save_mode)
         else if ((k == BTN_OCT_DOWN || k == BTN_OCT_UP) && !br_page_plays_keys()) level = FM1_LED_OFF;
         else if (k == BTN_PLAY) level = br_playing ? FM1_LED_MID : br_count_in ? FM1_LED_DIM : FM1_LED_OFF;
         else if (k == BTN_REC) level = br_recording ? FM1_LED_BRIGHT : FM1_LED_DIM;
-        else if (k == BTN_SAVE) level = br_save_pending ? FM1_LED_BRIGHT : FM1_LED_DIM;
+        else if (k == BTN_SAVE) {
+            level = br_save_pending ? FM1_LED_BRIGHT : FM1_LED_DIM;
+#if BR_FROZEN_SAVE
+            if (es_frozen_pending) level = FM1_LED_BRIGHT;
+#endif
+        }
         else if (!kit && k == BTN_OCT_UP && br_ui.octave > 0) level = FM1_LED_BRIGHT;
         else if (!kit && k == BTN_OCT_DOWN && br_ui.octave < 0) level = FM1_LED_BRIGHT;
         else if (!kit && k == BTN_OCT_DOWN && br_ui.octave == 2) level = FM1_LED_OFF;
@@ -5369,12 +5379,16 @@ static uint32_t br_active_knob(void)
         fm1_ms - br_ui.edit_time < 1200u ? br_ui.edit_key - key : 4u;
 }
 
+/* On FM-1 only the control pictures and curves use the pixel grid. Labels
+ * share the HD surface beneath them, including a selected mixer strip. */
+#define BR_PIXEL_BADGES (BR_PIXEL_ICONS && !BR_PRODUCT_FM1)
+
 /* HD chrome surfaces. Every caller draws onto a freshly cleared canvas, so
  * anti-aliased edges are blended exactly once per redraw and per strip. */
 /* Raised chip: lighter top, darker bottom, bright top line, dark base line. */
 static void hdc_chip(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint16_t face)
 {
-#if BR_PIXEL_ICONS                                  /* the pixel badge in single pixels: two corner steps from 14 px tall */
+#if BR_PIXEL_BADGES
     (void)r;
     px_badge(x, y, w, h, face, 1, h >= 14 ? 2 : 1);
     return;
@@ -5386,10 +5400,15 @@ static void hdc_chip(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint
  * nothing by mid-height so it has no edge. */
 static void hdc_gloss(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint16_t face)
 {
-    int32_t gx[2] = {(x + 2) * 256, (x + w - 2) * 256}, gy[2] = {(y + 1) * 256, (y + 1) * 256};
     hdc_chip(x, y, w, h, r, face);
-    if (BR_PIXEL_ICONS) return;                     /* (no gloss on a pixel badge) */
+#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+    /* An inset glint fades into the face before the midpoint. Its rounded
+     * corners stay inside the rim even on the shorter LFO and patch chips. */
+    hd_rrect_grad(x + 2, y + 1, w - 4, h / 2 - 1, r - 2, hd_lighten(face, 138u), face);
+#elif !BR_PIXEL_ICONS
+    int32_t gx[2] = {(x + 2) * 256, (x + w - 2) * 256}, gy[2] = {(y + 1) * 256, (y + 1) * 256};
     bw_area(gx, gy, 0, (y + h / 2 + 2) * 256, 2u, C_WHITE, 104, 0);
+#endif
 }
 /* Badge lettering at scale 2, bold, placed by the glyphs' ink with a fixed
  * 2 px gap and centred in the box, so "T1" sits as tight as "DK". */
@@ -5409,9 +5428,8 @@ static void hdp_badge_text(int32_t x, int32_t w, int32_t y, const char *text)
         x += g->w + 3;
     }
 }
-/* A polyline for the two small pictures in the header (the globe's meridians, the engine's sign). With the pixel
- * pictures it is drawn segment by segment with the header's own line, so the HD path routine, which nothing
- * else then uses, drops out of the image (about 0.9 KB). */
+/* Share the header's antialiased line with FX labels so the pixel build
+ * can still omit the full HD path rasterizer. */
 static void hdp_path(const int32_t *px, const int32_t *py, uint32_t n, uint32_t width, uint16_t color)
 {
 #if BR_PIXEL_ICONS
@@ -5420,10 +5438,11 @@ static void hdp_path(const int32_t *px, const int32_t *py, uint32_t n, uint32_t 
     bw_path(px, py, n, width, color);
 #endif
 }
-/* The track badge family: glossy chip, tight bold lettering. */
+/* Draw the rounded label straight onto its surface. The corner pixels
+ * blend with the selected strip, the header tint or the black canvas. */
 static void hdp_badge(int32_t x, int32_t y, int32_t w, uint16_t color, const char *text)
 {
-#if BR_PIXEL_ICONS                                  /* the FX tile's own badge, in cells */
+#if BR_PIXEL_BADGES
     px_badge(x, y, w, 20, color, 2, 1);
 #else
     hdc_gloss(x, y, w, 20, 5, color);
@@ -5454,7 +5473,7 @@ static void br_draw_knob_badge(uint32_t k, int32_t center, int32_t y, uint32_t a
     int32_t width = br_widget_text_width(labels[k]) + 12;
     int32_t x = center - width / 2;
     if (active) hdc_chip(x, y, width, 11, 5, BR_ACC);
-#if BR_PIXEL_ICONS
+#if BR_PIXEL_BADGES
     else {
         static const uint16_t tone[5] = {RGB(56, 64, 68), RGB(34, 40, 44), RGB(24, 29, 32), RGB(16, 20, 22), RGB(8, 10, 12)};
         px_badge_tones(x, y, width, 11, 1, 1, tone);
@@ -5462,11 +5481,6 @@ static void br_draw_knob_badge(uint32_t k, int32_t center, int32_t y, uint32_t a
 #else
     else hd__rrect(x, y, width, 11, 5, RGB(34, 40, 44), RGB(14, 18, 20), RGB(56, 64, 68), RGB(8, 10, 12), 0);
 #endif
-    br_widget_text(x + 6, y + 2, labels[k], active ? C_BLACK : RGB(168, 177, 180));
-    return;
-    uint16_t background = active ? BR_ACC : RGB(12, 16, 18);
-    cv_rect(x + 1, y, width - 2, 11, background);
-    cv_rect(x, y + 1, width, 9, background);
     br_widget_text(x + 6, y + 2, labels[k], active ? C_BLACK : RGB(168, 177, 180));
 }
 
@@ -5635,7 +5649,7 @@ static void br_draw_route_badges(int32_t center, int32_t y, uint32_t bits, uint3
 /* An unused knob has an icon slot, but no knob badge or value. */
 static void br_draw_empty_param(int32_t x, int32_t y, int32_t size)
 {
-#if BR_PIXEL_ICONS
+#if BR_PIXEL_BADGES
     /* The 1.0a empty slot: a dotted box and a cross, in cells. */
     for (int32_t at = 0; at < size; at += 4) {
         pa_dot(x + at, y, BR_LINE);
@@ -5656,7 +5670,7 @@ static void br_draw_empty_param(int32_t x, int32_t y, int32_t size)
 #endif
 }
 
-/* A card goes out in nine bands: knob badge, the picture in six of 10 rows, then value, label and route badges in two.
+/* A card goes out in ten bands: knob badge, the picture in six of 10 rows, then value, label and route badges in three.
  * A band whose pixels are what the screen already shows there is not sent (br_crc_blit), so a moving
  * picture costs only the rows it changes and a new value text only its own rows. */
 #define BR_CARD_BANDS 10u
@@ -5735,7 +5749,14 @@ static uint32_t br_anim_paint(br_anim_t *a, uint32_t sx, uint32_t sy, uint32_t *
             br_art();
             cv_oy = 0; cv_ox = 0;
             cv_blit(sx + b[0], sy + b[1]); painted = 1u;
-            for (uint32_t j = 0; crc && j < units; ++j) crc[j] ^= 0x80000000u;
+            /* A second mark must not restore a stale checksum. Invalidate
+             * only the intersected card bands or 48-pixel header chunks. */
+            for (uint32_t j = 0; crc && j < units; ++j) {
+                if (units == BR_CARD_BANDS
+                      ? b[1] < br_card_band[j + 1u] && b[1] + rows > br_card_band[j]
+                      : b[0] < (j + 1u) * 48u && b[2] >= j * 48u)
+                    crc[j] = 0u;
+            }
             if (b[1] + rows > b[3]) b[0] = 0xffu;
             else b[1] = (uint8_t)(b[1] + rows);
         }
@@ -5883,23 +5904,71 @@ static void br_lfo_filter_icon(uint32_t resonance, uint32_t q)
 #endif
 }
 static void br_draw_plaits_icon_at(uint32_t preset, int32_t x0, int32_t y0);
+static void br_card_labels(void)
+{
+    uint32_t route_badges = br_cc.route;
+    /* The knob and the text below the picture are sent in separate bands. */
+    if (-cv_oy < 11) br_draw_knob_badge(br_cc.k, 30, 0, br_cc.k == br_active_knob());
+    if ((int32_t)cv_h - cv_oy <= BR_PARAM_ICON_Y) return;
+    int32_t label_y = br_draw_param_text(30, BR_PARAM_VALUE_Y, br_cc.value, br_cc.c->label, br_cc.label);
+    int32_t badge_y = label_y + 10;
+    int32_t max_badge_y = 135 - (int32_t)br_badge_count(route_badges) * 10;
+    if (route_badges && badge_y > max_badge_y) badge_y = max_badge_y;
+    br_draw_route_badges(30 + (badge_y + (int32_t)br_badge_count(route_badges) * 10 > 126 ? (br_cc.k == 1u ? -8 : br_cc.k == 2u ? 8 : 0) : 0), badge_y, route_badges, br_ui.part, BR_BACKGROUND);
+}
+#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+/* Keep the light fixed to the path of a moving mark. Restoring its old
+ * box needs no more LCD pixels. Pixel-art marks occupy whole 2 x 2 cells.
+ * The rail stays neutral, even as DEPTH passes through zero. */
+static __attribute__((noinline)) void br_motion_light(uint32_t kind, int32_t left, int32_t top, uint32_t part)
+{
+    if (kind == BR_WIDGET_LFO_DEPTH) part = BR_PARTS + 1u;
+    const uint16_t *hue = br_card_hue[part];
+    for (int32_t y = top; y + 1 < top + (int32_t)cv_h; y += 2) {
+        uint16_t *p = cv_px + cv_w * (y - top);
+        int32_t dy = (y >> 1) - 20;
+        for (uint32_t x = 0; x + 1u < cv_w; x += 2, p += 2) {
+            int32_t dx = (((int32_t)x + left) >> 1) - 14;
+            int32_t d = dx * dx + dy * dy;
+            if (kind == BR_WIDGET_ORBIT || kind == BR_WIDGET_BPM) {
+                d -= kind == BR_WIDGET_ORBIT ? 64 : 68;
+                d = 3 * (d < 0 ? -d : d);
+            } else if (kind == BR_WIDGET_LFO_DEPTH) {
+                d = (dx - 1) * (dx - 1) * 4 + dy * dy / 2;
+            } else if (kind != BR_WIDGET_COLOR) {
+                d = dx * dx / 2 + dy * dy;
+            }
+            if (d < 96 && !(p[0] | p[1] | p[cv_w] | p[cv_w + 1]))
+                p[0] = p[1] = p[cv_w] = p[cv_w + 1] = swap16(hue[d >> 5]);
+        }
+    }
+}
+#endif
 static void br_card_art(void)
 {
-    int32_t top = -cv_oy;
     if (!br_cc.c->label[0]) { br_draw_empty_param(10, 22, 40); return; }
+#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+    if (br_cc.kind == BR_WIDGET_HARMONICS && cv_h) {
+        /* Lay the light under the bar floor before drawing its solid outline. */
+        int32_t end = 4 + 2 * (int32_t)(11u * br_cc.q / 127u);
+        for (int32_t i = 2; i >= 0; --i)
+            pa_cells(3 - i, 28 - i, end + i, 31 + i, br_card_hue[br_ui.part][i]);
+    }
+#endif
 
+    uint32_t target = br_target_control_id(br_cc.k);
     if (br_ui.page == BR_PAGE_LFO && br_ui.screen[BR_PAGE_LFO] == BR_LFOS && br_cc.k == 2u) {
-        uint32_t target = br_global_target_id[br_global_target_ordinal(br_master.global_lfo.target)];
+        target = br_global_target_id[br_global_target_ordinal(br_master.global_lfo.target)];
         if (target == BR_GLOBAL_TARGET_FILTER || target == BR_GLOBAL_TARGET_RESONANCE)
             br_lfo_filter_icon(target == BR_GLOBAL_TARGET_RESONANCE, br_cc.q);
         else br_lfo_target_icon(target, 1u, br_cc.q);
     }
     else if (br_ui.page == BR_PAGE_LFO && br_cc.k == 2u &&
-             br_target_ui_available(br_target_control_id(br_cc.k)) &&
-             (br_target_control_id(br_cc.k) == BR_TARGET_FILTER || br_target_control_id(br_cc.k) == BR_TARGET_RESONANCE))
-        br_lfo_filter_icon(br_target_control_id(br_cc.k) == BR_TARGET_RESONANCE, br_cc.q);
+             br_target_ui_available(target) &&
+             (target == BR_TARGET_FILTER || target == BR_TARGET_RESONANCE))
+        br_lfo_filter_icon(target == BR_TARGET_RESONANCE, br_cc.q);
 #if BR_MODEL_MOD
-    else if (br_target_control_id(br_cc.k) == BR_TARGET_MODEL && br_target_ui_available(BR_TARGET_MODEL))
+    else if (target == BR_TARGET_MODEL && br_target_ui_available(BR_TARGET_MODEL))
         br_lfo_target_icon(BR_TARGET_MODEL, 0u, br_cc.q);
 #endif
 #if BR_PRODUCT_SMK37
@@ -5911,16 +5980,21 @@ static void br_card_art(void)
         br_widget_draw(BR_WIDGET_ADSR, 0, BR_PARAM_ICON_Y, 60, 96u, 4u, br_cc.env, 0u);
     else if (br_home_voice_page()) br_voice_icon(br_cc.k, br_cc.c, br_cc.q);
     else br_widget_draw(br_cc.kind, 0, BR_PARAM_ICON_Y, 60, br_cc.q, br_cc.variant, br_cc.env, br_cc.phase);
-    if (cv_h && (top < 11 || top + (int32_t)cv_h > 72)) {
-        uint32_t route_badges = br_cc.route;
-        br_draw_knob_badge(br_cc.k, 30, 0, br_cc.k == br_active_knob());
-        int32_t label_y = br_draw_param_text(30, BR_PARAM_VALUE_Y, br_cc.value, br_cc.c->label, br_cc.label);
-        int32_t badge_y = label_y + 10;
-        int32_t max_badge_y = 135 - (int32_t)br_badge_count(route_badges) * 10;
-        if (route_badges && badge_y > max_badge_y) badge_y = max_badge_y;
-        br_draw_route_badges(30 + (badge_y + (int32_t)br_badge_count(route_badges) * 10 > 126 ? (br_cc.k == 1u ? -8 : br_cc.k == 2u ? 8 : 0) : 0), badge_y, route_badges, br_ui.part, BR_BACKGROUND);
-    }
+#if !BR_PIXEL_ICONS || !BR_PRODUCT_FM1
+    int32_t top = -cv_oy;
+    if (cv_h && (top < 11 || top + (int32_t)cv_h > 72)) br_card_labels();
+#endif
 }
+#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+/* The clipped animation path restores only the mark's box. TIMBRE's
+ * highlight lies entirely on its waveform. HARMONICS has its own floor. */
+static void br_card_marks(void)
+{
+    br_card_art();
+    if (cv_h && br_cc.kind != BR_WIDGET_HARMONICS && br_cc.kind != BR_WIDGET_TIMBRE)
+        br_motion_light(br_cc.kind, cv_ox, -cv_oy, BR_ACC == BR_GLOBAL_ACC ? BR_PARTS : br_ui.part);
+}
+#endif
 /* The bottom card band crosses the carousel: composite its dots into each
  * band so sliced LCD updates never briefly erase them. */
 static void br_card_dots(uint32_t k)
@@ -5939,6 +6013,72 @@ static void br_card_dots(uint32_t k)
         } else hd_circle_q8((x + 2) * 256, cy, 512, 0, RGB(58, 66, 70));
     }
 }
+#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+/* Only light black cells. Stay within each 60 x 10 LCD band so one changing
+ * strip cannot make its neighbours dirty. The icons use solid 2 x 2 cells.
+ * A 30-bit mask holds one row. Look further down than up for a lit top edge
+ * and a dark underside. Shift in zero rows at both ends. */
+static inline __attribute__((always_inline)) uint32_t br_spread(uint32_t m)
+{
+    return m | (m << 1) | (m >> 1);
+}
+static __attribute__((noinline)) void br_light_strips(uint32_t part, uint32_t count)
+{
+    uint16_t *px = cv_px;
+    for (; count; --count, px += 600u) {
+        uint32_t row[9] = {0};
+        /* The high two bits of each RGB565 channel leave the existing
+         * reflections and grey baseline out of the light sources. */
+        for (uint32_t i = 0; i < 5; ++i) {
+            const uint16_t *src = px + 120u * i;
+            uint32_t bits = 0;
+            for (uint32_t j = 30; j; --j)
+                bits = (bits << 1) | ((src[2u * j - 2u] & swap16(0xc618u)) != 0u);
+            row[i + 1] = bits;
+        }
+        const uint16_t *hue = br_card_hue[part];
+        for (uint32_t i = 1; i <= 5; ++i) {
+            uint16_t *out = px + (i - 1u) * 120u;
+            uint32_t hi = br_spread(row[i]) | row[i + 1];
+            uint32_t mid = br_spread(hi | row[i + 2]) | row[i - 1];
+            uint32_t bits = br_spread(mid | row[i + 3]) & ~row[i] & 0x3fffffffu;
+            while (bits) {
+                uint32_t x = (uint32_t)__builtin_ctz(bits);
+                uint16_t *p = out + x * 2u;
+                bits &= bits - 1u;
+                if (p[0] | p[1] | p[60] | p[61]) continue;
+                uint16_t v = swap16(hue[((hi >> x) & 1u) ? 0 : ((mid >> x) & 1u) ? 1 : 2]);
+                p[0] = p[1] = p[60] = p[61] = v;
+            }
+        }
+    }
+}
+static __attribute__((noinline)) void br_icon_light(uint32_t offset, uint32_t marked)
+{
+    uint32_t kind = br_cc.kind;
+    uint32_t part = BR_ACC == BR_GLOBAL_ACC ? BR_PARTS : br_ui.part;
+    if (kind == BR_WIDGET_HARMONICS ||
+        (kind == BR_WIDGET_COMP_SOURCE && br_cc.variant >= BR_COMP_TRACK_1)) return;
+    if (kind == BR_WIDGET_TRACK_PAN) part = br_cc.k;
+    if (kind == BR_WIDGET_PATCH_OFF ||
+        (kind == BR_WIDGET_POT && br_ui.page == BR_PAGE_LFO && !br_cc.c->value))
+        part = BR_PARTS + 1u;
+    if (kind == BR_WIDGET_MIDI_CHANNEL) {
+        part = br_cc.variant >> 8;
+        if (part > BR_DRUM_PART) part = BR_DRUM_PART;
+    }
+    /* Use the same light when MORPH appears on HOME or as a target.
+     * MIX and the LFO scope are stationary in the pixel artwork. */
+    if (kind == BR_WIDGET_COLOR ||
+        (marked && kind != BR_WIDGET_MIX && kind != BR_WIDGET_TIMBRE &&
+         !(kind == BR_WIDGET_WAVE && br_ui.page == BR_PAGE_LFO)))
+        br_motion_light(kind, 0, offset, part);
+    else br_light_strips(part, 1u);
+}
+
+/* Keeping the band loop separate from the other layouts saves flash. */
+__attribute__((noinline))
+#endif
 static uint32_t br_draw_control(uint32_t k, const br_control_t *c, uint32_t kind,
                                 const char *value, uint32_t phase, uint32_t route_badges,
                                 uint32_t *old, uint8_t *next, uint32_t h, uint32_t which)
@@ -5950,43 +6090,52 @@ static uint32_t br_draw_control(uint32_t k, const br_control_t *c, uint32_t kind
     int32_t range = c->high - c->low;
     const volatile br_sound_t *s = &br_part[br_ui.part].sound;
     const volatile br_mod_config_t *m = &br_part[br_ui.part].mod;
-    br_view = &view; br_cc.c = c; br_art = br_card_art; marked = 0u;
+#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+    uint16_t *tile = 0;
+    br_art = br_card_marks;
+#else
+    br_art = br_card_art;
+#endif
+    br_view = &view; br_cc.c = c; marked = 0u;
     if (!c->label[0]) goto bands;                  /* an unused knob: br_card_art draws the empty slot */
+    /* Two assignments can share a picture. Keep both route IDs in the key. */
+    uint32_t target = br_target_control_id(k), source = br_source_control_id(k);
+    h = (h * 31u + target) * 67u + source;
     q = range > 0 ? (uint32_t)(br_clip(c->value - c->low, 0, range) * 127 / range) : 0u;
-    if (br_target_control_id(k) != BR_TARGET_COUNT)
-        q = br_target_widget_value(br_target_control_id(k));
+    if (target != BR_TARGET_COUNT)
+        q = br_target_widget_value(target);
 #if BR_MODEL_MOD
     if (br_ui.page == BR_PAGE_LFO && screen < BR_LFOS && k == 2u &&
-        br_target_control_id(k) == BR_TARGET_MODEL && br_target_ui_available(BR_TARGET_MODEL))
+        target == BR_TARGET_MODEL && br_target_ui_available(BR_TARGET_MODEL))
         q = br_badge_model_target * 127u / (BR_PLAITS_MODEL_COUNT - 1u);
 #endif
     if (br_ui.page == BR_PAGE_LFO && screen == BR_LFOS && k == 2u)
         q = br_badge_global_lfo_value;
-    if (br_source_control_id(k) != BR_SOURCE_COUNT)
-        q = br_source_control_id(k) == BR_SOURCE_OFF ? 0u : 96u;
+    if (source != BR_SOURCE_COUNT)
+        q = source == BR_SOURCE_OFF ? 0u : 96u;
     variant = br_control_widget_variant(k, c, kind);
     if (br_ui.page == BR_PAGE_MIX && screen == 2u && !k && br_midi_clock_active) br_ui_accent = BR_DIM;
-    if ((br_ui.page == BR_PAGE_ENV && screen == 1u) || br_source_control_id(k) == BR_SOURCE_ENV) {
+    if ((br_ui.page == BR_PAGE_ENV && screen == 1u) || source == BR_SOURCE_ENV) {
         env[0] = m->attack; env[1] = m->decay; env[2] = m->sustain; env[3] = m->release;
     } else {
         env[0] = s->attack; env[1] = s->decay; env[2] = s->sustain; env[3] = s->release;
     }
     br_param_env(k, c, kind, env);                 /* companion values for a parameter graphic */
-    if (br_ui.page == BR_PAGE_LFO && br_target_control_id(k) != BR_TARGET_COUNT && kind == BR_WIDGET_ADSR)
+    if (br_ui.page == BR_PAGE_LFO && target != BR_TARGET_COUNT && kind == BR_WIDGET_ADSR)
         env[2] = 72u; /* Keep the envelope stages distinct in the target illustration. */
     if (kind == BR_WIDGET_WAVE) {
         if (br_ui.page == BR_PAGE_LFO && !k) q = 96u;
-        if (br_source_control_id(k) == BR_SOURCE_LFO1 || br_source_control_id(k) == BR_SOURCE_LFO2)
-            phase = br_badge_lfo_phase[br_ui.part][br_source_control_id(k) - BR_SOURCE_LFO1];
-        else if (br_source_control_id(k) == BR_SOURCE_GLOBAL_LFO) phase = br_badge_global_lfo_phase;
+        if (source == BR_SOURCE_LFO1 || source == BR_SOURCE_LFO2)
+            phase = br_badge_lfo_phase[br_ui.part][source - BR_SOURCE_LFO1];
+        else if (source == BR_SOURCE_GLOBAL_LFO) phase = br_badge_global_lfo_phase;
     }
 #if BR_POLY_UI
     uint16_t label_color = br_ui.page == BR_PAGE_PUNCH && br_punch_effect == k + 1u ? BR_ACC : BR_DIM;  /* a refused echo is not lit */
 #else
     uint16_t label_color = br_ui.page == BR_PAGE_PUNCH && br_punch_ks.active == k + 1u ? BR_ACC : BR_DIM;
 #endif
-    /* The card's hash (br_draw_body) gains everything the picture is drawn from: a knob step can move the
-     * picture while its rounded text stays. An evolving picture's phase is not in it (br_anim). */
+    /* Hash the actual artwork inputs once. A knob step can change the
+     * picture while the text holds still. br_anim owns the marked phase. */
     marked = br_widget_marked(kind);
     h = ((((h * 131u + q) * 31u + variant) * 31u + (marked ? 0u : phase)) * 65599u + br_ui_accent) * 65599u + label_color;
     if (br_ui.page == BR_PAGE_LFO && screen == BR_LFOS && k == 2u)
@@ -5994,6 +6143,12 @@ static uint32_t br_draw_control(uint32_t k, const br_control_t *c, uint32_t kind
     for (uint32_t i = 0; i < 4u; ++i) h = h * 131u + env[i];
     br_cc.value = value; br_cc.k = k; br_cc.kind = kind; br_cc.q = q; br_cc.variant = variant;
     br_cc.phase = phase; br_cc.route = route_badges; br_cc.label = label_color;
+    /* HOME takes the place of an animated card in this column. Retire
+     * that card's marks even though the HOME image itself holds still. */
+    if (BR_PIXEL_ICONS && BR_PRODUCT_FM1 && br_ui.page == BR_PAGE_HOME) {
+        if (which) br_anim[k].hash = h ^ br_pass.epoch;
+        marked = 0u;
+    }
 bands:
     /* Two parts with their own band rounds (old[which], next[which]): 0 the badge, value, label and route
      * badges (bands 7, 8, 9, 0: the value's rows a band of their own), 1 the picture (bands 1..6; a moving picture's boxes after them). br_draw_body draws
@@ -6003,12 +6158,35 @@ bands:
         while ((band = br_roll(old + which, next + which, h, n)) < n) {
             band = which ? band + 1u : band == 3u ? 0u : band + 7u;
             offset = br_card_band[band];
+            uint32_t *crc = &br_band_crc[k * BR_CARD_BANDS + band];
+#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+            if (which) {
+                /* Draw the icon once per pass in the free end of cv_store. Each band still
+                 * gets its own input check and checksum. Never keep a tile across a yield. */
+                if (!tile) {
+                    cv_begin(60, 60, BR_BACKGROUND);
+                    tile = cv_px;
+                    cv_oy = -BR_PARAM_ICON_Y;
+                    br_card_art();
+                    cv_oy = 0;
+                }
+                cv_px = tile + (offset - BR_PARAM_ICON_Y) * 60u;
+                cv_h = 10u;
+                if (c->label[0]) br_icon_light(offset, marked);
+                br_crc_blit(k * 60u, BR_PARAM_STANDARD_BODY_Y + offset, crc);
+                continue;
+            }
+#endif
             cv_begin(60, br_card_band[band + 1u] - offset, BR_BACKGROUND);
             cv_oy = -(int32_t)offset;
+#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+            if (c->label[0]) br_card_labels();
+#else
             br_card_art();
+#endif
             if (band == 9u) br_card_dots(k);
             cv_oy = 0;
-            br_crc_blit(k * 60u, BR_PARAM_STANDARD_BODY_Y + offset, &br_band_crc[k * BR_CARD_BANDS + band]);
+            br_crc_blit(k * 60u, BR_PARAM_STANDARD_BODY_Y + offset, crc);
         }
         if (which && marked && (next[1] & 15u) >= 6u)
             br_anim_paint(&br_anim[k], k * 60u, BR_PARAM_STANDARD_BODY_Y, &br_band_crc[k * BR_CARD_BANDS], BR_CARD_BANDS);
@@ -6151,10 +6329,21 @@ static void br_header_draw_title(const char *name)
             ++name;                                  /* the space after the slash */
             break;
         }
-    if (br_header_chip) { br_draw_plaits_icon(br_part[br_ui.part].sound.preset); x = 66; br_header_chip = 0u; }
+    int32_t end = 190;
+#if BR_FROZEN_SAVE
+    if (es_frozen_pending) {
+        es_menu_icon(0, 174, 4, BR_GLOBAL_ACC);
+        end = 170;
+        br_header_chip = 0u;   /* Keep room for the full model name while the disk is shown. */
+    }
+#endif
+    if (br_header_chip) {
+        if (cv_ox < 60) br_draw_plaits_icon(br_part[br_ui.part].sound.preset);
+        x = 66; br_header_chip = 0u;
+    }
     br_header_short_title(name, title);
     n = BR_HEADER_TITLE_MAX;
-    while (x + br_widget_text_width_scaled(title, 2) > 190) title[--n] = 0;
+    while (x + br_widget_text_width_scaled(title, 2) > end) title[--n] = 0;
     br_widget_text_2x(x, 5, title, C_WHITE);
 }
 static void br_track_badge(int32_t x, int32_t y, uint32_t part, uint32_t compact)
@@ -6172,7 +6361,7 @@ static void br_track_badge(int32_t x, int32_t y, uint32_t part, uint32_t compact
 static void br_global_badge(int32_t x, int32_t y)
 {
     /* Same footprint as the track badge, with a globe instead of T1..T4. */
-#if BR_PIXEL_ICONS
+#if BR_PIXEL_BADGES
     px_badge(x, y, 30, 20, BR_GLOBAL_ACC, 2, 1);
 #else
     hdc_gloss(x, y, 30, 20, 5, BR_GLOBAL_ACC);
@@ -6202,8 +6391,9 @@ static void br_metronome_icon(int32_t x)
         int32_t tx = (x + 7) * 256 + 128 + swing * 40, ox = (x + 7) * 256 + 128;
         for (i = 0; i < 4; ++i) { bx[i] = x + px[i]; by[i] = py[i]; }
         if (cv_h) {                         /* (an empty strip only asks where the arm is: br_anim_marks) */
-#if BR_PIXEL_ICONS                  /* the body row by row: its slanted edges lie under the outline drawn next, so the HD
-                                     * polygon fill, which nothing else then uses, drops out of the image */
+#if BR_PIXEL_ICONS
+            /* Solid one-pixel rows under the antialiased outline. A moving
+             * arm shouldn't rasterize a four-sided polygon on every tick. */
             for (i = 3; i <= 17; ++i) px_rect(x + 6 - (i - 2) * 4 / 15, i, x + 9 + (i - 2) * 4 / 15, i, hd_darken(BR_GLOBAL_ACC, 150u));
 #else
             hd_poly4(bx, by, hd_darken(BR_GLOBAL_ACC, 150u));
@@ -6445,7 +6635,7 @@ static void br_draw_cue_bar(uint32_t kind, uint32_t force)
     uint32_t elapsed=fm1_ms-br_ui.message_start, beat=br_ui.message_until-br_ui.message_start-640u, h;
     if (kind == 6u && br_seq_step_edit()) {
         int32_t micro = br_step_micro_get(br_ui.step_press_part, br_ui.step_press_step, br_ui.step_press_lane);
-        br_text_copy(timing, BR_SEQ_2X8 ? "OCT-/+ NUDGE " : "OCT-/+ ", sizeof timing);
+        br_text_copy(timing, "OCT-/+ NUDGE ", sizeof timing);
         br_micro_text(number, sizeof number, micro); br_text_append(timing, number, sizeof timing);
         step_notice = timing;
     }
@@ -6495,7 +6685,7 @@ static void br_draw_cue_bar(uint32_t kind, uint32_t force)
         hdc_dial(x, 6 + cue_y, C_WHITE);
         br_widget_text(x + 18, 8 + cue_y, "SNAP", C_WHITE);
     } else if (kind == 6u) {
-        if (step_notice) br_draw_oct_cue(step_notice, cue_y, 0u, BR_SEQ_2X8 ? BR_GLOBAL_ACC : C_WHITE);
+        if (step_notice) br_draw_oct_cue(step_notice, cue_y, 0u, BR_GLOBAL_ACC);
         else {
             int32_t x=(240-(12+4+br_widget_text_width(BR_PANEL_SELECT)+6+br_widget_text_width("DRUM")))/2;
             hdc_dial(x, 6 + cue_y, C_WHITE);
@@ -6650,7 +6840,7 @@ static void br_draw_status(uint32_t force)
     if (!*text && br_seq_step_edit()) {
         uint32_t lane = br_ui.step_press_kit ? br_ui.step_press_lane : 0u;
         int32_t micro = br_step_micro_get(br_ui.step_press_part, br_ui.step_press_step, lane);
-        br_text_copy(timing, BR_SEQ_2X8 ? "OCT-/+ NUDGE " : "OCT-/+ ", sizeof timing);
+        br_text_copy(timing, "OCT-/+ NUDGE ", sizeof timing);
         br_micro_text(number, sizeof number, micro); br_text_append(timing, number, sizeof timing);
         text = timing;
     }
@@ -6684,7 +6874,7 @@ static void br_draw_status(uint32_t force)
                                dim ? BR_DIM : BR_GLOBAL_ACC);
         }
         cv_blit(0, 216);
-        for (uint32_t i = 0; i < 5u; ++i) br_status_crc[i] ^= 0x80000000u;   /* (the cue bars' sums no longer hold) */
+        memset(br_status_crc, 0, sizeof br_status_crc);   /* cue covers every chunk */
     }
 }
 
@@ -6716,91 +6906,26 @@ static void hds_env_fill(int32_t x, int32_t y, int32_t w, int32_t h, const uint3
             hd__px(c, r, hd__dmix(hi, lo, shade[r - r0], c, r), (r + 1) * 256 - yq);
     }
 }
-/* One envelope, with its four knob values together below the graph. Its regions (rows below row 32 of the
- * screen): the graph's two 120-px halves (rows 46..107, two bands each) drawn from the stages they show, and
- * each knob's 60-px column: its badge (rows 0..45) from the focus alone, its value, label and route badges
- * (rows 108..167) from that knob, so a knob turn redraws one half of the graph (both for SUSTAIN) and one
- * value. Bands whose pixels did not change are not sent. */
-struct br_env_view {
-    br_control_t c[4];
-    char value[4][24];
-    uint32_t env[4], route[4], focus, source, p;
-};
 static void hds_well(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r);
-static void br_env_art(void)
+struct br_env_view {
+    uint32_t env[4], focus;
+};
+static void br_curve_art(const struct br_env_view *v, uint32_t comp, uint32_t k)
 {
-    const struct br_env_view *v = br_view;
-    int32_t top = -cv_oy, bottom = top + (int32_t)cv_h;
-    if (top < 108 && bottom > 46) {
+    if (!comp) {
         hds_well(5, 46, 230, 62, 6);
         if (!BR_PIXEL_ICONS) hds_env_fill(9, 48, 222, 56, v->env, BR_ACC);   /* (the pixel curve brings its own fill) */
         for (uint32_t k = 1u; k < 4u; ++k)
             hd_line(9 + (int32_t)k * 222 / 4, 52, 9 + (int32_t)k * 222 / 4, 100, RGB(22, 26, 28));
         hd_line(13, 76, 227, 76, RGB(22, 26, 28));
         bw_adsr_graph(9, 48, 222, 56, v->env, v->focus);
-    }
-    if (top >= 46 && bottom <= 108) return;            /* (rows 46..107 hold only the graph) */
-    for (uint32_t k = 0; k < 4u; ++k) {
-        int32_t center = 30 + (int32_t)k * 60;
-        if (!v->c[k].label[0]) continue;
-        br_draw_knob_badge(k, center, BR_PARAM_BODY_Y - 40, k == v->focus);
-        br_draw_param_text(center, BR_PARAM_BODY_Y + BR_PARAM_VALUE_Y - 40,
-                           v->value[k], v->c[k].label, k == v->focus ? BR_ACC : BR_DIM);
-        br_draw_route_badges(center + (br_badge_count(v->route[k]) == 4u ? (k == 1u ? -8 : k == 2u ? 8 : 0) : 0), br_badge_count(v->route[k]) == 4u ? 127 : 130, v->route[k], v->p, BR_BACKGROUND);
-    }
-    if (v->source & BR_BADGE_SEND1) br_draw_route_badge(82, 159, 4u, v->p, BR_BACKGROUND);
-    if (v->source & BR_BADGE_SEND2) br_draw_route_badge(158, 159, 5u, v->p, BR_BACKGROUND);
-}
-static void br_draw_envelope(uint32_t force)
-{
-    static uint32_t previous[10];
-    static uint8_t next[10];
-    struct br_env_view v;
-    uint32_t screen = br_ui.screen[BR_PAGE_ENV], p = br_ui.part, region, band;
-    uint32_t hash[10];
-    v.p = p; v.focus = br_active_knob();
-    v.source = br_send_badges(p, screen ? BR_SOURCE_ENV : BR_SOURCE_AMP);
-    for (uint32_t k = 0; k < 4u; ++k) {
-        v.c[k] = br_control(k);
-        br_control_text(k, &v.c[k], v.value[k]);
-        v.env[k] = (uint32_t)v.c[k].value;
-        v.route[k] = br_control_route_badges(k);
-        hash[k] = (k == v.focus) * 2u + 1u + br_ui_accent * 7u;
-        hash[4u + k] = br_hash_text(v.value[k]) ^ br_hash_text(v.c[k].label) * 7u ^ (k == v.focus) << 30;
-        hash[4u + k] = ((hash[4u + k] * 67u + v.route[k]) * 67u + br_badge_pulse_key(p, v.route[k])) * 67u + v.source;
-        hash[4u + k] = (hash[4u + k] * 31u + screen + p * 4u) * 31u + br_ui_accent;
-    }
-    /* The graph's halves: attack and decay end by x 113 (bw_adsr_graph at w 222) and release starts at 171 or
-     * later, so the left half is drawn from A, D, S and the right from S and R (each with its stage's white). */
-    hash[8] = ((((v.focus < 3u ? v.focus : 3u) * 131u + v.env[0]) * 131u + v.env[1]) * 131u + v.env[2]) * 7u + br_ui_accent;
-    hash[9] = ((((v.focus == 2u) + (v.focus == 3u) * 2u + 8u) * 131u + v.env[2]) * 131u + v.env[3]) * 7u + br_ui_accent;
-    br_view = &v; br_art = br_env_art;
-    for (uint32_t i = 0; i < 10u; ++i) {   /* the values first, then the badges, then the graph */
-        region = i < 8u ? (i + 4u) & 7u : i;
-        if (force) previous[region] = ~hash[region] ^ br_pass.epoch;   /* (drawn whole) */
-        while ((band = br_roll(&previous[region], &next[region], hash[region], 2u)) < 2u) {
-            uint32_t x = region < 8u ? (region & 3u) * 60u : (region - 8u) * 120u;
-            uint32_t y0 = region < 4u ? band * 34u : region < 8u ? 108u + band * 13u : 46u + band * 31u;
-            uint32_t rows = region < 4u ? (band ? 12u : 34u) : region < 8u ? (band ? 47u : 13u) : 31u;
-            cv_begin(region < 8u ? 60u : 120u, rows, BR_BACKGROUND);
-            cv_oy = -(int32_t)y0; cv_ox = (int32_t)x;
-            br_env_art();
-            cv_oy = 0; cv_ox = 0;
-            br_crc_blit(x, 40u + y0, &br_band_crc[region * 2u + band]);   /* (only the bands that changed go out) */
-        }
-    }
-    br_draw_status(force);
-}
-
-static void hds_well(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r);
-
-/* COMP TIME shares one attack/hold/release curve; MIX remains the fourth
- * independent control. Draw in the same bounded regions as the envelopes. */
-static void br_comp_time_art(void)
-{
-    const struct br_env_view *v = br_view;
-    int32_t top = -cv_oy, bottom = top + (int32_t)cv_h;
-    if (top < 108 && bottom > 46) {
+    } else if (k == 3u) {
+        br_widget_draw(BR_WIDGET_MIX, 180, 46, 60, v->env[3], BR_BLEND_OSC, 0, 0u);
+#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+        /* A fixed reflection keeps the compressor's dirty tiles local. */
+        br_motion_light(BR_WIDGET_MIX, 0, BR_PARAM_ICON_Y, BR_PARTS);
+#endif
+    } else {
         uint32_t a = 12u + v->env[0], hold = 8u + v->env[1], release = 20u + v->env[2];
         uint32_t total = a + hold + release;
         int32_t x[4] = {9, 0, 0, 171}, y[4] = {56, 96, 96, 56};
@@ -6814,7 +6939,7 @@ static void br_comp_time_art(void)
         /* (no floor line: the well's lit bottom lip is the floor; a second line 4 rows above it read as a double edge) */
         for (uint32_t i = 0; i < 4u; ++i) { qx[i] = bw_q8(x[i]); qy[i] = bw_q8(y[i]); }
 #if BR_PIXEL_ICONS
-        pa_under(qx, qy, 4u, bw_q8(102), BR_ACC, PA_BANDS);
+        pa_under(qx, qy, 4u, bw_q8(102), BR_ACC, PA_BANDS | PA_GLOW);
         for (uint32_t i = 0; i < 8u; ++i) {                  /* the soft edges, then the segments: the focused one last */
             uint32_t j = (i & 3u) < 3u ? (i & 3u) : v->focus;
             if ((i & 3u) < 3u ? v->focus == j : v->focus >= 3u) continue;
@@ -6829,48 +6954,130 @@ static void br_comp_time_art(void)
             hd_line_q8(qx[i], qy[i], qx[i+1], qy[i+1], width, color);
         }
 #endif
-        br_widget_draw(BR_WIDGET_MIX, 180, 46, 60, v->env[3], BR_BLEND_OSC, 0, 0u);
-    }
-    if (top >= 46 && bottom <= 108) return;
-    for (uint32_t k = 0; k < 4u; ++k) {
-        int32_t center = 30 + (int32_t)k * 60;
-        br_draw_knob_badge(k, center, BR_PARAM_BODY_Y - 40, k == v->focus);
-        br_draw_param_text(center, BR_PARAM_BODY_Y + BR_PARAM_VALUE_Y - 40,
-                           v->value[k], v->c[k].label, k == v->focus ? BR_ACC : BR_DIM);
     }
 }
-static void br_draw_comp_time(uint32_t force)
+
+/* A 60 x 62 column has 15 groups of four pixels across and 16 down.
+ * Fold each small tile into both its row and its column. These 31 sums
+ * and the epoch fit in the same space as the old 32 large tile sums.
+ * Keep the window tight even when the curve's light crosses a tile edge. */
+static void br_curve_blit(uint32_t k)
 {
-    static uint32_t previous[10];
-    static uint8_t next[10];
+    static struct { uint32_t row[16], col[15], epoch; } old[4];
+    uint32_t cols[15] = {0};
+    uint32_t x0 = 60u, y0 = 62u, x1 = 0u, y1 = 0u;
+    uint32_t full = old[k].epoch != br_pass.epoch;
+    old[k].epoch = br_pass.epoch;
+    for (uint32_t y = 0; y < 62u; y += 4u) {
+        uint32_t end = y + 4u > 62u ? 62u : y + 4u, row = 0u;
+        for (uint32_t i = 0; i < 15u; ++i) {
+            uint32_t h = 2166136261u;
+            for (uint32_t r = y; r < end; ++r) {
+                const uint16_t *p = cv_px + r * 60u + i * 4u;
+                h = (h ^ p[0]) * 16777619u;
+                h = (h ^ p[1]) * 16777619u;
+                h = (h ^ p[2]) * 16777619u;
+                h = (h ^ p[3]) * 16777619u;
+            }
+            row = ((row << 7) | (row >> 25)) ^ h;
+            cols[i] = ((cols[i] << 11) | (cols[i] >> 21)) ^ h;
+        }
+        if (full || old[k].row[y / 4u] != row) {
+            old[k].row[y / 4u] = row;
+            if (y < y0) y0 = y;
+            y1 = end;
+        }
+    }
+    for (uint32_t i = 0; i < 15u; ++i) {
+        if (full || old[k].col[i] != cols[i]) {
+            old[k].col[i] = cols[i];
+            if (4u * i < x0) x0 = 4u * i;
+            x1 = 4u * i + 4u;
+        }
+    }
+    if (!x1 && !y1) return;
+    /* A difference on just one axis means the other checksum missed it. */
+    if (!x1 || !y1) { cv_blit(k * 60u, 86u); return; }
+    br_canvas_crop(x0, y0, x1 - x0, y1 - y0);
+    cv_blit(k * 60u + x0, 86u + y0);
+}
+
+/* Both ENV pages and COMP TIME. Layout changes clear the gap above the badges.
+ * Each 60-pixel column draws only its own controls. The values go first, then
+ * knob badges, then the curve. Its columns rotate while turning a knob, so a
+ * new value cannot keep restarting the leftmost column. */
+static void br_draw_curve(uint32_t force, uint32_t comp)
+{
+    static uint32_t previous[8], graph[4];
+    static uint8_t next[4], first;
     struct br_env_view v;
-    uint32_t hash[10], region, band;
+    uint32_t p = br_ui.part, screen = br_ui.screen[BR_PAGE_ENV], hash[4], shown = 0u;
+    uint32_t source = comp ? 0u : br_send_badges(p, screen ? BR_SOURCE_ENV : BR_SOURCE_AMP);
     v.focus = br_active_knob();
     for (uint32_t k = 0; k < 4u; ++k) {
-        v.c[k] = br_control(k); br_control_text(k, &v.c[k], v.value[k]);
-        v.env[k] = (uint32_t)v.c[k].value;
-        hash[k] = (k == v.focus) * 2u + 1u + br_ui_accent * 7u;
-        hash[4u+k] = (br_hash_text(v.value[k]) ^ br_hash_text(v.c[k].label) * 7u ^ (k == v.focus) << 30) * 31u + br_ui_accent;
+        br_control_t c = br_control(k);
+        char value[24];
+        uint32_t route = comp ? 0u : br_control_route_badges(k), band;
+        int32_t center = 30 + (int32_t)k * 60;
+        if (c.label[0]) shown |= 1u << k;
+        v.env[k] = (uint32_t)c.value;
+        br_control_text(k, &c, value);
+        uint32_t h = br_hash_text(value) ^ br_hash_text(c.label) * 7u ^ (k == v.focus) << 30;
+        if (!comp) {
+            h = ((h * 67u + route) * 67u + br_badge_pulse_key(p, route)) * 67u + source;
+            h = h * 31u + screen + p * 4u;
+        }
+        h = h * 31u + br_ui_accent;
+        if (force) previous[k] = ~h ^ br_pass.epoch;
+        while ((band = br_roll(&previous[k], &next[k], h, 2u)) < 2u) {
+            uint32_t y = band ? 121u : 108u;
+            cv_begin(60u, band ? 47u : 13u, BR_BACKGROUND);
+            cv_ox = (int32_t)k * 60; cv_oy = -(int32_t)y;
+            if (c.label[0]) {
+                br_draw_param_text(center, BR_PARAM_BODY_Y + BR_PARAM_VALUE_Y - 40,
+                                   value, c.label, k == v.focus ? BR_ACC : BR_DIM);
+                if (band && route) {
+                    uint32_t four = br_badge_count(route) == 4u;
+                    br_draw_route_badges(center + (four ? (k == 1u ? -8 : k == 2u ? 8 : 0) : 0),
+                                         four ? 127 : 130, route, p, BR_BACKGROUND);
+                }
+            }
+            if (band && k == 1u && (source & BR_BADGE_SEND1)) br_draw_route_badge(82, 159, 4u, p, BR_BACKGROUND);
+            if (band && k == 2u && (source & BR_BADGE_SEND2)) br_draw_route_badge(158, 159, 5u, p, BR_BACKGROUND);
+            cv_ox = cv_oy = 0;
+            br_crc_blit(k * 60u, 40u + y, &br_band_crc[k * 2u + band]);
+        }
     }
-    hash[8] = (((v.focus * 131u + v.env[0]) * 131u + v.env[1]) * 131u + v.env[2]) * 7u + br_ui_accent;
-    hash[9] = hash[8] * 131u + v.env[3];
-    br_view = &v; br_art = br_comp_time_art;
-    for (uint32_t i = 0; i < 10u; ++i) {
-        region = i < 8u ? (i + 4u) & 7u : i;
-        if (force) previous[region] = ~hash[region] ^ br_pass.epoch;
-        while ((band = br_roll(&previous[region], &next[region], hash[region], 2u)) < 2u) {
-            uint32_t x = region < 8u ? (region & 3u) * 60u : (region - 8u) * 120u;
-            uint32_t y0 = region < 4u ? band * 34u : region < 8u ? 108u + band * 13u : 46u + band * 31u;
-            uint32_t rows = region < 4u ? (band ? 12u : 34u) : region < 8u ? (band ? 47u : 13u) : 31u;
-            cv_begin(region < 8u ? 60u : 120u, rows, BR_BACKGROUND);
-            cv_oy = -(int32_t)y0; cv_ox = (int32_t)x;
-            br_comp_time_art();
-            cv_oy = 0; cv_ox = 0;
-            br_crc_blit(x, 40u + y0, &br_band_crc[region * 2u + band]);
+    for (uint32_t k = 0; k < 4u; ++k) {
+        if (br_region(&previous[4u + k], (k == v.focus) * 2u + 1u + br_ui_accent * 7u + ((shown >> k) & 1u), force)) {
+            cv_begin(60u, 12u, BR_BACKGROUND);
+            if ((shown >> k) & 1u) br_draw_knob_badge(k, 30, 0, k == v.focus);
+            cv_blit(k * 60u, BR_PARAM_BODY_Y);
+        }
+    }
+    if (comp) {
+        hash[0] = hash[1] = hash[2] = (((v.focus * 131u + v.env[0]) * 131u + v.env[1]) * 131u + v.env[2]) * 7u + br_ui_accent;
+        hash[3] = v.env[3] * 7u + br_ui_accent;
+    } else {
+        /* Attack and decay end by x 113. Release starts at x 171 or later. */
+        hash[0] = hash[1] = ((((v.focus < 3u ? v.focus : 3u) * 131u + v.env[0]) * 131u + v.env[1]) * 131u + v.env[2]) * 7u + br_ui_accent;
+        hash[2] = hash[3] = ((((v.focus == 2u) + (v.focus == 3u) * 2u + 8u) * 131u + v.env[2]) * 131u + v.env[3]) * 7u + br_ui_accent;
+    }
+    for (uint32_t i = 0, start = first; i < 4u; ++i) {
+        uint32_t k = (i + start) & 3u;
+        if (br_region(&graph[k], hash[k], force)) {
+            cv_begin(60u, 62u, BR_BACKGROUND);
+            cv_ox = (int32_t)k * 60; cv_oy = -46;
+            br_curve_art(&v, comp, k);
+            cv_ox = cv_oy = 0;
+            br_curve_blit(k);
+            first = (uint8_t)((k + 1u) & 3u);
         }
     }
     br_draw_status(force);
 }
+static void br_draw_envelope(uint32_t force) { br_draw_curve(force, 0u); }
+static void br_draw_comp_time(uint32_t force) { br_draw_curve(force, 1u); }
 
 /* Each PERFORM graph combines the two neighboring knob controls. */
 static void br_perform_filter_graph(int32_t x, int32_t y, uint32_t position, uint32_t resonance)
@@ -6896,7 +7103,8 @@ static void br_perform_filter_graph(int32_t x, int32_t y, uint32_t position, uin
         qx[i]=bw_q8(left)+i*(right-left)*8; qy[i]=bw_q8(base)-level*(base-top)*256/127;
     }
 #if BR_PIXEL_ICONS
-    pa_graph(qx, qy, 33u, bw_q8(base + 2), BR_ACC, pa_wash(BR_ACC));
+    pa_under(qx, qy, 33u, bw_q8(base + 2), BR_ACC, PA_BANDS | PA_SOFT | PA_GLOW);
+    pa_path(qx, qy, 33u, BR_ACC);
 #else
     bw_area(qx,qy,0,bw_q8(base),33u,BR_ACC,52,0);           /* a lighter wash: this panel is large */
     bw_path(qx,qy,33u,448u,BR_ACC);
@@ -6930,42 +7138,48 @@ static void br_draw_page_route_badge(uint32_t force, uint32_t part);
 /* A recessed slot: dark shaded top (inner shadow), lit bottom lip. */
 static void hds_well(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r)
 {
-    hd__rrect(x, y, w, h, r, RGB(10, 12, 13), RGB(10, 12, 13), C_BLACK, RGB(46, 53, 56), 0);   /* flat: no dither grain */
+    hd__rrect(x, y, w, h, r, BR_WELL_BG, BR_WELL_BG, C_BLACK, RGB(46, 53, 56), 0);   /* flat: no dither grain */
 }
-/* Two-column filter graph, then two knobs. Used for the global filter (GLO FILTER, RESONANCE, ENV DEPTH,
- * SMOOTH) and for each track's filter page (FILTER, RESONANCE, ENV DEPTH, KEY TRACK). */
+/* FILTER and RESONANCE share the chart. The two icons belong to
+ * ENV DEPTH and KEY TRACK (MONITOR on the global filter page). */
 /* The PERFORM screens (HOME filter, MIX 2) in four 60-px columns of five bands. Each column is three regions:
  * its knob badge (from the focus), its picture (from its knob; the filter graph's two columns from knobs 1
  * and 2 together) and its value, label and route badges (from its knob): a knob turn redraws its value and
  * its picture (or the graph's two), and only the bands whose pixels changed are sent. */
 struct br_perform_view {
-    br_control_t c[4];
+    const char *label[4];
     char value[4][24];
-    uint32_t q[4], kind[4], variant[4], route[4], has_env[4], env[4][4], focus, p;
-    uint32_t chart_position, chart_resonance;           /* what the filter chart shows (br_chart_shown) */
+    uint32_t q[2], kind[2], variant[2], route[4], focus, p;
+    const uint32_t *env[2];
+    uint32_t chart[2];           /* filter position and resonance, latched by br_chart_values */
 };
-static void br_perform_art(void)
+/* Every band fits one 60-pixel column. Draw only its half of the
+ * graph, its own icon, or the badge or caption in that column. */
+static __attribute__((noinline)) void br_perform_art(const struct br_perform_view *v, uint32_t k, uint32_t band)
 {
-    const struct br_perform_view *v = br_view;
-    int32_t top = -cv_oy, bottom = top + (int32_t)cv_h;
-    uint32_t k;
-    if (top < 74 && bottom > 12) {
-        hds_well(5,BR_PARAM_ICON_Y,111,62,6);             /* same 62-row height as the ENV chart */
-        for(k=1u;k<4u;++k) hd_line(9+(int32_t)k*102/4,BR_PARAM_ICON_Y+5,9+(int32_t)k*102/4,BR_PARAM_ICON_Y+57,RGB(22,26,28));
-        hd_line(9,BR_PARAM_ICON_Y+31,111,BR_PARAM_ICON_Y+31,RGB(22,26,28));
-        br_perform_filter_graph(4,BR_PARAM_ICON_Y,v->chart_position,v->chart_resonance);
-        for(k=2u;k<4u;++k)                                  /* the two right-hand controls are knobs */
-            if (v->c[k].label[0])
-                br_widget_draw(v->kind[k],(int32_t)k*60,BR_PARAM_ICON_Y,60,v->q[k],v->variant[k],v->has_env[k]?v->env[k]:0,0u);
-            else br_draw_empty_param((int32_t)k*60+10, BR_PARAM_ICON_Y+10, 40);
+    int32_t x = (int32_t)k * 60, center = x + 30;
+    if (band == 1u || band == 2u) {
+        if (k < 2u) {
+            hds_well(5,BR_PARAM_ICON_Y,111,62,6);
+            for (int32_t i = 1; i < 4; ++i)
+                hd_line(9+i*102/4,BR_PARAM_ICON_Y+5,9+i*102/4,BR_PARAM_ICON_Y+57,RGB(22,26,28));
+            hd_line(9,BR_PARAM_ICON_Y+31,111,BR_PARAM_ICON_Y+31,RGB(22,26,28));
+            br_perform_filter_graph(4,BR_PARAM_ICON_Y,v->chart[0],v->chart[1]);
+        } else if (v->label[k][0]) {
+            uint32_t icon = k - 2u;
+            br_widget_draw(v->kind[icon], x, BR_PARAM_ICON_Y, 60, v->q[icon], v->variant[icon],
+                           v->env[icon], 0u);
+#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+            br_light_strips(BR_ACC == BR_GLOBAL_ACC ? BR_PARTS : br_ui.part, 3u);
+#endif
+        } else br_draw_empty_param(x + 10, BR_PARAM_ICON_Y + 10, 40);
+        return;
     }
-    if (top >= 12 && bottom <= 74) return;              /* (rows 12..73 hold only the pictures) */
-    for(k=0;k<4u;++k) {
-        int32_t center=30+(int32_t)k*60;
-        if (!v->c[k].label[0]) continue;
-        br_draw_knob_badge(k,center,0,k==v->focus);
-        br_draw_param_text(center, BR_PARAM_VALUE_Y, v->value[k], v->c[k].label, BR_DIM);
-        if(v->route[k]) br_draw_route_badges(center,98,v->route[k],v->p,BR_BACKGROUND);
+    if (!v->label[k][0]) return;
+    if (!band) br_draw_knob_badge(k, center, 0, k == v->focus);
+    else {
+        br_draw_param_text(center, BR_PARAM_VALUE_Y, v->value[k], v->label[k], BR_DIM);
+        if (v->route[k]) br_draw_route_badges(center,98,v->route[k],v->p,BR_BACKGROUND);
     }
 }
 /* The filter chart is the dearest picture on the LCD link (about 15 kB, a whole 120 x 62 well), so while its
@@ -6977,7 +7191,7 @@ static void br_perform_art(void)
 static struct { uint32_t at; uint16_t ctx; uint8_t position, resonance; } br_chart_shown;
 static void br_chart_values(struct br_perform_view *v, uint32_t force)
 {
-    uint32_t position = (uint32_t)v->c[0].value, resonance = (uint32_t)v->c[1].value;
+    uint32_t position = v->chart[0], resonance = v->chart[1];
     uint16_t ctx = (uint16_t)(((br_ui.page * 16u + br_ui.screen[br_ui.page]) * 8u + v->p) | 0x8000u);
     if ((position != br_chart_shown.position || resonance != br_chart_shown.resonance) &&
         (force || !br_pass.on || ctx != br_chart_shown.ctx || fm1_ms - br_chart_shown.at >= BR_CHART_MS)) {
@@ -6985,7 +7199,7 @@ static void br_chart_values(struct br_perform_view *v, uint32_t force)
         br_chart_shown.at = fm1_ms;
     }
     br_chart_shown.ctx = ctx;
-    v->chart_position = br_chart_shown.position; v->chart_resonance = br_chart_shown.resonance;
+    v->chart[0] = br_chart_shown.position; v->chart[1] = br_chart_shown.resonance;
 }
 static void br_draw_perform(uint32_t force)
 {
@@ -6993,29 +7207,31 @@ static void br_draw_perform(uint32_t force)
     static uint32_t previous[12];
     static uint8_t next[12];
     struct br_perform_view v;
+    uint32_t companion[2][4];
     uint32_t k, p=br_ui.part, track=br_ui.page!=BR_PAGE_MIX, band, hash[12];
     v.p=p; v.focus=br_active_knob();
     for(k=0;k<4u;++k) {
-        br_control_t *c=&v.c[k];
-        int32_t range;
-        *c=br_control(k);
-        br_control_text(k,c,v.value[k]);
-        range=c->high-c->low;
-        v.q[k]=range>0?(uint32_t)(br_clip(c->value-c->low,0,range)*127/range):0u;
-        v.kind[k]=br_control_widget(k,c);
-        v.variant[k]=br_control_widget_variant(k,c,v.kind[k]);
-        v.has_env[k]=br_param_env(k,c,v.kind[k],v.env[k]);   /* companion values, when a parameter graphic asks */
+        br_control_t c = br_control(k);
+        v.label[k] = c.label;
+        br_control_text(k, &c, v.value[k]);
         v.route[k]=track?br_control_route_badges(k):0u;
-        hash[k]=((br_hash_text(v.value[k])*31u+br_hash_text(c->label))*67u+v.route[k])*67u+br_badge_pulse_key(p,v.route[k]);
+        hash[k]=((br_hash_text(v.value[k])*31u+br_hash_text(c.label))*67u+v.route[k])*67u+br_badge_pulse_key(p,v.route[k]);
         hash[k]=(hash[k]*31u+p)*31u+br_ui_accent;                       /* value, label, route badges */
         hash[4u+k]=(k==v.focus)*31u+br_ui_accent;                       /* the knob badge */
-        hash[8u+k]=((br_ui_accent*131u+v.q[k])*31u+v.kind[k])*31u+v.variant[k];   /* the picture */
-        if(v.has_env[k]) for(uint32_t i=0;i<4u;++i) hash[8u+k]=hash[8u+k]*131u+v.env[k][i];
+        if (k < 2u) { v.chart[k] = (uint32_t)c.value; continue; }
+        uint32_t icon = k - 2u;
+        int32_t range = c.high - c.low;
+        v.q[icon] = range > 0 ? (uint32_t)(br_clip(c.value - c.low, 0, range) * 127 / range) : 0u;
+        v.kind[icon] = br_control_widget(k, &c);
+        v.variant[icon] = br_control_widget_variant(k, &c, v.kind[icon]);
+        v.env[icon] = br_param_env(k, &c, v.kind[icon], companion[icon]) ? companion[icon] : 0;
+        hash[8u+k] = ((br_ui_accent*131u + v.q[icon])*31u + v.kind[icon])*31u + v.variant[icon];
+        if (v.env[icon])
+            for (uint32_t i = 0; i < 4u; ++i) hash[8u+k] = hash[8u+k]*131u + v.env[icon][i];
     }
     br_chart_values(&v,force);
-    for(k=0;k<2u;++k) hash[8u+k]=((br_ui_accent*131u+v.chart_position)*131u+v.chart_resonance)*3u+k;   /* (the graph) */
+    for(k=0;k<2u;++k) hash[8u+k]=((br_ui_accent*131u+v.chart[0])*131u+v.chart[1])*3u+k;   /* (the graph) */
     br_draw_page_route_badge(force,p); /* global filter also clears the track badge when switching directly */
-    br_view=&v; br_art=br_perform_art;
     for(uint32_t r=0;r<12u;++r) {   /* per 60-px column: value and badges first, then the knob badge, the picture */
         static const uint8_t first[3]={3u,0u,1u}, count[3]={2u,1u,2u};
         uint32_t part=r>>2, n=count[part];
@@ -7023,9 +7239,17 @@ static void br_draw_perform(uint32_t force)
         if(force) previous[r]=~hash[r]^br_pass.epoch;   /* (drawn whole) */
         while((band=br_roll(&previous[r],&next[r],hash[r],n))<n) {
             band+=first[part];
-            cv_begin(60,band_y[band+1u]-band_y[band],BR_BACKGROUND);cv_oy=-(int32_t)band_y[band];cv_ox=(int32_t)(k*60u);
-            br_perform_art();
-            cv_oy=0;cv_ox=0;br_crc_blit(k*60u,BR_PARAM_STANDARD_BODY_Y+band_y[band],&br_band_crc[k*5u+band]);
+            uint32_t y = band_y[band], end = band_y[band + 1u];
+#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+            /* The icons start on complete cells, the chart keeps its 31-row halves. */
+            if (k >= 2u && band == 1u) --end;
+            if (k >= 2u && band == 2u) --y;
+#endif
+            cv_begin(60, end - y, BR_BACKGROUND);
+            cv_oy = -(int32_t)y; cv_ox = (int32_t)(k * 60u);
+            br_perform_art(&v, k, band);
+            cv_oy = cv_ox = 0;
+            br_crc_blit(k * 60u, BR_PARAM_STANDARD_BODY_Y + y, &br_band_crc[k * 5u + band]);
         }
     }
     br_draw_status(force);
@@ -7040,7 +7264,6 @@ static void hds_tile(int32_t x, int32_t y, int32_t w, int32_t h)
     hd_rrect_frame(x, y, w, h, 6, RGB(52, 60, 64));
     hd__rrect(x + 1, y + 1, w - 2, h - 2, 5, RGB(30, 36, 39), RGB(11, 14, 16), RGB(72, 82, 86), RGB(6, 8, 9), 0);
 }
-#if BR_SEQ_2X8
 /* A step condition in at most four characters, for a 26 px drum cell or a tile ("" when ALWAYS). */
 static void sq_cond_short(char *out, uint32_t cond)
 {
@@ -7049,7 +7272,6 @@ static void sq_cond_short(char *out, uint32_t cond)
     if (cond == BR_STEP_COND_ALWAYS) out[0] = 0;
     else if (cond - 101u < 8u) br_text_copy(out, code[cond - 101u], 5u);
 }
-#endif
 static void br_draw_seq_control(uint32_t k, const br_control_t *c, const char *value)
 {
     int32_t range = c->high - c->low;
@@ -7139,7 +7361,6 @@ static void br_draw_seq_control(uint32_t k, const br_control_t *c, const char *v
         return;
     }
     pgd_seq_tile(k, c->value, q, c->low);   /* D21, instrument_widgets_params_d.c */
-#if BR_SEQ_2X8
     {   /* Value over label on every tile, as the Retrigger page does; a value too wide for the tile drops
          * its unit word (LENGTH) or takes the short condition code. */
         char text[24];
@@ -7152,31 +7373,9 @@ static void br_draw_seq_control(uint32_t k, const br_control_t *c, const char *v
         }
         br_widget_text((54 - br_widget_text_width(text)) / 2, 36, text, C_WHITE);
         br_widget_text((54 - br_widget_text_width(c->label)) / 2, 45, c->label, k == focus ? C_WHITE : BR_DIM);
-        return;
-    }
-#endif
-    if (k != focus) {
-        br_widget_text((54 - br_widget_text_width(c->label)) / 2, 37, c->label, BR_DIM);
-    } else {
-        char rows[2][9] = {{0}};
-        uint32_t count = 0u;
-        const char *at = value;
-        while (*at && count < 2u) {
-            uint32_t n = 0u, split = 0u;
-            while (n < 8u && at[n]) { if (at[n] == ' ') split = n; ++n; }
-            if (at[n] && split) n = split;
-            for (uint32_t i = 0u; i < n; ++i) rows[count][i] = at[i];
-            at += n;
-            while (*at == ' ') ++at;
-            ++count;
-        }
-        for (uint32_t row = 0u; row < count; ++row)
-            br_widget_text((54 - br_widget_text_width(rows[row])) / 2,
-                           37 + (int32_t)row * 8, rows[row], C_WHITE);
     }
 }
 
-#if BR_SEQ_2X8
 /* Two rows of eight 26 px cells, 2 px apart inside a beat and 8 px between the two beats of a row (the open
  * drum lane uses the same columns). Each cell's canvas runs to the next column, so it paints its own gap and
  * the length band or tie that crosses it. */
@@ -7233,10 +7432,8 @@ static void sq_chips(int32_t y, const char *const text[3], const uint16_t face[3
         x += cw + 6;
     }
 }
-#endif
 static void br_draw_drum_grid(uint32_t force)
 {
-#if BR_SEQ_2X8
     /* No ruler. Lanes stack from row 36 in kit order; the selected lane opens in place as two rows of eight
      * square cells (70 rows), the others stay one row of sixteen small cells (10 rows), 2 rows apart. A lane change
      * moves lanes, so it repaints like a layout change. Compact rows repaint per beat (four steps). */
@@ -7371,106 +7568,6 @@ static void br_draw_drum_grid(uint32_t force)
         }
     }
     br_draw_status(force);
-#else
-    static uint32_t ruler_old, row_old[BR_DRUM_LANES];
-    uint32_t p = br_ui.part, length = br_part[p].length, lane, step, cell, h;
-    uint32_t base = br_ui.step_bank * BR_BANK_STEPS;
-    uint32_t retrig = br_retrig_page();
-    uint32_t editing = retrig ? br_retrig_editing() : br_ui.step_edit_active;
-    uint32_t edit_step = retrig ? br_ui.retrig_step : br_ui.step_press_step;
-    h = edit_step ^ editing << 7 ^ length << 8 ^ br_playing << 16 ^ br_step_pos[p] << 20 ^ base << 24;
-    if (br_region(&ruler_old, h, force)) {
-        cv_begin(240, 14, BR_BACKGROUND);
-        br_widget_text(6, 2, "STEP", BR_DIM);
-        for (cell = 0; cell < BR_BANK_STEPS; cell++) {
-            step = base + cell;
-            int32_t x = 42 + (int32_t)cell * 12;
-            uint32_t value = step + 1u;
-            uint16_t color = step < length ? BR_DIM : BR_LINE;
-            char number[8];
-            if (editing && step == edit_step) color = BR_ACC;
-            br_number(number, (int32_t)value);
-            br_widget_text(x + (12 - br_widget_text_width(number)) / 2, 0, number, color);
-            if (br_playing && step == br_step_pos[p]) hd_rrect(x + 1, 10, 10, 2, 1, C_WHITE);
-            if (editing && step == edit_step) hd_rrect(x + 1, 12, 10, 2, 1, BR_ACC);
-        }
-        cv_blit(0, 36);
-    }
-    for (lane = 0; lane < BR_DRUM_LANES; lane++) {
-        uint32_t selected = lane == br_ui.lane;
-        uint16_t background = selected ? BR_CARD : BR_BACKGROUND;
-        h = (p + 1u) * 31u + br_part[p].sound.preset;
-        h = h * 31u + length; h = h * 31u + selected; h = h * 31u + base;
-        h = h * 31u + br_drum_voice_id(br_part[p].sound.drum_voice_mask, lane);
-        if (selected) h = (h * 31u + edit_step) * 3u + editing;
-        for (cell = 0; cell < BR_BANK_STEPS; cell++) {
-            step = base + cell;
-            uint32_t word = br_part[p].step[step];
-            h = h * 31u + ((BR_STEP_HIT(word) >> lane) & 1u) +
-                (((BR_STEP_ACC(word) >> lane) & 1u) << 1);
-            if (retrig) h = h * 67u + br_seq_kit_retrig[step][lane];
-            h = h * 31u + br_step_length_get(p, step, lane);
-            h = h * 31u + br_step_condition_get(p, step, lane);
-            h = h * 31u + br_step_note_get(p, step, lane);
-            h = h * 31u + br_step_velocity_get(p, step, lane);
-            h = h * 31u + br_step_length_coverage(p, step, lane, 1u);
-        }
-        if (!br_region(&row_old[lane], h, force)) continue;
-        (void)background;
-        cv_begin(240, 18, BR_BACKGROUND);
-        if (selected) {                 /* a soft band, the lane accent as a small pill at its left */
-            hd_rrect_grad(0, 1, 240, 16, 5, RGB(30, 36, 40), RGB(13, 16, 18));
-            hd_rrect(0, 3, 2, 12, 1, BR_ACC);
-        }
-        br_widget_text(6, 5,
-                       br_drum_voice_label(br_part[p].sound.drum_voice_mask, lane),
-                       selected ? C_WHITE : BR_DIM);
-        for (cell = 0; cell < BR_BANK_STEPS; cell++) {
-            step = base + cell;
-            int32_t x = 44 + (int32_t)cell * 12;
-            uint32_t word = br_part[p].step[step];
-            uint32_t hit = (BR_STEP_HIT(word) >> lane) & 1u;
-            uint32_t coverage = step < length ? br_step_length_coverage(p, step, lane, 1u) : 0u;
-            uint32_t edit = selected && editing && step == edit_step;
-            if (edit) {                 /* the held step: a bright rounded ring with a softer inner edge */
-                hd_rrect_frame(x - 2, 0, 12, 18, 3, C_WHITE);
-                hd_rrect_frame(x - 1, 1, 10, 16, 2, RGB(176, 182, 184));
-            }
-            if (step >= length) hd_rrect(x, 4, 8, 10, 2, RGB(16, 19, 20));
-            else if (hit && !coverage) hd_bevel(x, 4, 8, 10, 2, BR_ACC);
-            else if (!edit || hit) hd_rrect_grad(x, 4, 8, 10, 2, RGB(54, 62, 66), RGB(36, 42, 45));
-            if (coverage) hd_bevel(x, 4, (int32_t)((coverage * 8u + 15u) / 16u), 10, 2, hit ? BR_ACC : BR_LENGTH_BG);
-            if (step < length && hit && ((BR_STEP_ACC(word) >> lane) & 1u))
-                hd_circle_q8((x + 4) * 256, 9 * 256, 2 * 256, 0, C_WHITE);
-            if (retrig && step < length && hit && (br_seq_kit_retrig[step][lane] & 7u)) {
-                hd_rrect(x + 1, 5, 2, 8, 1, C_WHITE);
-                hd_rrect(x + 5, 5, 2, 8, 1, C_WHITE);
-            }
-            if (step < length && hit) {
-                if (br_step_note_get(p, step, lane) != 60u) hd_rrect(x + 1, 1, 2, 2, 1, C_WHITE);
-                if (br_step_condition_get(p, step, lane) != BR_STEP_COND_ALWAYS) hd_rrect(x + 5, 1, 2, 2, 1, BR_ACC);
-            }
-        }
-        cv_blit(0, 50 + lane * 18u);
-    }
-    {
-        static uint32_t controls_old[4];
-        uint32_t k;
-        for (k = 0; k < 4u; ++k) {
-            br_control_t c = br_control(k);
-            char value[24];
-            uint32_t hash;
-            br_control_text(k, &c, value);
-            hash = br_hash_text(value) ^ br_hash_text(c.label) ^ br_ui.part ^
-                br_ui.cursor << 8 ^ br_ui.lane << 16 ^ (k == br_active_knob() ? 0x80000000u : 0u);
-            if (br_region(&controls_old[k], hash * 131u + (uint32_t)c.value + ((uint32_t)c.low << 12) + ((uint32_t)c.high << 20), force)) {
-                br_draw_seq_control(k, &c, value);
-                cv_blit(4u + k * 60u, 158u);
-            }
-        }
-    }
-    br_draw_status(force);
-#endif
 }
 
 /* The four kit lanes share the kit colour and line up with the four knobs. */
@@ -7565,13 +7662,17 @@ static void br_level_strip_art(void)
     uint32_t drum = v->lane < BR_DRUM_LANES;
     hds_fader(0, drum ? 42 : 32, drum ? 114 : 124, drum ? 46 : 36, drum ? 106 : 114, (drum ? 46 : 36) + v->cap, 0,
               v->selected, v->dim, v->dim ? BR_DIM : v->selected ? C_WHITE : v->color);
+    if (!cv_h) return;  /* Only the moving cap above contributes a mark. */
+    if (-cv_oy < 40) {
+        if (drum) {
+            const char *name = br_drum_voice_name[br_drum_voice_id(br_part[BR_DRUM_PART].sound.drum_voice_mask, v->lane)];
+            char badge[3] = {'D', (char)('1' + v->lane), 0};
+            hdp_badge(12, 6, 30, v->color, badge);   /* the header badge's family */
+            br_widget_text(27 - br_widget_text_width(name) / 2, 30, name, v->selected ? C_WHITE : BR_DIM);
+        } else br_track_badge(12, 6, v->p, 0);
+    }
+    if ((int32_t)cv_h - cv_oy <= 158) return;
     hds_mute_solo(v->muted, v->solo);
-    if (drum) {
-        const char *name = br_drum_voice_name[br_drum_voice_id(br_part[BR_DRUM_PART].sound.drum_voice_mask, v->lane)];
-        char badge[3] = {'D', (char)('1' + v->lane), 0};
-        hdp_badge(12, 6, 30, v->color, badge);   /* the header badge's family */
-        br_widget_text(27 - br_widget_text_width(name) / 2, 30, name, v->selected ? C_WHITE : BR_DIM);
-    } else br_track_badge(12, 6, v->p, 0);
     br_widget_text(8 + (15 - br_widget_text_width("M")) / 2, 161, "M", v->muted ? C_BLACK : BR_DIM);
     br_widget_text(32 + (15 - br_widget_text_width("S")) / 2, 161, "S", v->solo ? C_BLACK : BR_DIM);
 }
@@ -7784,46 +7885,26 @@ static void br_draw_mixer(uint32_t force)
 /* Kit strips retain the full height; FX sends leave room for the shortcut cue. */
 #define BR_FX_STRIP_H 192u
 #define BR_FX_SEND_STRIP_H 178u
-#if BR_PIXEL_ICONS
-/* The same tile in cells: a flat face with its corners cut, a paler top row, and black art (a bolt, bars,
- * a sine, three nested arches). */
+/* The four FX strip labels sit on the same rounded face as track names. */
 static void br_fx_icon(int32_t x, int32_t y, uint32_t k, uint16_t color)
 {
-    int32_t cx = x >> 1, cy = y >> 1, px[13], py[13];
-    uint32_t i;
-    px_badge(x, y, 30, 20, color, 2, 1);
-    if (k == 0u) {                      /* drive: a band and a dart overlap into the bolt */
-        static const uint8_t bolt[8][2] = {{8, 3}, {7, 3}, {6, 3}, {5, 5}, {7, 2}, {6, 2}, {5, 2}, {5, 1}};
-        for (i = 0u; i < 8u; ++i) pa_cells(cx + bolt[i][0], cy + 1 + (int32_t)i, cx + bolt[i][0] + bolt[i][1] - 1, cy + 1 + (int32_t)i, C_BLACK);
-    } else if (k == 1u) {               /* delay: bars mirrored about the centre */
-        static const uint8_t height[5] = {3, 5, 7, 5, 3};
-        for (i = 0u; i < 5u; ++i) pa_cells(cx + 3 + 2 * (int32_t)i, cy + 9 - height[i], cx + 3 + 2 * (int32_t)i, cy + 8, C_BLACK);
-    } else if (k == 2u) {               /* modulation: one and a quarter sine cycles */
-        for (i = 0u; i <= 12u; ++i) {
-            px[i] = bw_q8(x + 4) + (int32_t)i * 22 * 256 / 12;
-            py[i] = bw_q8(y + 10) - bw_sine(i * 6827u) * 6 / 64;
-        }
-        pa_path(px, py, 12u, C_BLACK);  /* (its last cell left off: two cells clear of the badge's edge each side) */
-    } else {                            /* reverb: nested arches, a hall receding */
-        for (i = 0u; i < 3u; ++i) {
-            int32_t a = cx + 2 + 2 * (int32_t)i, b = cx + 12 - 2 * (int32_t)i, top = cy + 1 + 2 * (int32_t)i;
-            pa_cells(a + 1, top, b - 1, top, C_BLACK);
-            pa_cells(a, top + 1, a, cy + 8, C_BLACK);
-            pa_cells(b, top + 1, b, cy + 8, C_BLACK);
-        }
-    }
-}
+#if BR_PIXEL_BADGES
+    px_send_icon(x, y, k, color);
 #else
-/* A beveled tile with smooth black art: a filled bolt, rounded bars, a sine,
- * three round-topped arches. */
-static void br_fx_icon(int32_t x, int32_t y, uint32_t k, uint16_t color)
-{
     int32_t px[13], py[13];
     uint32_t i;
+    /* The gloss has a second bright row. Leave it and the matching
+     * lower edge clear without shifting the centre of the artwork. */
+    const int32_t inset = BR_PIXEL_ICONS ? 1 : 0;
+#if BR_PIXEL_ICONS
+    if (y + cv_oy >= (int32_t)cv_h || y + cv_oy + 20 <= 0) return;
+    hdc_gloss(x, y, 30, 20, 5, color);
+#else
     hd_bevel(x, y, 30, 20, 5, color);
+#endif
     if (k == 0u) {                      /* drive: a slanted band and a dart overlap into the bolt */
-        int32_t ax[4] = {x + 15, x + 21, x + 15, x + 8}, ay[4] = {y + 2, y + 2, y + 11, y + 11};
-        int32_t bx[4] = {x + 13, x + 22, x + 10, x + 10}, by[4] = {y + 8, y + 8, y + 18, y + 18};
+        int32_t ax[4] = {x + 15, x + 21, x + 15, x + 8}, ay[4] = {y + 2 + inset, y + 2 + inset, y + 11, y + 11};
+        int32_t bx[4] = {x + 13, x + 22, x + 10, x + 10}, by[4] = {y + 8, y + 8, y + 18 - inset, y + 18 - inset};
         hd_poly4(ax, ay, C_BLACK);
         hd_poly4(bx, by, C_BLACK);
     } else if (k == 1u) {               /* delay: bars mirrored about the centre */
@@ -7834,23 +7915,23 @@ static void br_fx_icon(int32_t x, int32_t y, uint32_t k, uint16_t color)
             px[i] = bw_q8(x + 4) + (int32_t)i * 22 * 256 / 12;
             py[i] = bw_q8(y + 10) - bw_sine(i * 6827u) * 6 / 64;
         }
-        bw_path(px, py, 13u, 512u, C_BLACK);
+        hdp_path(px, py, 13u, 512u, C_BLACK);
     } else {                            /* reverb: nested round arches, a hall receding */
         for (i = 0u; i < 3u; ++i) {
-            int32_t hw = (11 - 4 * (int32_t)i) * 256 - 128, top = 2 + 4 * (int32_t)i, r = i == 2u ? 2 : 4, n = 1;
+            int32_t hw = (11 - 4 * (int32_t)i) * 256 - 128, top = 2 + inset + 4 * (int32_t)i, r = i == 2u ? 2 : 4, n = 1;
             int32_t cx = (x + 15) * 256, cyq = bw_q8(y + top + r), side = hw - r * 256;
-            px[0] = cx - hw; py[0] = bw_q8(y + 17);
+            px[0] = cx - hw; py[0] = bw_q8(y + 17 - inset);
             for (int32_t a = 0; a < 10; ++a) {   /* two rounded shoulders, flat between */
                 uint32_t ph = 49152u + (uint32_t)a * 4096u - (a > 4 ? 4096u : 0u);
                 px[n] = cx + (a < 5 ? -side : side) + bw_sine(ph) * r / 64;
                 py[n++] = cyq - bw_sine(ph + 16384u) * r / 64;
             }
-            px[n] = cx + hw; py[n++] = bw_q8(y + 17);
-            bw_path(px, py, (uint32_t)n, 448u, C_BLACK);
+            px[n] = cx + hw; py[n++] = bw_q8(y + 17 - inset);
+            hdp_path(px, py, (uint32_t)n, 448u, C_BLACK);
         }
     }
+#endif
 }
-#endif /* BR_PIXEL_ICONS */
 
 static void br_draw_fx_send(uint32_t force)
 {
@@ -7875,10 +7956,9 @@ static void br_draw_fx_send(uint32_t force)
         uint32_t offset, h = ((value * 31u + active) * 31u + p) * 31u + k;
         h = (h * 67u + routes) * 67u + br_badge_pulse_key(p, routes);
         for (offset = 0; offset < BR_FX_SEND_STRIP_H; offset += 40u) {
-            uint32_t tick, rows = BR_FX_SEND_STRIP_H - offset;
+            uint32_t rows = BR_FX_SEND_STRIP_H - offset;
             if (!br_band(&strip_old[k], &strip_next[k], h, offset / 40u, force)) continue;
             int32_t cap = top + 1 + track_h - height;
-            (void)tick;
             cv_begin(54, rows < 40u ? rows : 40u, BR_BACKGROUND);
             cv_oy = -(int32_t)offset;
             if (active) {
@@ -7902,29 +7982,6 @@ static void br_draw_fx_send(uint32_t force)
             br_fx_icon(12, icon_y, send, color);
             cv_oy = 0;
             cv_blit(4u + k * 60u, 34u + offset);
-            continue;
-            cv_begin(54, rows < 40u ? rows : 40u, bg);
-            cv_oy = -(int32_t)offset;
-            if (active) {
-                br_art_line(0, 0, 53, 0, BR_LINE); br_art_line(0, (int32_t)BR_FX_SEND_STRIP_H - 1, 53, (int32_t)BR_FX_SEND_STRIP_H - 1, BR_LINE);
-                br_art_line(0, 0, 0, (int32_t)BR_FX_SEND_STRIP_H - 1, BR_LINE); br_art_line(53, 0, 53, (int32_t)BR_FX_SEND_STRIP_H - 1, BR_LINE);
-            }
-            br_control_frame(8, top, 38, frame_h);
-            br_art_rect(16, top + 4, 22, track_h, BR_LINE);
-            if (height) br_art_rect(16, top + 4 + track_h - height, 22, height, color);
-            for (tick = 0; tick <= 4u; ++tick) {
-                int32_t y = top + 4 + (int32_t)tick * travel / 4;
-                br_art_line(10, y, 13, y, BR_LINE); br_art_line(41, y, 44, y, BR_LINE);
-            }
-            br_art_rect(14, top + 1 + track_h - height, 26, 5, C_WHITE);
-            br_draw_route_badges(27, top + frame_h, routes, p, bg);
-            {
-                static const char *const send_name[4] = {"DRIVE", "DELAY", "MOD", "REVERB"};
-                br_widget_text(27 - br_widget_text_width(send_name[send]) / 2, label_y, send_name[send], active ? C_WHITE : BR_DIM);
-            }
-            br_fx_icon(12, icon_y, send, color);
-            cv_oy = 0;
-            cv_blit(4u + k * 60u, 34u + offset);
         }
     }
     br_draw_status(force);
@@ -7932,7 +7989,6 @@ static void br_draw_fx_send(uint32_t force)
 
 static void br_draw_tonal_steps(uint32_t force)
 {
-#if BR_SEQ_2X8
     static uint32_t old_cell[BR_BANK_STEPS], old_control[4], old_chip;
     uint32_t p = br_ui.part, base = br_ui.step_bank * BR_BANK_STEPS, length = br_part[p].length, cell, k, h;
     for (cell = 0; cell < BR_BANK_STEPS; ++cell) {
@@ -8021,124 +8077,6 @@ static void br_draw_tonal_steps(uint32_t force)
         cv_blit(4u + k * 60u, 158);
     }
     br_draw_status(force);
-#else
-    static uint32_t old_cell[BR_BANK_STEPS], old_control[4], old_hint;
-    uint32_t p = br_ui.part, base = br_ui.step_bank * BR_BANK_STEPS, cell, k;
-#if BR_PRODUCT_SMK37
-    const uint32_t columns = 8u, card_width = 26u, pitch = 30u, row_pitch = 36u;
-    if (br_region(&old_hint, 1u, force)) {
-        cv_begin(240, 22, BR_BACKGROUND);
-        const char *hint = "KEYS SET PITCH   PADS SET STEPS";
-        br_widget_text((240 - br_widget_text_width(hint)) / 2, 8, hint, BR_DIM);
-        cv_blit(0, 125);
-    }
-#endif
-    for (cell = 0; cell < BR_BANK_STEPS; ++cell) {
-        uint32_t at = base + cell, word = br_part[p].step[at];
-        uint32_t enabled = at < br_part[p].length, active = enabled && (word & BR_STEP_ON);
-        uint32_t selected = br_ui.step_edit_active && at == br_ui.step_press_step,
-                 playhead = br_playing && at == br_step_pos[p];
-        uint32_t coverage = br_step_length_coverage(p, at, 0u, 0u);
-        uint32_t condition = br_step_condition_get(p, at, 0u);
-        uint32_t h = word ^ at << 8 ^ selected << 16 ^ playhead << 17 ^ enabled << 18 ^ p << 20;
-        uint32_t width;
-        h = h * 31u + br_step_length_get(p, at, 0u);
-        h = h * 31u + condition;
-        h = h * 31u + coverage;
-        char number[8], note[16];
-        uint16_t bg = active ? BR_CARD : BR_BACKGROUND;
-        if (!br_region(&old_cell[cell], h, force)) continue;
-        /* Rounded cells: lit in a deep shade of the track colour when on, the held length as a brighter band,
-         * quiet when empty, only an outline past the pattern's end; playhead and held step get a bright ring. */
-        (void)bg;
-        cv_begin(54, 28, BR_BACKGROUND);
-        if (active) hd__rrect(0, 0, 53, 27, 5, hd_darken(BR_ACC, 170u), hd_darken(BR_ACC, 214u),
-                              hd_darken(BR_ACC, 100u), hd_darken(BR_ACC, 226u), 0);
-        else if (enabled) hd__rrect(0, 0, 53, 27, 5, RGB(14, 17, 19), RGB(14, 17, 19), RGB(30, 35, 38), RGB(8, 10, 11), 0);
-        else hd_rrect_frame(0, 0, 53, 27, 5, RGB(24, 28, 30));
-        if (coverage) {
-            width = (coverage * 51u + 15u) / 16u;
-            hd__rrect(1, 1, (int32_t)width, 25, 4, hd_darken(BR_ACC, 120u), hd_darken(BR_ACC, 176u),
-                      hd_darken(BR_ACC, 60u), hd_darken(BR_ACC, 196u), 0);
-        }
-        br_number(number, (int32_t)at + 1);
-        br_widget_text(3, 2, number, enabled ? BR_DIM : BR_LINE);
-        br_note_text(note, active ? (int32_t)BR_STEP_NOTE(word) : -1);
-        if (active) br_chord_suffix(note, word);
-        if (active) {
-            br_widget_text((54 - br_widget_text_width(note)) / 2, 13, note, C_WHITE);
-            hd_rrect(3, 23, (int32_t)(BR_STEP_VEL(word) * 47u / 127u) + 1, 2, 1, hd_lighten(BR_ACC, 80u));
-            if (condition != BR_STEP_COND_ALWAYS) hd_circle_q8(48 * 256, 5 * 256, 2 * 256, 0, hd_lighten(BR_ACC, 60u));
-            if (word & BR_STEP_TIE) hd_line(41, 4, 50, 4, hd_lighten(BR_ACC, 60u));
-        } else br_widget_text(24, 16, "-", enabled ? BR_DIM : BR_LINE);
-        if (selected || playhead) {
-            uint16_t edge = playhead ? hd_lighten(BR_ACC, 40u) : C_WHITE;
-            hd_rrect_frame(0, 0, 53, 27, 5, edge);
-            hd_rrect_frame(1, 1, 51, 25, 4, hd_darken(edge, 110u));
-        }
-        cv_blit(4u + (cell & 3u) * 60u, 42u + (cell >> 2) * 32u);
-        continue;
-#if BR_PRODUCT_SMK37
-        cv_begin(card_width, 28, bg);
-        if (coverage) {
-            width = (coverage * (card_width - 2u) + 15u) / 16u;
-            cv_rect(1, 1, (int32_t)width, 25, BR_LENGTH_BG);
-        }
-        br_number(number, (int32_t)at + 1);
-        br_widget_text(3, 2, number, enabled ? BR_DIM : BR_LINE);
-        br_note_text(note, active ? (int32_t)BR_STEP_NOTE(word) : -1);
-        if (active) {
-            br_widget_text(((int32_t)card_width - br_widget_text_width(note)) / 2, 13, note, C_WHITE);
-            br_art_rect(3, 25, (int32_t)(BR_STEP_VEL(word) * (card_width - 6u) / 127u), 1, BR_DIM);
-            if (condition != BR_STEP_COND_ALWAYS) br_art_rect((int32_t)card_width - 8, 3, 3, 3, BR_ACC);
-            if (word & BR_STEP_TIE) br_art_line((int32_t)card_width - 11, 4, (int32_t)card_width - 4, 4, BR_ACC);
-        } else br_widget_text((int32_t)card_width / 2 - 3, 16, "-", enabled ? BR_DIM : BR_LINE);
-        br_art_line(0, 27, (int32_t)card_width - 1, 27, BR_LINE);
-        if (selected || playhead) {
-            uint16_t edge = playhead ? BR_ACC : C_WHITE;
-            br_art_line(0, 0, (int32_t)card_width - 1, 0, edge); br_art_line(0, 26, (int32_t)card_width - 1, 26, edge);
-            br_art_line(0, 0, 0, 26, edge); br_art_line((int32_t)card_width - 2, 0, (int32_t)card_width - 2, 26, edge);
-        }
-        cv_blit(3u + cell % columns * pitch, 42u + cell / columns * row_pitch);
-#else
-        cv_begin(54, 28, bg);
-        if (coverage) {
-            width = (coverage * 52u + 15u) / 16u;
-            cv_rect(1, 1, (int32_t)width, 25, BR_LENGTH_BG);
-        }
-        br_number(number, (int32_t)at + 1);
-        br_widget_text(3, 2, number, enabled ? BR_DIM : BR_LINE);
-        br_note_text(note, active ? (int32_t)BR_STEP_NOTE(word) : -1);
-        if (active) br_chord_suffix(note, word);
-        if (active) {
-            br_widget_text((54 - br_widget_text_width(note)) / 2, 13, note, C_WHITE);
-            br_art_rect(3, 25, (int32_t)(BR_STEP_VEL(word) * 48u / 127u), 1, BR_DIM);
-            if (condition != BR_STEP_COND_ALWAYS) br_art_rect(46, 3, 3, 3, BR_ACC);
-            if (word & BR_STEP_TIE) br_art_line(43, 4, 50, 4, BR_ACC);
-        } else br_widget_text(24, 16, "-", enabled ? BR_DIM : BR_LINE);
-        br_art_line(0, 27, 53, 27, BR_LINE);
-        if (selected || playhead) {
-            uint16_t edge = playhead ? BR_ACC : C_WHITE;
-            br_art_line(0, 0, 53, 0, edge); br_art_line(0, 26, 53, 26, edge);
-            br_art_line(0, 0, 0, 26, edge); br_art_line(52, 0, 52, 26, edge);
-        }
-        cv_blit(4u + (cell & 3u) * 60u, 42u + (cell >> 2) * 32u);
-#endif
-        old_cell[cell] = h;
-    }
-    for (k = 0; k < 4u; ++k) {
-        br_control_t c = br_control(k);
-        char value[24];
-        uint32_t h;
-        br_control_text(k, &c, value);
-        h = br_hash_text(value) ^ br_hash_text(c.label) ^ p ^
-            br_ui.cursor << 8 ^ br_ui.lane << 16 ^ (k == br_active_knob() ? 0x80000000u : 0u);
-        if (!br_region(&old_control[k], h * 131u + (uint32_t)c.value + ((uint32_t)c.low << 12) + ((uint32_t)c.high << 20), force)) continue;
-        br_draw_seq_control(k, &c, value);
-        cv_blit(4u + k * 60u, 166);
-    }
-    br_draw_status(force);
-#endif
 }
 
 /* The label above the controls names the LFO or patch being edited. */
@@ -8415,7 +8353,8 @@ static void br_draw_page_route_badge(uint32_t force, uint32_t part)
         br_draw_named_badge_scaled(120, 1, label, br_retrig_editing() ? BR_ACC : BR_LINE, 2);
     }
     cv_oy = 0;
-    cv_blit(0, 38);
+    static uint32_t badge_crc;
+    br_crc_blit(0, 38, &badge_crc);
 }
 
 /* Page position follows navigation order, including the reordered Global pages. */
@@ -8541,7 +8480,7 @@ static void br_draw_sel(uint32_t force)
     br_draw_status(force);
 }
 
-static void br_repaint_layout_background(uint32_t layout, uint32_t keep_dots)
+static void br_repaint_layout_background(uint32_t layout, uint32_t keep_dots, uint32_t compressor)
 {
     uint32_t k;
 #if BR_PRODUCT_SMK37
@@ -8559,23 +8498,24 @@ static void br_repaint_layout_background(uint32_t layout, uint32_t keep_dots)
         br_background_rect(0, 32, 240, 184);
     } else if (layout == 9u) {
         br_background_rect(0, 32, 240, 198);
-    } else if (layout == 0u || layout == 6u) {
-        br_background_rect(0, 32, 240, 42);   /* (rows 74.. are the cards' or panels': drawn whole, not wiped first) */
+    } else if (layout == 0u || layout == 6u || layout == 5u) {
+        /* Cards and PERFORM paint the entire badge at 38..73. Only the graphs and
+         * compressor leave that space uncovered. The knob columns replace all
+         * rows through 207 (193 for PERFORM), including the sides of the dots. */
+        uint32_t shared = br_draw_layout_old == 0u || br_draw_layout_old == 6u || br_draw_layout_old == 5u;
+        if (!shared) br_background_rect(0, 32, 240, 6);
+        if (compressor || layout == 5u) br_background_rect(0, 38, 240, 36);
         if (layout == 6u) {
             if (keep_dots) {
-                br_background_rect(0, 190, 240, 10);
+                br_background_rect(0, 194, 240, 6);
                 br_background_rect(0, 200, 80, 8);
                 br_background_rect(160, 200, 80, 8);
-                br_background_rect(0, 208, 240, 8);
-            } else br_background_rect(0, 190, 240, 26);
+            } else br_background_rect(0, 194, 240, 14);
         }
-    } else if (layout == 5u) {
-        br_background_rect(0, 32, 240, 8);
+        if (!shared) br_background_rect(0, 208, 240, 8);
     } else if (layout == 1u || layout == 11u) {
-        uint32_t rows_end = 50u + BR_DRUM_LANES * 18u;
         br_background_rect(0, 32, 240, 4u);
-        if (!BR_SEQ_2X8) br_background_rect(0, rows_end, 240, 162u - rows_end);   /* 2x8: the grid clears between lanes */
-        br_background_rect(0, 210, 240, layout == 11u ? 30 : 20);
+        br_background_rect(0, 210, 240, 6);
         for (k = 0; k < 4u; ++k) {
             br_background_rect(k * 60u, 158, 4, 52);
             br_background_rect(k * 60u + 58u, 158, 2, 52);
@@ -8583,7 +8523,7 @@ static void br_repaint_layout_background(uint32_t layout, uint32_t keep_dots)
     } else if (layout == 2u || layout == 8u || layout == 10u) {   /* the mixer and the FX send bars share this frame */
         uint32_t strip_h = layout == 8u ? BR_FX_SEND_STRIP_H : 176u, bottom = 34u + strip_h;
         br_background_rect(0, 32, 240, 2);
-        br_background_rect(0, bottom, 240, bottom < 216u ? 216u - bottom : 230u - bottom);
+        br_background_rect(0, bottom, 240, 216u - bottom);
         for (k = 0; layout == 8u && k < 4u; ++k) {   /* (the mixers' strips are 60 px: they draw their gaps) */
             br_background_rect(k * 60u, 34, 4, strip_h);
             br_background_rect(k * 60u + 58u, 34, 2, strip_h);
@@ -8604,11 +8544,30 @@ static void br_repaint_layout_background(uint32_t layout, uint32_t keep_dots)
         /* The SMK pattern view places additional labels below the ruler. */
         br_background_rect(0, 108, 240, 27);
 #endif
+#if !BR_PRODUCT_SMK37
+    } else if (layout == 12u || layout == 13u) {
+        /* Pattern row or song ribbon, position and knob columns paint the rest. */
+        if (layout == 12u) {
+            br_background_rect(0, 32, 240, 12);
+            br_background_rect(0, 58, 240, 2);
+            br_background_rect(0, 96, 240, 20);
+        } else {
+            br_background_rect(0, 32, 240, 2);
+            br_background_rect(0, 88, 240, 4);
+            br_background_rect(0, 108, 240, 8);
+        }
+        br_background_rect(0, 134, 240, 12);
+        for (k = 0; k < 4u; ++k) {
+            br_background_rect(k * 60u, 146, 4, 52);
+            br_background_rect(k * 60u + 58u, 146, 2, 52);
+        }
+        br_background_rect(0, 198, 240, 18);
+#endif
 #endif
     } else if (layout >= 12u) {
         br_background_rect(0, 32, 240, 184);
 #endif
-    } else if (layout == 3u && BR_SEQ_2X8) {     /* 2x8 cells paint their own column gaps; the caption owns 122-161 */
+    } else if (layout == 3u) {     /* 2x8 cells paint their own column gaps; the caption owns 122-161 */
         br_background_rect(0, 32, 240, 4);
         br_background_rect(0, 76, 240, 6);
         br_background_rect(0, 36, 6, 86);
@@ -8616,17 +8575,6 @@ static void br_repaint_layout_background(uint32_t layout, uint32_t keep_dots)
         for (k = 0; k < 4u; ++k) {
             br_background_rect(k * 60u, 158, 4, 52);
             br_background_rect(k * 60u + 58u, 158, 2, 52);
-        }
-    } else if (layout == 3u) {
-#if BR_PRODUCT_SMK37
-        br_background_rect(0, 32, 240, 138);
-#endif
-        br_background_rect(0, 32, 240, 10);
-        br_background_rect(0, 222, 240, 8);
-        for (k = 0; k < 4u; ++k) {
-            br_background_rect(0, 70u + k * 32u, 240, 4);
-            br_background_rect(k * 60u, 42, 4, 180);
-            br_background_rect(k * 60u + 58u, 42, 2, 180);
         }
     } else if (layout == 4u) {
         uint32_t rows_end = 54u + BR_DRUM_LANES * 18u;
@@ -8667,34 +8615,33 @@ static void br_intro_frame(void)
 #else
 #include "../gen/jamesos_start_rle.inc"
 
-/* Expand the native-size RGB565 art into six 40-row canvases.
- * Runs cross strip boundaries; all decode state stays on the stack. */
+/* Two low-first nibbles per byte. A zero introduces a black skip,
+ * with a second zero for a full byte count. The canvas is already black. */
+static uint32_t br_intro_nibble(uint32_t at)
+{
+    return (br_startup_art_rle[at >> 1] >> ((at & 1u) * 4u)) & 15u;
+}
+
 static void br_intro_frame(void)
 {
-    uint32_t strip, pixel, offset = 0u, remaining = 0u;
-    uint16_t color = 0u;
-    for (strip = 0u; strip < 6u; ++strip) {
+    uint32_t pixel = BR_STARTUP_ART_TOP * 240u, at = 0u;
+    for (uint32_t y = 0u; y < 240u; y += 40u) {
         cv_begin(240u, 40u, C_BLACK);
-        for (pixel = 0u; pixel < 240u * 40u; ++pixel) {
-#if BR_STARTUP_ART_CROPPED
-            uint32_t row = strip * 40u + pixel / 240u;
-            if (row < BR_STARTUP_ART_TOP || row >= BR_STARTUP_ART_BOTTOM) continue;
-#endif
-            if (!remaining) {
-#if BR_STARTUP_ART_CROPPED
-                uint32_t run = br_startup_art_rle[offset++];
-                remaining = run & 15u;
-                if (!remaining) remaining = br_startup_art_rle[offset++];
-                color = br_startup_art_palette[run >> 4];
-#else
-                remaining = br_startup_art_rle[offset++];
-                color = br_startup_art_palette[br_startup_art_rle[offset++]];
-#endif
+        while (pixel < (y + 40u) * 240u && pixel < BR_STARTUP_ART_BOTTOM * 240u) {
+            uint32_t color = br_intro_nibble(at++);
+            if (color) {
+                cv_px[pixel - y * 240u] = swap16(br_startup_art_palette[color]);
+                ++pixel;
+            } else {
+                uint32_t count = br_intro_nibble(at++);
+                if (!count) {
+                    count = br_intro_nibble(at) | (br_intro_nibble(at + 1u) << 4);
+                    at += 2u;
+                }
+                pixel += count;
             }
-            --remaining;
-            cv_px[pixel] = swap16(color);
         }
-        lcd_blit(0u, strip * 40u, 240u, 40u, cv_px);
+        cv_submit(0u, y, 0u, 40u);
     }
 }
 #endif
@@ -8745,18 +8692,11 @@ static void br_compact_step_strip(void)
     uint32_t mark = br_top.save ? br_ui.cursor : br_seq_grid_page() ?
         (br_ui.step_edit_active ? br_ui.step_press_step : BR_STEPS) : br_ui.cursor;
     if (mixer) { length = BR_BANK_STEPS; banks = 1u; }
-#if !BR_SEQ_2X8
-    else { length = BR_BANK_STEPS; banks = 1u; }
-#endif
     if (!banks) return;
     for (uint32_t k = 0; k < length; ++k) {
-        uint32_t at = k;
-#if !BR_SEQ_2X8
-        if (!mixer) at += br_ui.step_bank * BR_BANK_STEPS;
-#endif
-        uint32_t step = br_part[p].step[at];
+        uint32_t step = br_part[p].step[k];
         uint32_t on = kit ? (BR_STEP_HIT(step) >> br_ui.lane) & 1u : (step & BR_STEP_ON) != 0u;
-        uint32_t now = br_playing && (mixer ? k == br_global_beat * 4u + (br_transport_phase >> 5) : at == br_step_pos[p]);
+        uint32_t now = br_playing && (mixer ? k == br_global_beat * 4u + (br_transport_phase >> 5) : k == br_step_pos[p]);
         /* Every bank has the same share of the ribbon's width; shorten the last
          * segment in a bank to leave a visual gap before the next bank. */
         int32_t x = (int32_t)(k * 240u / (banks * 16u));
@@ -8765,14 +8705,11 @@ static void br_compact_step_strip(void)
                                   (k & 15u) == 15u && k + 1u < length ? 3 : 1);
         if (cw < 1) cw = 1;
         uint16_t color = mixer ? BR_LINE : on ? (br_top.save ? br_track_color(p) : BR_ACC) : BR_LINE;
-#if !BR_SEQ_2X8
-        if (!mixer && at >= br_part[p].length) color = RGB(16, 19, 20);
-#endif
         if (!mixer && banks >= 2u && k >> 4 != br_ui.step_bank) color = hd_darken(color, 100u);
         if (now) bw_mark_begin();
         hd_rrect(x, step_y, cw, 3, 0, now ? hd_lighten(color, 90u) : color);
         if (now) hd_rrect(x, step_y, cw, 1, 0, C_WHITE);
-        if (!mixer && at == mark) hd_rrect(x, step_y + 3, cw, 1, 0, C_WHITE);
+        if (!mixer && k == mark) hd_rrect(x, step_y + 3, cw, 1, 0, C_WHITE);
         hd_mark.on = 0u;
     }
 }
@@ -8846,23 +8783,31 @@ static void br_header_art(void)
     char number[16];
     uint32_t p = br_ui.part;
     if (!cv_h) { br_metronome_icon(197); return; }   /* (measuring the marks: only the arm moves) */
-    /* Global pages (the mixer included) wear the globe; the mixer still marks the selected strip. */
-    if (br_top.save || br_ui.page == BR_PAGE_MIX || br_ui.page == BR_PAGE_PUNCH ||
-        (br_ui.page == BR_PAGE_LFO && br_ui.screen[BR_PAGE_LFO] == BR_LFOS) ||
-        (br_ui.page == BR_PAGE_FX && br_fx_global_effect_page(br_ui.screen[BR_PAGE_FX])))
-        br_global_badge(6, 2);
+    /* The badge fits in the first 48-pixel chunk. The title stops before
+     * the last one, where only the metronome, tempo and battery can change. */
+    if (cv_ox < 36) {
+        /* Global pages (the mixer included) wear the globe; the mixer still marks the selected strip. */
+        if (br_top.save || br_ui.page == BR_PAGE_MIX || br_ui.page == BR_PAGE_PUNCH ||
+            (br_ui.page == BR_PAGE_LFO && br_ui.screen[BR_PAGE_LFO] == BR_LFOS) ||
+            (br_ui.page == BR_PAGE_FX && br_fx_global_effect_page(br_ui.screen[BR_PAGE_FX])))
+            br_global_badge(6, 2);
 #if BR_PRODUCT_SMK37
-    else br_track_badge(6, 2, br_gate_page() ? BR_DRUM_PART : p, 0);
+        else br_track_badge(6, 2, br_gate_page() ? BR_DRUM_PART : p, 0);
 #else
-    else br_track_badge(6, 2, p, 0);
+        else br_track_badge(6, 2, p, 0);
 #endif
-    /* HOME screens 0 and 1 (both titled with the sound's name) lead a Plaits title with the model chip. The hash needs no chip bit: the
-     * chip comes and goes only with the preset (hashed), the page (the title) or HOME's
-     * screen (a layout change, which forces this redraw). */
-    br_header_chip = !br_top.save && br_ui.page == BR_PAGE_HOME && br_ui.screen[BR_PAGE_HOME] < 2u && br_is_plaits(br_part[p].sound.preset);
-    br_header_draw_title(br_top.name);
-    br_number(number, (int32_t)br_bpm);
+    }
+    if (cv_ox < 192) {
+        /* HOME screens 0 and 1 (both titled with the sound's name) lead a Plaits title with the model chip. The hash needs no chip bit: the
+         * chip comes and goes only with the preset (hashed), the page (the title) or HOME's
+         * screen (a layout change, which forces this redraw), or a pending save (hashed). */
+        br_header_chip = !br_top.save && br_ui.page == BR_PAGE_HOME && br_ui.screen[BR_PAGE_HOME] < 2u && br_is_plaits(br_part[p].sound.preset);
+        br_header_draw_title(br_top.name);
+    }
+    if (cv_ox + (int32_t)cv_w <= 192) return;
     br_metronome_icon(197);
+    if (cv_ox + (int32_t)cv_w <= 212) return;  /* Just the arm's box. */
+    br_number(number, (int32_t)br_bpm);
     br_widget_text(225 - br_widget_text_width(number) / 2, 13, number, C_WHITE);
     br_battery_icon(br_top.battery);
 }
@@ -8883,7 +8828,7 @@ static void br_top_part(br_anim_t *a, uint32_t *old, uint8_t *next, uint32_t *cr
     }
     if (*next >= n) br_anim_paint(a, 0u, y, crc, 5u);
 }
-/* Only the header draws rows 0..23, so a change of layout does not redraw it (its own epoch, br_top_epoch,
+/* Only the header and sequence strip draw rows 0..31, so a change of layout does not redraw it (its own epoch, br_top_epoch,
  * moves only when the whole screen is repainted): a page change sends just the chunks whose pixels differ
  * (the title's). */
 static uint32_t br_top_epoch;
@@ -8898,6 +8843,9 @@ static void br_draw_top(uint32_t force)
     h = (h * 31u + br_ui.page) * 31u + br_ui.screen[br_ui.page];   /* (badge, chip: no swing redraws them any more) */
 #if BR_PRODUCT_SMK37
     h = h * 31u + br_gate_page();
+#endif
+#if BR_FROZEN_SAVE
+    h = h * 13u + es_frozen_pending;
 #endif
     br_art = br_header_art;               /* (the title ends by x 190: columns 192.. show the tempo and battery) */
     br_top_part(&br_anim[4], &top_old, &top_next, top_crc, h,
@@ -8929,14 +8877,14 @@ static void br_draw_top(uint32_t force)
         else h = h * 31u + br_arr_at();
     }
 #endif
-    br_pass.epoch = epoch;                      /* (some layouts draw over the strip's rows: it keeps the epoch) */
     if (br_top_only && !br_top.save
 #if BR_ARR_UI
         && !song_strip
 #endif
-    ) return;   /* (a layout with its own strip at row 24; SAVE needs the strip) */
+    ) { br_pass.epoch = epoch; return; }
     br_art = br_strip_art;
     br_top_part(&br_anim[5], &strip_old, &strip_next, strip_crc, h, br_playing ? 1u + k : 0u, 24u, 8u, force, 0, 0u);
+    br_pass.epoch = epoch;
 }
 #if BR_PRODUCT_SMK37
 /* The ARP page on the drum track: the drum track has no arpeggiator, so one centred line sends the player to
@@ -8967,7 +8915,9 @@ static void br_draw_body(void)
     uint32_t fxsend = br_ui.page == BR_PAGE_FX && br_ui.screen[BR_PAGE_FX] == BR_FX_SENDS;
     uint32_t mixer = (br_ui.page == BR_PAGE_MIX && !br_ui.screen[BR_PAGE_MIX]) || fxsend;
     uint32_t perform = (br_ui.page == BR_PAGE_MIX && br_ui.screen[BR_PAGE_MIX] == 1u) || br_home_filter_page();
-    uint32_t compressor = br_ui.page == BR_PAGE_MIX && (br_ui.screen[BR_PAGE_MIX] == 4u || br_ui.screen[BR_PAGE_MIX] == 5u);
+    /* Knobs and TIME share a meter but have independent body caches. */
+    uint32_t compressor = br_ui.page != BR_PAGE_MIX ? 0u :
+        br_ui.screen[BR_PAGE_MIX] == 4u ? 1u : br_ui.screen[BR_PAGE_MIX] == 5u ? 2u : 0u;
     uint32_t tonal = br_ui.page == BR_PAGE_SEQ && !br_ui.screen[BR_PAGE_SEQ] && !br_is_kit(br_part[p].sound.preset);
     uint32_t gates = br_gate_page();
     br_audio_kit_meter_enable(gates);
@@ -9038,40 +8988,29 @@ static void br_draw_body(void)
         uint32_t comp_change = compressor_visible != compressor;
         if (layout_changed || snap_left || dots != dots_visible || comp_change) {
             uint32_t sig = br_draw_layout_old << 16 ^ layout << 10 ^ p << 4 ^ snap_left << 3 ^
-                           dots << 2 ^ dots_visible << 1 ^ compressor ^ compressor_visible << 20;
+                           dots << 2 ^ dots_visible << 1 ^ compressor << 7 ^ compressor_visible << 20;
             if (sig != br_wipe.sig) {
-                br_wipe.sig = sig; br_wipe.done = 0u;
+                br_wipe.sig = sig; br_wipe.done = 0u; cards_done = 0u;
                 if (layout_changed || snap_left || comp_change) br_pass.epoch += 0x9e3779b9u;   /* draw all once */
             }
             br_wipe.ord = 0u; br_wipe.on = 1u;
             if (geometry_changed) {
-                /* The mixer and the drum grid keep a MUTE/SOLO-style cue bar in the last 24 rows; no other layout
-                 * paints there, so wipe it when leaving them. */
-                uint32_t cue_left = (br_draw_layout_old == 1u || br_draw_layout_old == 2u || br_draw_layout_old == 7u || br_draw_layout_old == 8u || br_draw_layout_old == 10u) &&
-                                    layout != 1u && layout != 2u && layout != 7u && layout != 8u && layout != 10u;
-                if (br_draw_layout_old == 9u || br_draw_layout_old == 10u) br_background_rect(0, 32, 240, 2);
-                br_repaint_layout_background(layout, dots && dots_visible);
-                if (layout == 0u) {
-                    if (dots && dots_visible) {
-                        br_background_rect(0, 200, 80, 8);
-                        br_background_rect(160, 200, 80, 8);
-                        br_background_rect(0, 208, 240, 8);
-                    } else br_background_rect(0, 200, 240, 16);
-                }
-                (void)cue_left;   /* (rows 216..239: the status line is drawn whole on every layout; no wipe first) */
+                br_repaint_layout_background(layout, dots && dots_visible, compressor);
+            } else if (dots != dots_visible) {
+                br_background_rect(0, 200, 240, 16);
             }
-
-            if (!dots && dots_visible) br_background_rect(0, 200, 240, 16);
-            if (dots && !dots_visible) br_background_rect(0, 200, 240, 16);
-            /* The compressor readout occupies a strip shared by ordinary pages.
-             * Clear it when leaving either compressor screen, including to Settings. */
-            if (comp_change) br_background_rect(0, 38, 240, 28);
+            /* Leaving either compressor view, the incoming badge replaces the
+             * full width. Entering it from cards, clear the badge once. */
+            if (!geometry_changed && compressor && !compressor_visible) br_background_rect(0, 38, 240, 36);
             br_wipe.on = 0u;
             if (br_wipe.done < br_wipe.ord) { br_ui.redraw = 0; return; }   /* the rest of the wipes: next pass */
             if (dots && (!dots_visible || geometry_changed)) br_dots_old = 0xffffffffu;
             br_draw_layout_old = layout; snap_cue_visible = (uint8_t)snap;
-            dots_visible = (uint8_t)dots; compressor_visible = (uint8_t)compressor; br_wipe.sig = 0xffffffffu;
+            dots_visible = (uint8_t)dots; compressor_visible = (uint8_t)compressor;
         }
+        /* A turn back to the old page can cancel a partial wipe. Its next
+         * visit must start at the first gap, even with the same signature. */
+        br_wipe.sig = 0xffffffffu;
     }
     battery_level = fm1_battery_level();
 #if BR_ARR_UI
@@ -9149,19 +9088,16 @@ static void br_draw_body(void)
         return;
     }
     if (compressor) {
-        uint32_t source = br_master.comp.source, reduction = br_comp_reduction_q15;
-        char route[40];
-        br_comp_route_text(source, route, sizeof route);
+        uint32_t reduction = br_comp_reduction_q15;
         reduction = (reduction > 32768u ? 32768u : reduction) * 100u / 32768u;
-        h = br_hash_text(route) ^ (reduction << 16) ^ (br_ui.screen[BR_PAGE_MIX] << 24);
-        if (br_region(&comp_old, h, force)) {
-            cv_begin(240, 20, BR_BACKGROUND);
-            cv_oy = 8;
+        uint32_t fill = (reduction * 48u + 50u) / 100u;
+        if (br_region(&comp_old, fill + 1u, force)) {
+            cv_begin(80, 12, BR_BACKGROUND);
+            cv_ox = 80;
             hds_well(80, 0, 80, 12, 4);
             hd_rrect_frame(80, 0, 80, 12, 4, RGB(52, 60, 64));
             /* Compact segmented reduction meter, centered like the other
              * global readouts; a partial cell preserves smooth movement. */
-            uint32_t fill = (reduction * 48u + 50u) / 100u;
             for (uint32_t cell = 0u; cell < 12u; ++cell) {
                 int32_t x = 85 + (int32_t)cell * 6;
                 uint32_t amount = fill > cell * 4u ? fill - cell * 4u : 0u;
@@ -9169,18 +9105,12 @@ static void br_draw_body(void)
                 /* Rounded cells in the recess: unlit ones a quiet ghost, lit ones shaded gold. */
                 hd_rrect(x, 4, 4, 4, 1, RGB(40, 46, 49));
                 if (amount) hd_rrect_grad(x, 4, (int32_t)amount, 4, 1, br_palette_color(BR_PARTS, 1u), hd_darken(BR_GLOBAL_ACC, 50u));
-                continue;
-                cv_rect(x, 4, 4, 4, BR_LINE);
-                if (amount) {
-                    cv_rect(x, 4, (int32_t)amount, 4, BR_GLOBAL_ACC);
-                    cv_rect(x, 4, (int32_t)amount, 1, br_palette_color(BR_PARTS, 1u));
-                }
             }
-            cv_oy = 0;
-            cv_blit(0, 40);
+            cv_ox = 0;
+            cv_blit(80, 48);
         }
     }
-    if (compressor && br_ui.screen[BR_PAGE_MIX] == 5u) {
+    if (compressor == 2u) {
         br_draw_comp_time(force);
         br_draw_page_dots(0u);
         br_ui.redraw = 0;
@@ -9202,22 +9132,23 @@ static void br_draw_body(void)
         /* The pass is over (full, out of time, or a note waits): the rest next pass. Working out a card's
          * text and hash costs time too, drawn or not, so the clock is asked here as well. */
         if (br_pass.on && (br_pass.more || (br_pass.drawn | worked) &&
-            (BR_INPUT_WAITING() || (uint32_t)(BR_DRAW_NOW() - br_pass.t0) >= BR_PASS_TICKS))) {
+            (br_input_waiting() || (uint32_t)(BR_DRAW_NOW() - br_pass.t0) >= BR_PASS_TICKS))) {
             br_pass.more = 1u; br_ui.redraw = 0; return;
         }
         worked = 1u;
         br_control_t c = br_control(k);
         uint32_t kind = br_control_widget(k, &c), phase = br_widget_phase(kind);
         uint32_t route_badges = br_control_route_badges(k);
+        uint32_t animated = br_widget_evolving(kind) || kind == BR_WIDGET_WAVE || kind == BR_WIDGET_BPM;
+#if !BR_PIXEL_ICONS
+        /* Echo rings hold still in the pixel artwork. */
         uint32_t delay_send = br_part[p].sound.delay;
 #if BR_FX_GLOBAL_DELAY
         if (br_ui.page == BR_PAGE_FX && br_ui.screen[BR_PAGE_FX] == BR_FX_DELAY)
             for (uint32_t part = 0u; part < BR_PARTS; ++part) delay_send |= br_part[part].sound.delay;
 #endif
-        /* (With the pixel pictures the delay TIME's echo rings hold still, like the other pictures: owner, 3 Dec 2026.
-         * In HD they spread while a delay send sounds, which redraws the whole card ten times a second.) */
-        uint32_t animated = br_widget_evolving(kind) || kind == BR_WIDGET_WAVE || kind == BR_WIDGET_BPM ||
-            (!BR_PIXEL_ICONS && kind == BR_WIDGET_DELAY && delay_send && (br_playing || !br_engine_quiet()));
+        if (kind == BR_WIDGET_DELAY && delay_send && (br_playing || !br_engine_quiet())) animated = 1u;
+#endif
         br_control_text(k, &c, text);
         h = br_hash_text(text) ^ br_hash_text(c.label) ^ br_ui.page ^ kind << 24;
         h = (h * 67u + route_badges) * 67u + br_badge_pulse_key(p, route_badges);
@@ -9225,38 +9156,19 @@ static void br_draw_body(void)
         h = h * 31u + br_ui_accent;
         /* Mix dust follows each actual knob step, even when rounded text is unchanged. */
         if (kind == BR_WIDGET_MIX) h = h * 131u + (uint32_t)c.value;
-        if (br_target_control_id(k) != BR_TARGET_COUNT) {
-            h = h * 31u + br_target_control_id(k);
-            h = h * 31u + br_target_widget_value(br_target_control_id(k));
-            h = h * 31u + br_control_widget_variant(k, &c, kind);
-            if (kind == BR_WIDGET_ADSR) {
-                h = h * 31u + br_part[p].sound.attack;
-                h = h * 31u + br_part[p].sound.sustain;
-                h = h * 31u + br_part[p].sound.release;
-            }
-        }
-        if (br_source_control_id(k) != BR_SOURCE_COUNT) {
-            uint32_t source = br_source_control_id(k);
-            h = h * 31u + source;
-            h = h * 31u + br_control_widget_variant(k, &c, kind);
-            if (kind == BR_WIDGET_ADSR) {
-                const volatile br_mod_config_t *m = &br_part[p].mod;
-                const volatile br_sound_t *sound = &br_part[p].sound;
-                h = h * 31u + (source == BR_SOURCE_ENV ? m->attack : sound->attack);
-                h = h * 31u + (source == BR_SOURCE_ENV ? m->decay : sound->decay);
-                h = h * 31u + (source == BR_SOURCE_ENV ? m->sustain : sound->sustain);
-                h = h * 31u + (source == BR_SOURCE_ENV ? m->release : sound->release);
-            }
+        /* Take the phase from the route. br_draw_control already hashes the
+         * actual value, variant and envelope used by the picture. */
+        uint32_t source = br_source_control_id(k);
+        if (source != BR_SOURCE_COUNT) {
             if (source == BR_SOURCE_LFO1 || source == BR_SOURCE_LFO2)
                 phase = br_badge_lfo_phase[p][source - BR_SOURCE_LFO1];
             else if (source == BR_SOURCE_GLOBAL_LFO) phase = br_badge_global_lfo_phase;
             else if (source >= BR_SOURCE_LFO1_TRI && source <= BR_SOURCE_LFO2_SQU)
                 phase = br_badge_lfo_phase[p][(source - BR_SOURCE_LFO1_TRI) >> 1];
         }
-        if (kind >= BR_WIDGET_PARAM_FIRST) {                    /* parameter graphics: value, variant, companions */
-            uint32_t env[4], a = br_param_animated(k, kind);
-            h = (h * 31u + (uint32_t)c.value) * 31u + br_control_widget_variant(k, &c, kind);
-            if (br_param_env(k, &c, kind, env)) h = (((h * 31u + env[0]) * 31u + env[1]) * 31u + env[2]) * 31u + env[3];
+        if (kind >= BR_WIDGET_PARAM_FIRST) {
+            uint32_t a = br_param_animated(k, kind);
+            h = h * 31u + (uint32_t)c.value;
             if (a) {
                 animated = 1u;
                 phase = a == BR_PARAM_ANIM_GLOBAL_LFO ? br_badge_global_lfo_phase :
@@ -9266,7 +9178,6 @@ static void br_draw_body(void)
         }
         if (br_ui.page == BR_PAGE_HOME) animated = 0u;   /* HOME's pictures hold still */
         phase = animated ? bw_phase_step(kind, phase) : 0u;      /* the phase drawn is the phase hashed */
-        if (animated && !br_widget_marked(kind)) h ^= phase << 16;   /* (marked: br_draw_control) */
         r = br_draw_control(k, &c, kind, text, phase, route_badges, card_old[k], card_next[k], h, which);
         if (r & 1u) cards_done |= 1u << step;
         if (r & 2u) cards_done |= 1u << (step ^ 4u);
@@ -9322,8 +9233,17 @@ static void br_draw(void)
 static uint32_t br_draw_pass_with(void (*draw)(void))
 {
     br_pass.on = 1u; br_pass.sent = 0u; br_pass.more = 0u; br_pass.drawn = 0u; br_pass.t0 = BR_DRAW_NOW();
-    if (cv_held) { cv_send_held(BR_PASS_BYTES / 2u / cv_w); br_pass.more = 1u; }   /* the rest: next pass */
-    else draw();
+    if (cv_held) {
+        uint32_t rows = BR_PASS_BYTES / 2u / cv_w;
+        if (rows > cv_held) rows = cv_held;
+        cv_send_held(rows);
+        br_pass.sent = rows * cv_w * 2u;
+        br_pass.drawn = 1u;
+        /* A short tail can share a pass with the next region. Honor the
+         * input, elapsed time and byte limits before resuming the frame. */
+        if (cv_held || !br_open()) br_pass.more = 1u;
+    }
+    if (!br_pass.more) draw();
     br_pass.on = 0u; br_pass.sent = 0u;
     return br_pass.more;
 }

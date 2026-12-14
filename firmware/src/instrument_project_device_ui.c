@@ -14,7 +14,7 @@
 #include "pattern_project_adapter.h"
 #if defined(FM1_DEVICE) || defined(BR_SAVE_FAST_LIST_TEST)
 #include "pattern_fixed_runtime.h"
-extern int br_pp_target_list(unsigned, fm1_project_list_entry [FM1_PROJECT_LIST_PAGE]);
+extern int br_pp_target_preview(unsigned, fm1_project_list_entry *);
 #endif
 extern int br_pp_target_scan(unsigned, char [13]);
 extern int br_pp_target_save(unsigned, const char *);
@@ -149,30 +149,36 @@ static void es_scan_tick(void) {
 #else
     if(br_session_save_blocked())return;
 #endif
-    for(slot=0;slot<ES_SLOTS;slot++) if(!es_directory[slot].state)break;
 #if BR_PATTERN_PROJECT_UI_TARGET && (defined(FM1_DEVICE) || defined(BR_SAVE_FAST_LIST_TEST))
-    if(slot<ES_SLOTS) {
-        /* The librarian's CRC-checked batch list is an early preview only.
-         * Full semantic validation still gates every SAVE and LOAD. */
-        fm1_project_list_entry entries[FM1_PROJECT_LIST_PAGE];
-        unsigned start=(unsigned)slot / FM1_PROJECT_LIST_PAGE * FM1_PROJECT_LIST_PAGE;
+    /* The action, name and confirmation screens need no directory I/O.
+     * Preview one visible row at a time, cursor first. Full checks for
+     * the selected project still gate every action in es_confirm(). */
+    if(es.mode!=3 || (unsigned)es.slot>=ES_SLOTS)return;
+    int first=br_clip(es.slot-2,0,ES_SLOTS-5);
+    slot=es.slot;
+    if(es_directory[slot].state){
+        for(slot=first;slot<first+5;slot++)if(!es_directory[slot].state)break;
+    }
+    if(slot<first+5) {
+        fm1_project_list_entry entry;
         uint32_t recording=br_recording; int rc;
-        br_recording=0u; rc=br_pp_target_list(start,entries); br_recording=recording;
+        br_recording=0u; rc=br_pp_target_preview((unsigned)slot,&entry); br_recording=recording;
         if(rc==PFS_OK) {
-            for(unsigned i=0;i<FM1_PROJECT_LIST_PAGE;i++) if(!es_directory[start+i].state) {
-                unsigned st=entries[i].state;
-                es_directory[start+i].state=(uint8_t)(st==FM1_LIST_PRESENT?5:st==FM1_LIST_EMPTY?6:7);
-                if(st==FM1_LIST_PRESENT) br_text_copy(es_directory[start+i].name,entries[i].name,PS_NAME_BYTES);
-            }
+            es_directory[slot].state=(uint8_t)(entry.state==FM1_LIST_PRESENT?5:entry.state==FM1_LIST_EMPTY?6:7);
+            if(entry.state==FM1_LIST_PRESENT) br_text_copy(es_directory[slot].name,entry.name,PS_NAME_BYTES);
             br_ui.redraw=1u;
             return;
         }
         if(rc==FM1_PROJECT_ROLLBACK_FAILED){es_project_fault=1u;es_error("RECOVERY NEEDED");return;}
-        /* If the fast list is unavailable, retain the original safe scan. */
+        /* Retain the full scan fallback on a failed preview. */
     } else {
-        if(es.slot>=0 && es.slot<ES_SLOTS && es_directory[es.slot].state>=5) slot=es.slot;
-        else for(slot=0;slot<ES_SLOTS;slot++) if(es_directory[slot].state>=5)break;
+        /* Resolve OLD FORMAT and torn siblings for a settled selection.
+         * Leave other rows provisional until visited. */
+        slot=es.slot;
+        if(es_directory[slot].state<5)return;
     }
+#else
+    for(slot=0;slot<ES_SLOTS;slot++) if(!es_directory[slot].state)break;
 #endif
 #if BR_PATTERN_PROJECT_UI_TARGET
     if(slot==ES_SLOTS)return;
@@ -203,6 +209,19 @@ static void es_storage_feedback(const char *text) {
     br_ui.redraw=1u;
 }
 #if BR_PATTERN_PROJECT_UI
+static int es_write_result(int rc,int slot,const char *name) {
+    if(rc==FM1_PROJECT_WORKING_FAILED){es_directory[slot].state=0;es_error("SAVED; WORK SAVE FAILED");return 0;}
+    if(rc==FM1_PROJECT_ROLLBACK_FAILED){
+#if BR_PATTERN_PROJECT_UI_TARGET
+        es_project_fault=1u;
+#endif
+        es_error("RECOVERY NEEDED");return 0;
+    }
+    if(rc!=PFS_OK){es_error(rc==PFS_FULL?"STORE FULL":"SAVE FAILED");return 0;}
+    FM1_NOTE_VERIFIED_SAVE(); /* explicit user SAVE succeeded and was read back */
+    es_directory[slot].state=1;br_text_copy(es_directory[slot].name,name,sizeof es_directory[slot].name);
+    es.current=slot;es.error[0]=0;return 1;
+}
 static int es_write(int slot,const char *name) {
     int rc;
 #if BR_PATTERN_PROJECT_UI_TARGET
@@ -224,17 +243,7 @@ static int es_write(int slot,const char *name) {
     br_quiescent_transaction_end();
 #endif
     if(rc==PFS_OK || rc==FM1_PROJECT_WORKING_FAILED) br_saved_sound_take();   /* the slot holds the live sounds */
-    if(rc==FM1_PROJECT_WORKING_FAILED){es_directory[slot].state=0;es_error("SAVED; WORK SAVE FAILED");return 0;}
-    if(rc==FM1_PROJECT_ROLLBACK_FAILED){
-#if BR_PATTERN_PROJECT_UI_TARGET
-        es_project_fault=1u;
-#endif
-        es_error("RECOVERY NEEDED");return 0;
-    }
-    if(rc!=PFS_OK){es_error(rc==PFS_FULL?"STORE FULL":"SAVE FAILED");return 0;}
-    FM1_NOTE_VERIFIED_SAVE(); /* explicit user SAVE succeeded and was read back */
-    es_directory[slot].state=1;br_text_copy(es_directory[slot].name,name,sizeof es_directory[slot].name);
-    es.current=slot;es.error[0]=0;return 1;
+    return es_write_result(rc,slot,name);
 }
 #else
 static int es_write(int slot,const char *name) {
@@ -365,11 +374,76 @@ static void es_open(void) {
     if (!br_playing) (void)es_silence_for_save();
     es.mode=1;es.action=0;es.slot=es.current>=0?es.current:0;es.slot_purpose=0;es.pending=0;es.error[0]=0;es.notice[0]=0;br_ui.redraw=1;
 }
+#if BR_FROZEN_SAVE
+/* The storage bridge freezes the live project now and owns the bytes through
+ * cancellation or a successful verified commit. No transport stop, silence
+ * or flash operation is requested here while playback continues. */
+extern int br_pp_target_freeze(unsigned slot,const char *name);
+extern int br_pp_target_commit_frozen(unsigned slot,const char *name);
+extern void br_pp_target_cancel_frozen(void);
+static char es_frozen_name[PS_NAME_BYTES];
+static uint32_t es_quiet_since;
+static uint8_t es_quiet_timing;
+static void es_frozen_cancel(void) {
+    br_pp_target_cancel_frozen();
+    es_frozen_pending=0;
+    br_message("SAVE CANCELLED");
+}
+static int es_frozen_quiet(void) {
+    return !br_playing && !br_count_in && !br_hold_on && !br_save_pending &&
+           !es.rec_pending && !fm1_in.buttons && !fm1_in.notes &&
+           br_engine_quiet() && br_fx_quiet();
+}
+static void es_frozen_tick(void) {
+    int slot=es_frozen_pending-1;
+    if(br_midi_clock_enabled || es_project_fault || !br_pp_target_ready() || es_project_boot_state!=1u ||
+       es.current!=slot || !es_slot_loadable(slot) || !br_header_title_equal(es_frozen_name,es_directory[slot].name)){
+        es_frozen_cancel();return;
+    }
+    if(!es_frozen_quiet()){es_quiet_timing=0;return;}
+    if(!es_quiet_timing){es_quiet_timing=1;es_quiet_since=fm1_ms;return;}
+    if(fm1_ms-es_quiet_since<250u)return;
+    es_storage_feedback("SAVING...");
+    if(!es_frozen_quiet()){es_quiet_timing=0;return;}
+    /* The bridge revalidates the destination under the project transaction.
+     * The saved sound baseline comes from its snapshot, never the live edits. */
+    uint32_t recording=br_recording;
+    br_recording=0u;
+    int rc=br_pp_target_commit_frozen((unsigned)slot,es_frozen_name);
+    br_recording=recording;
+    if(rc!=PFS_OK)br_pp_target_cancel_frozen();
+    es_frozen_pending=0;
+    if(es_write_result(rc,slot,es_frozen_name))br_message("SAVED");
+}
+#endif
 static void es_quick_save(void) {
     es_record r;
+#if BR_FROZEN_SAVE
+    if(es_frozen_pending){es_frozen_cancel();return;}
+#endif
     if(es.current<0){es_open();es.mode=3;return;}
     if(!es_slot_ready(es.current) || !es_slot_loadable(es.current)){es_open();es.mode=3;es_error("SELECT SLOT");return;}
     (void)es_latest(es.current,&r,0);
+#if BR_FROZEN_SAVE
+    if(br_playing || br_count_in) {
+        if(br_midi_clock_enabled){es_error("STOP MIDI CLOCK");return;}
+        if(br_count_in || br_save_pending){es_error("SAVE BUSY");return;}
+        if(es_project_fault || !br_pp_target_ready() || es_project_boot_state!=1u){
+            es_error("STORE LOCKED");return;
+        }
+        br_text_copy(es_frozen_name,r.name,sizeof es_frozen_name);
+        int rc=br_pp_target_freeze((unsigned)es.current,es_frozen_name);
+        if(rc!=PFS_OK){
+            br_pp_target_cancel_frozen();
+            es_error(rc==PFS_FULL?"STORE FULL":"SAVE BUSY");return;
+        }
+        es_frozen_pending=(uint8_t)(es.current+1);
+        es_quiet_timing=0;
+        if(es.mode)es_close();
+        br_message("SAVE ON STOP");
+        return;
+    }
+#endif
     if(es_write(es.current,r.name)){
         if(es.mode==1)es_close();
         br_message("SAVED");

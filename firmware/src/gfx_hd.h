@@ -338,9 +338,24 @@ static void hd__rrect(int32_t x0, int32_t y0, int32_t w, int32_t h, int32_t r,
                 if (i < r) cx = (r - i) * 16 - 8;
                 else if (i >= w - r) cx = (i - w + r) * 16 + 8;
                 else { x = x0 + w - r - 1; continue; }      /* skip to the right corner */
-                if (!(a = hd__zone(cx, cy, out, in))) continue;
-                if (a == 1) { if (!frame) hd__px(x, y, col[x & 3], 255); continue; }
-                a = r * 256 + 128 - hd__len(cx, cy);
+                if (r <= 6) {
+                    /* The small rounded controls share just 36 distances.
+                     * Each entry is hd__len(16*x + 8, 16*y + 8) in q8.
+                     * Only geometry is fixed. Blend over the actual strip. */
+                    static const uint16_t distance[6][6] = {
+                        { 181,  404,  652,  905, 1159, 1413},
+                        { 404,  543,  746,  974, 1214, 1459},
+                        { 652,  746,  905, 1101, 1317, 1546},
+                        { 905,  974, 1101, 1267, 1459, 1668},
+                        {1159, 1214, 1317, 1459, 1629, 1819},
+                        {1413, 1459, 1546, 1668, 1819, 1991}
+                    };
+                    a = out - distance[cy >> 4][cx >> 4];
+                } else {
+                    if (!(a = hd__zone(cx, cy, out, in))) continue;
+                    if (a == 1) { if (!frame) hd__px(x, y, col[x & 3], 255); continue; }
+                    a = out - hd__len(cx, cy);
+                }
                 if (frame) a = 256 - (a < 256 ? 256 - a : a - 256);  /* 1 px band inside the edge */
                 hd__px(x, y, col[x & 3], a);
             }

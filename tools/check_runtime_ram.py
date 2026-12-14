@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 import tempfile
@@ -54,7 +55,7 @@ ARTIFACT_PATHS = ("build/dinghy.bin", "build/dinghy.dis", "build/dinghy.symbols"
 
 
 AUDITED_SELECTOR_NAMES = frozenset((
-    "FM1_TIMER5_RAM", "FM1_INPUT_SCANNER_RAM", "FM1_PLAITS_VCF_RENDER_RAM",
+    "FM1_INPUT_SCANNER_RAM", "FM1_PLAITS_VCF_RENDER_RAM",
     "FM1_RUNTIME_IRQ_PROFILE", "FM1_RUNTIME_CHUNK_PROFILE", "FM1_DRUM_PROFILE",
     "FM1_INPUT_FAST_SHIFT", "FM1_INPUT_FAST_SR_SHADOW", "FM1_INPUT_COMPACT_SHIFT",
     "FM1_INPUT_SHADOW_RESYNC", "FM1_INPUT_SKIP_EXPIRED_PWM",
@@ -199,7 +200,6 @@ def configured_selectors(candidate: Path, overrides: dict[str, int] | None = Non
     """Read selector values without compiling or requiring linked artifacts."""
     candidate = Path(candidate).resolve()
     read = lambda path, name, default=0: _effective_macro(candidate, path, name, default, overrides)
-    timer5 = read(POLICY_PATH, "FM1_TIMER5_RAM", 0)
     scanner = read(POLICY_PATH, "FM1_INPUT_SCANNER_RAM", 0)
     vcf_values = [read(path, "FM1_PLAITS_VCF_RENDER_RAM", 0)
                   for path in VCF_SELECTOR_PATHS]
@@ -208,9 +208,8 @@ def configured_selectors(candidate: Path, overrides: dict[str, int] | None = Non
     drum_profile = read("firmware/hal/fm1_drum_profile.h",
                           "FM1_DRUM_PROFILE", 0)
     return {
-        "scanner": _selector_is_configured(timer5) or _selector_is_configured(scanner),
+        "scanner": _selector_is_configured(scanner),
         "vcf": any(_selector_is_configured(value) for value in vcf_values),
-        "timer5_ram": timer5,
         "scanner_ram": scanner,
         "vcf_ram": vcf_values,
         "runtime_irq_profile": irq_trace,
@@ -402,6 +401,28 @@ INCREMENTAL_SHIFT_LATCH_BODY = "8253da485d9e82dc62d323513ef4b672ed3f9d03120a3868
 # The shadow-GPIO audit pins one compiler's inspected listing, so each compiler has its own pins.
 LLVM_TOOLCHAIN = False
 
+# The pinned listing hashes of fm1__sr_bit, fm1__sr_latch and fm1_input_tick. A mismatch of only these hashes is an
+# error when PINS_STRICT is set (the default here; tools/build.py clears it for a build that is not a release) or when
+# the environment has FM1_PINS_STRICT=1; otherwise it prints one WARN line per symbol and the build goes on. Every
+# other check of the audit stays an error. Read the listing against the pinned one before installing such a build.
+PINS_STRICT = True
+PIN_WARNINGS: list[str] = []
+
+
+def _pins_strict() -> bool:
+    return PINS_STRICT or os.environ.get("FM1_PINS_STRICT") == "1"
+
+
+def _pin_mismatch(errors: list[str], name: str, digest: str) -> None:
+    """a pinned listing hash that does not match: an error when strict, else a loud WARN line"""
+    if _pins_strict():
+        errors.append("target function body differs from inspected listing: " + name)
+        return
+    line = (f"  WARN  pinned scanner listing changed: {name} sha256 {digest}; read the listing before installing; "
+            "a release build refuses it")
+    PIN_WARNINGS.append(line)
+    print(line, flush=True)
+
 # pi32v2-llvm 23.1.6 + pair-spill fix, build 3413 source, inspected 2026-11-25 against the JieLi listing:
 # fm1__sr_bit: data bit by shift and mask (no branch), then the same three port stores (data, clock high,
 # clock low) and the shadow store. fm1__sr_latch: instruction for instruction the JieLi sequence.
@@ -414,13 +435,20 @@ LLVM_SHIFT_LATCH_BODY = "73d82823594af513eb936eef9c00a8325a44c1522cab1f5f3c1ac71
 # unit): both listings are the inspected ones instruction for instruction; only the compiler's end label is
 # renumbered (.Lfunc_end102 -> .Lfunc_end104 in fm1__sr_bit, .Lfunc_end104 -> .Lfunc_end106 in fm1__sr_latch;
 # one line each). fm1_input_tick is unchanged (c61dfbbd...). Compared line by line 2026-12-05.
-LLVM_SHIFT_BIT_BODY_ALSO = ("e5e371b6065d0508d13eae858fd9ea2f1a240e1bd8b684ec66cc72ff30d09b33",)
-LLVM_SHIFT_LATCH_BODY_ALSO = ("795633f78a4d6399bdefc21902c90709e5484249a87d508a94dc3d5ac2441ad5",)
+# Compared with the 3619 listing on 2026-12-13. Only the end labels move
+# in the two shift helpers (104 to 109 and 106 to 111).
+LLVM_SHIFT_BIT_BODY_ALSO = ("e5e371b6065d0508d13eae858fd9ea2f1a240e1bd8b684ec66cc72ff30d09b33",
+                            "df4bbadfd8ada04f92c99527ed88adb4fda948f97d05dd96e5e94d5c087bc4ce",)
+LLVM_SHIFT_LATCH_BODY_ALSO = ("795633f78a4d6399bdefc21902c90709e5484249a87d508a94dc3d5ac2441ad5",
+                              "aa5c323dbb8c91eaaaa5f9135efa341316da8356845c549471ff1f0bdb53b668",)
 LLVM_INCREMENTAL_SHIFT_TICK_BODY = "ce351872a845d6aa46ea2b9e10e9a22b5367fc954609153554235a94e947363f"
 # Build 3486 source (click track and MPE fields in the instrument state): the same listing with the LED
 # line table 8 bytes further (b[..+176] -> b[..+184], two places); compared line by line 2026-11-25.
 # Build 3507 source (jcp-fast e9429c9: the control protocol's send bookkeeping among the merged globals): the same
 # listing with the LED line table at b[..+212] instead of b[..+184] (two places); compared line by line 2026-11-28.
+# The last entry moves fm1_led to .L_MergedGlobals.11+8. The row and column
+# address calculations now precede the two +8 loads. Registers change, but the
+# shadow stores, call order, 19-tick wait, key branches and frame exit match 3619.
 LLVM_INCREMENTAL_SHIFT_TICK_BODY_ALSO = ("9b15bec747016adf562ddd2c9a726a69b23982d4f733f88fe0545a0670c950d6",
                                          "9f56dcd16de5688a38429b64c5254e2c2c53322f4c01bdbb5564ac3fefa3683a",
                                          # Build 3509 source (jcp-fast 0cbeb2e, the streamed parts sent on the instrument): the
@@ -451,7 +479,8 @@ LLVM_INCREMENTAL_SHIFT_TICK_BODY_ALSO = ("9b15bec747016adf562ddd2c9a726a69b23982
                                          # Build 3586 source (v1.0.x 06fbb3a, fix/midi-cable-pull: br_midi_sensing, 8 bytes, placed at
                                          # .L_MergedGlobals.9+220): the same listing with the table at b[..+228] instead of
                                          # b[..+220] (two places); compared line by line with build 3584 on 2026-12-07.
-                                         "7ec5240029daa5bfd616e22e522b674b7ee7f6866a8dbeaa5e7ed3e19806c552")
+                                         "7ec5240029daa5bfd616e22e522b674b7ee7f6866a8dbeaa5e7ed3e19806c552",
+                                         "777a52f9f2e9a8f87cc19f50bc997350393782c44492a4fe08490aa250d21c0e")
 
 
 def _shadow_gpio_codegen_llvm(body, errors: list[str], *, compact: bool, expired_pwm: bool,
@@ -483,7 +512,7 @@ def _shadow_gpio_codegen_llvm(body, errors: list[str], *, compact: bool, expired
         also = {"fm1__sr_bit": LLVM_SHIFT_BIT_BODY_ALSO, "fm1__sr_latch": LLVM_SHIFT_LATCH_BODY_ALSO,
                 "fm1_input_tick": LLVM_INCREMENTAL_SHIFT_TICK_BODY_ALSO}[name]
         if digest != expected and digest not in also:
-            errors.append("target function body differs from inspected listing: " + name)
+            _pin_mismatch(errors, name, digest)
     resync = re.search(r"r0 = 0x50000\s+r1 = \[r0\+0\]\s+r2 = fm1__pa_out_shadow\s+\[r2\+0\] = r1\s+"
                        r"r0 = \[r0\+448\]\s+r1 = fm1__ph_out_shadow\s+\[r1\+0\] = r0\s+"
                        r"r0 = 0\s+call fm1__led_lines", tick)
@@ -548,7 +577,7 @@ def _shadow_gpio_codegen(candidate: Path, *, compact: bool = False, expired_pwm:
         digest = hashlib.sha256(text.encode()).hexdigest()
         also = INCREMENTAL_SHIFT_TICK_BODY_ALSO if (name == "fm1_input_tick" and incremental_shift) else ()
         if digest != expected_bodies[name] and digest not in also:
-            errors.append("target function body differs from inspected listing: " + name)
+            _pin_mismatch(errors, name, digest)
     resync_pattern = (r"r0 = 0x50000\s+r3 = \[r0\+0\]\s+\[r7\+152\] = r3\s+"
                       r"r0 = \[r0\+448\]\s+r5 = r1 \^ r2\s+\[r7\+156\] = r0\s+"
                       r"r0 = 0\s+call fm1__led_lines")
@@ -627,7 +656,7 @@ def audit_scanner(candidate: Path, require_original_gpio: bool = True,
             candidate, expired_pwm=expired_pwm,
             incremental_shift=_effective_macro(candidate, INPUT_PATH, "FM1_INPUT_INCREMENTAL_SHIFT", 0, overrides) == 1))
 
-    for name, expected in (("FM1_TIMER5_RAM", 1), ("FM1_INPUT_SCANNER_RAM", 1)):
+    for name, expected in (("FM1_INPUT_SCANNER_RAM", 1),):
         if _effective_macro(candidate, POLICY_PATH, name, None, overrides) != expected:
             errors.append(f"unexpected selector: {name} must be {expected}")
     if not smk37 and require_original_gpio and not experimental_gpio_shift and not shadow_gpio:

@@ -104,6 +104,15 @@ static void configure(uint32_t kit, uint32_t key_lane)
     br_engine_source_fx_fusion_set(1u);
 }
 
+/* No track timing is injected. Only a live shared return adds a job. */
+static uint32_t expected_jobs(void)
+{
+    if (!(br_gr_run && br_gr_key_valid)) return 8u;
+    if (br_audio_source_jobs[8].kind != BR_AUDIO_JOB_SHARED_REVERB ||
+        br_gr_separate_seq != br_fx_block_seq) fail("missing independent reverb");
+    return 9u;
+}
+
 static void full_frame(void)
 {
     uint32_t p;
@@ -111,7 +120,7 @@ static void full_frame(void)
     br_engine_render(bus, BR_BLOCK);
     if (br_audio_source_worker_fault || br_engine_late_drop_get())
         fail("unexpected fault/drop in ordinary reconstruction frame");
-    if (br_audio_source_queue.completed != 8u || br_audio_source_queue.lock ||
+    if (br_audio_source_queue.completed != expected_jobs() || br_audio_source_queue.lock ||
         !br_fx_fusion_complete(bus, BR_BLOCK))
         fail("next frame did not complete its real source/FX graph");
     for (p = 0u; p < BR_PARTS; ++p)
@@ -137,7 +146,7 @@ static void joined_partial(uint32_t key_lane, uint32_t pattern)
     br_audio_source_fx_fusion_active = 1u;
     br_audio_fixed_plan_disable();
     count = br_audio_build_fusion_jobs(bus, BR_BLOCK);
-    if (count != 8u) fail("unexpected graph");
+    if (count != expected_jobs()) fail("unexpected graph");
     br_audio_source_queue.count = count;
     br_audio_source_queue.completed = 0u;
     br_audio_source_queue.lock = 0u;
@@ -183,6 +192,33 @@ static void poison_abandoned_scratch(void)
     memset(br_audio_fused_osc_block, 0x5a, sizeof br_audio_fused_osc_block);
     memset(br_fx_track_stereo, 0x5a, sizeof br_fx_track_stereo);
     memset((void *)br_fx_fusion_done, 0x5a, sizeof br_fx_fusion_done);
+}
+
+/* Drive a silent selected lane, disable the detector for a live hit, then
+ * turn it back on. None of those states may leak a previous frame's key. */
+static void check_key_transition(uint32_t kit, uint32_t lane)
+{
+    configure(kit, lane);
+    br_engine_note_on(BR_DRUM_PART, br_drum_lane_note((lane + 1u) % BR_DRUM_LANES), 110u);
+    for (uint32_t step = 0u; step < 3u; ++step) {
+        const uint32_t bypass = step == 1u;
+        br_master.comp.source = bypass ? BR_COMP_OFF : BR_COMP_DRUM_1 + lane;
+        br_master.revision += 2u;
+        if (step) br_engine_note_on(BR_DRUM_PART, br_drum_lane_note(lane), 120u);
+        memset(br_comp_key[BR_DRUM_PART], 0x5a, sizeof br_comp_key[BR_DRUM_PART]);
+        memset(br_audio_kit_key_partial, 0x5a, sizeof br_audio_kit_key_partial);
+        full_frame();
+        uint32_t keyed = !!br_audio_kit_key_output(BR_DRUM_PART, lane, 1u << lane);
+        if (keyed == bypass) fail("wrong key selection after compressor change");
+        uint32_t heard = 0u, detected = 0u;
+        for (uint32_t i = 0; i < BR_BLOCK; ++i) {
+            heard |= bus[BR_DRUM_PART][i] != 0;
+            detected |= br_comp_key[BR_DRUM_PART][i] != 0;
+        }
+        if (!heard || detected != (step == 2u)) fail("wrong key after compressor change");
+        put(output, sizeof output);
+        put(br_comp_key[BR_DRUM_PART], sizeof br_comp_key[BR_DRUM_PART]);
+    }
 }
 
 int main(int argc, char **argv)
@@ -235,6 +271,8 @@ int main(int argc, char **argv)
     put(br_comp_key[BR_DRUM_PART], sizeof br_comp_key[BR_DRUM_PART]);
     put(br_audio_fused_osc_block, sizeof br_audio_fused_osc_block);
     put(br_fx_track_stereo, sizeof br_fx_track_stereo);
+
+    check_key_transition(kit, key_lane);
 
     /* Quiet flags set false by partial cancellation recover after a complete
      * silent frame. Reset the actual engine/FX to avoid live voice tails. */

@@ -647,7 +647,7 @@ static inline uint32_t br_step_chord_toggle(uint32_t part, uint32_t step, uint32
  * then its effects as a tail job that depends on it. */
 #define BR_AUDIO_JOB_TRACK_SOURCE 3u
 #define BR_AUDIO_JOB_TRACK_FX 4u
-/* In a split graph the shared reverb runs as its own independent tail job. */
+/* A full standard block can run both shared returns as one independent job. */
 #define BR_AUDIO_JOB_SHARED_REVERB 5u
 #define BR_AUDIO_JOB_KIND_LIMIT 6u
 #define BR_AUDIO_JOB_TIMING_CORE_COUNT 2u
@@ -818,8 +818,8 @@ uint32_t br_fx_fusion_complete(int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n);
 uint32_t br_fx_fusion_matches_mask(int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n,
                                    uint32_t expected_mask);
 uint32_t br_fx_fusion_cost(uint32_t part);
-/* Shared reverb as its own job (split graphs): whether it runs this block, mark
- * this block's reverb as separate (track 3 then skips it), run it, and its last cost. */
+/* The shared job marks both returns as separate so track 3 skips them.
+ * The worker runs reverb before delay, using the previous block's sends. */
 uint32_t br_fx_shared_delay_runs(void);
 void br_fx_fusion_shared_delay_separate(void);
 void br_fx_fusion_shared_delay(uint32_t n);

@@ -104,16 +104,27 @@ int main(int argc, char **argv)
             uint32_t bad=0u;
             cv_begin(64u,64u,BR_BACKGROUND); cv_oy=0;
             bw_amount(0,0,size,q,phase);
+#if !BR_PIXEL_ICONS
             int32_t fill=(int32_t)q*(inner_bottom-inner_top)/127, fill_top=inner_bottom-fill;
+#endif
             for (int32_t y=inner_top+1;y<inner_bottom-1;++y) {
                 bad += cv_px[(uint32_t)y*cv_w+cx-hw+2] != empty[(uint32_t)y*cv_w+cx-hw+2];
                 bad += cv_px[(uint32_t)y*cv_w+cx+hw-3] != empty[(uint32_t)y*cv_w+cx+hw-3];
                 bad += hd_luma(swap16(cv_px[(uint32_t)y*cv_w+cx-hw])) < hd_luma(BR_LINE)/2u;
                 bad += hd_luma(swap16(cv_px[(uint32_t)y*cv_w+cx+hw-1])) < hd_luma(BR_LINE)/2u;
+#if BR_PIXEL_ICONS
+                /* The pixel vessel has a two-pixel gap on each side and
+                 * fills in complete two-row cells, including the glint. */
+                int32_t cells = (bottom - top - 8) / 2;
+                int32_t level = bottom - 4 - 2 * ((int32_t)q * cells / 127);
+                uint32_t lit = y >= level && y < bottom - 4;
+                bad += (cv_px[(uint32_t)y*cv_w+cx] != empty[(uint32_t)y*cv_w+cx]) != lit;
+#else
                 if (fill > 1 && y >= fill_top && y < inner_bottom)
                     bad += cv_px[(uint32_t)y*cv_w+cx] == empty[(uint32_t)y*cv_w+cx];
                 else if (y < fill_top - 1 && !(phase && q))
                     bad += cv_px[(uint32_t)y*cv_w+cx] != empty[(uint32_t)y*cv_w+cx];
+#endif
             }
             HD_CHECK(!bad, "amount size %u q %u phase %u: %u gutter, wall or fill pixels wrong", size, q, phase, bad);
         }

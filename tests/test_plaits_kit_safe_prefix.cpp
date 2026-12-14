@@ -5,6 +5,8 @@
 #include <cstring>
 extern "C" {
 void ref_plaits_kit_init(void*,uint32_t);
+void ref_plaits_kit_render_keyed_mask(void*, const br_sound_t*, const uint32_t*,
+    const uint32_t*, uint32_t, int32_t*, int32_t*, uint32_t);
 void ref_plaits_kit_note_on_voice_pitch_mask(void*,uint32_t,uint32_t,uint32_t,uint32_t,int32_t);
 void ref_plaits_kit_note_off_mask(void*,uint32_t,uint32_t);
 void plaits_kit_deadline_test_set_choke(void*,uint32_t,uint32_t);
@@ -17,7 +19,55 @@ void plaits_kit_test_metadata(const void*,uint32_t*);
 struct alignas(8) Buffer { unsigned char b[PLAITS_KIT_STATE_BYTES]; };
 static uint32_t rnd=947u;
 static uint32_t next() {rnd=rnd*1664525u+1013904223u;return rnd;}
+/* A whole request must behave like the source worker's former sequence of
+ * 32-frame renders. Exercise every voice alone and all four lanes together. */
+static void test_source_requests() {
+  const uint32_t levels[] = {127, 100, 80, 55};
+  const uint32_t lengths[] = {256, 255, 33, 256, 256, 127};
+  for (unsigned choice = 0; choice < 3; ++choice) {
+    for (unsigned job = 0; job <= BR_DRUM_LANES; ++job) {
+      const uint32_t mask = job < BR_DRUM_LANES ? 1u << job : BR_DRUM_ALL_MASK;
+      Buffer live = {}, before, after;
+      plaits_kit_init(live.b, 1234);
+      br_sound_t sound = {};
+      sound.level = 127;
+      sound.drum_key_lane = job % BR_DRUM_LANES;
+      sound.drum_voice_mask = choice * 0x55u;
+      uint32_t gates[BR_DRUM_LANES] = {};
+      for (unsigned block = 0; block < sizeof lengths / sizeof *lengths; ++block) {
+        if (block == 0 || block == 4) {
+          for (unsigned lane = 0; lane < BR_DRUM_LANES; ++lane) {
+            gates[lane] = block ? 33 + lane : 0;
+            plaits_kit_note_on_voice_pitch_mask(live.b, br_drum_lane_note(lane),
+                127 - lane, mask, br_drum_voice_id(sound.drum_voice_mask, lane), block);
+          }
+        }
+        const unsigned n = lengths[block];
+        const bool key = (block % 2 == 0);
+        sound.timbre = block * 21;
+        sound.color = 127 - sound.timbre;
+        int32_t x[256], y[256], kx[256], ky[256];
+        memset(x, 1, sizeof x); memset(y, 1, sizeof y);
+        memset(kx, 2, sizeof kx); memset(ky, 2, sizeof ky);
+        // Restore at the same address because the engines retain pointers.
+        memcpy(before.b, live.b, sizeof live.b);
+        plaits_kit_render_keyed_mask(live.b, &sound, levels, gates, mask,
+                                     x, key ? kx : nullptr, n);
+        memcpy(after.b, live.b, sizeof live.b);
+        memcpy(live.b, before.b, sizeof live.b);
+        for (unsigned i = 0; i < n; i += 32) {
+          ref_plaits_kit_render_keyed_mask(live.b, &sound, levels, gates, mask,
+              y + i, key ? ky + i : nullptr, n - i < 32 ? n - i : 32);
+        }
+        assert(!memcmp(x, y, sizeof x) && !memcmp(kx, ky, sizeof kx));
+        assert(!memcmp(live.b, after.b, sizeof live.b));
+      }
+    }
+  }
+}
+
 int main() {
+ test_source_requests();
  static const uint32_t lengths[]={0,1,7,32,63,64,127,128,255,256};
  static const uint32_t notes[]={36,38,42,49};
  unsigned sounding=0,active=0, fading=0, choked=0, key_nonzero=0, gate_cross=0, choke_cross=0; uint32_t voices=0;

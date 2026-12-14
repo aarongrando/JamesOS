@@ -6,6 +6,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 FLAGS = [
+    '-DFM1_SAVE_SLICES_FIXTURE=1', '-DFM1_SLICES_COMPACT=1',
     '-std=c11', '-O2', '-fwrapv', '-Wno-unused-function',
     '-DBR_ENABLE_PLAITS=1', '-DFM1_PAIR_STREAM_HOST_TEST=1',
     '-DFM1_NATIVE_OUTPUT_32K=0', '-DFM1_NATIVE_OUTPUT_48K=0',
@@ -42,7 +43,7 @@ def main():
                         '-o', str(planner)], cwd=ROOT, stdout=log,
                        stderr=subprocess.STDOUT, check=True)
         binary = out / 'test_unified_real_v16'
-        subprocess.run(['c++', '-x', 'c', *FLAGS, 'tests/test_pattern_save_cut_runtime.c', 'firmware/src/pattern_flash_store.c', 'firmware/src/pattern_project.c', 'firmware/src/pattern_project_adapter.c', 'firmware/src/pattern_project_host_bridge.c', 'firmware/src/pattern_project_target_bridge.c', 'firmware/src/pattern_storage_codec.c', 'firmware/src/pattern_codec_source.c', 'firmware/src/pattern_compressed_project.c', 'firmware/src/project_store.c', 'firmware/src/pattern_owned_ps.c', 'firmware/src/pattern_fixed_project.c', 'firmware/src/pattern_fixed_stage.c', 'firmware/src/pattern_fixed_bridge.c', 'firmware/src/pattern_fixed_target.c', 'firmware/src/pattern_pair_stream.c', 'firmware/src/pattern_sha256.c', 'firmware/src/pattern_stream_project.c', 'firmware/src/pattern_pair_project.c', 'firmware/src/pattern_pair_bridge.c', 'firmware/src/pattern_pair_owner.c', 'firmware/src/pattern_fixed_runtime.c', 'firmware/src/pattern_park_io.c', 'firmware/src/pattern_pair_authority.c', 'firmware/src/pattern_fixed_authority.c', 'firmware/src/pattern_bank.c', 'firmware/src/pattern_song.c', 'firmware/src/example_song_import.c',
+        subprocess.run(['c++', '-x', 'c', *FLAGS, 'tests/test_pattern_save_cut_runtime.c', 'tests/fixtures/save_slices.c', 'firmware/src/pattern_flash_store.c', 'firmware/src/pattern_project.c', 'firmware/src/pattern_project_adapter.c', 'firmware/src/pattern_project_host_bridge.c', 'firmware/src/pattern_project_target_bridge.c', 'firmware/src/pattern_storage_codec.c', 'firmware/src/pattern_codec_source.c', 'firmware/src/pattern_compressed_project.c', 'firmware/src/project_store.c', 'firmware/src/pattern_owned_ps.c', 'firmware/src/pattern_fixed_project.c', 'firmware/src/pattern_fixed_stage.c', 'firmware/src/pattern_fixed_bridge.c', 'firmware/src/pattern_fixed_target.c', 'firmware/src/pattern_pair_stream.c', 'firmware/src/pattern_sha256.c', 'firmware/src/pattern_stream_project.c', 'firmware/src/pattern_pair_project.c', 'firmware/src/pattern_pair_bridge.c', 'firmware/src/pattern_pair_owner.c', 'firmware/src/pattern_fixed_runtime.c', 'firmware/src/pattern_park_io.c', 'firmware/src/pattern_pair_authority.c', 'firmware/src/pattern_fixed_authority.c', 'firmware/src/pattern_bank.c', 'firmware/src/pattern_song.c', 'firmware/src/example_song_import.c',
                         '-x', 'none', str(planner), *map(str, objects),
                         '-o', str(binary)], cwd=ROOT, stdout=log,
                        stderr=subprocess.STDOUT, check=True)

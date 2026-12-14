@@ -91,7 +91,7 @@ def main():
         replacements={
           '        line[n] = 0;\n        br_widget_text(center': '        line[n] = 0;\n        font_audit_param_row(center,y,line);\n        br_widget_text(center',
           '    int32_t y = br_param_rows(value, center, value_y, C_WHITE);': '    font_param_prev=-1;\n    int32_t y = br_param_rows(value, center, value_y, C_WHITE);',
-          '        br_draw_route_badges(30 + (badge_y + (int32_t)br_badge_count(route_badges) * 10 > 126 ? (br_cc.k == 1u ? -8 : br_cc.k == 2u ? 8 : 0) : 0), badge_y, route_badges, br_ui.part, BR_BACKGROUND);': '        font_audit_badge(label_y,badge_y,route_badges);\n        br_draw_route_badges(30 + (badge_y + (int32_t)br_badge_count(route_badges) * 10 > 126 ? (br_cc.k == 1u ? -8 : br_cc.k == 2u ? 8 : 0) : 0), badge_y, route_badges, br_ui.part, BR_BACKGROUND);',
+          '    br_draw_route_badges(30 +': '    font_audit_badge(label_y,badge_y,route_badges);\n    br_draw_route_badges(30 +',
           'static void br_header_draw_title(const char *name)\n{': 'static void br_header_draw_title(const char *name)\n{\n    font_header=1;',
           '\n}\nstatic void br_track_badge(int32_t x': '\n    font_header=0;\n}\nstatic void br_track_badge(int32_t x',
         }

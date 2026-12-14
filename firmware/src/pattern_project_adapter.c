@@ -104,16 +104,8 @@ int fm1_project_adapter_save(const pfs_store *store, uint32_t id, const char *na
         return PFS_FULL;
     if (rc != FM1_PROJECT_OK)
         return PFS_INVALID;
-    {
-        size_t total = 0;
-        unsigned i;
-        for (i = 0; i < FM1_PATTERN_COUNT; i++)
-            if (i != a->bank.active) {
-                if (a->source.length[i] > a->arena_capacity - total)
-                    return PFS_FULL;
-                total += a->source.length[i];
-            }
-    }
+    if (fm1_project_source_inactive_size(&a->source) > a->arena_capacity)
+        return PFS_FULL;
     if (!o->quiescent(o->context))
         return PFS_INVALID;
     return pfs_save_stream(store, id, a->source.total + PREFIX, source, &w, a->sector);

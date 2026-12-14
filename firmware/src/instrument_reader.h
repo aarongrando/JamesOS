@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-/* Screen reader adapter (BR_CAP_READER, firmware/product.h): tells a screen reader program on the
+/* Screen reader adapter: tells a screen reader program on the
  * computer what the screen shows, over USB-MIDI SysEx, in the community protocol version 1
  * ("F0 7D 53 52", docs/SCREEN-READER.md). Written for JamesOS from the protocol's description;
  * it shares no code with other implementations.
@@ -18,7 +18,6 @@
  * Pages and knobs are said once they have been still for 200 / 120 ms, and at least every
  * 500 ms while they keep changing. Sends are at least 50 ms apart and never wait: with no
  * room in the USB SysEx queue the announcement stays pending and is tried again. */
-#if BR_CAP_READER
 #define RD_TEXT_MAX 170u                /* a SAY frame is at most 177 bytes: 59 USB-MIDI packets */
 #define RD_SILENT_MS 5000u              /* no HELLO for this long: stop */
 enum { RD_SCREEN = 1u, RD_FOCUS = 2u, RD_KNOB = 4u };
@@ -180,6 +179,12 @@ static void rd_screen(rd_msg_t *m)
 #endif
     rd_put(m, br_header_title());
     rd_sep(m, ". ");
+#if BR_FROZEN_SAVE
+    if (es_frozen_pending) {
+        rd_put(m, "SAVE ON STOP. SLOT "); rd_num(m, es_frozen_pending);
+        rd_sep(m, ". ");
+    }
+#endif
 #if BR_PRODUCT_SMK37
     if (br_arp_cue_page()) { rd_put(m, "SWITCH TO T1 T2 T3"); return; }
 #endif
@@ -255,6 +260,9 @@ static void br_reader_tick(void)
     key = rd_hash(&m) ^ (br_ui.page << 24) ^ (br_ui.screen[br_ui.page] << 16) ^ (br_ui.part << 8) ^
 #if RD_SAVE_MENU
           ((uint32_t)es.mode << 28) ^
+#if BR_FROZEN_SAVE
+          ((uint32_t)es_frozen_pending << 12) ^
+#endif
 #endif
           (br_seq_step_edit() << 5);
     if (key != br_reader.ctx) {
@@ -291,4 +299,3 @@ static void br_reader_tick(void)
     /* nothing to say (an empty slot); right after a message, queue behind it instead of cutting it off */
     if (m.n == 6u || rd_send(&m, RD_SAY, fm1_ms - br_reader.said_msg < 1000u ? 0u : RD_NOW)) br_reader.pend = 0u;
 }
-#endif /* BR_CAP_READER */

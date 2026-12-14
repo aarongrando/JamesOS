@@ -26,10 +26,12 @@ int main() {
       if (std::fwrite(scratch, sizeof scratch, 1, stdout) != 1 ||
           std::fwrite(v.operator_, sizeof v.operator_, 1, stdout) != 1 ||
           std::fwrite(v.feedback_state_, sizeof v.feedback_state_, 1, stdout) != 1 ||
-          std::fwrite(v.operator_envelope_, sizeof v.operator_envelope_, 1, stdout) != 1 ||
           std::fwrite(&v.pitch_envelope_, sizeof v.pitch_envelope_, 1, stdout) != 1 ||
-          std::fwrite(v.level_, sizeof v.level_, 1, stdout) != 1 ||
           std::fwrite(&v.gate_, sizeof v.gate_, 1, stdout) != 1) return 3;
+      for (const auto& c : v.control_) {
+        if (std::fwrite(&c.envelope, sizeof c.envelope, 1, stdout) != 1 ||
+            std::fwrite(&c.level, sizeof c.level, 1, stdout) != 1) return 3;
+      }
     }
   }
   return std::ferror(stdout) ? 4 : 0;

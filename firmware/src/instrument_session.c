@@ -409,17 +409,20 @@ _Static_assert(sizeof br_seq_synth_condition == 192u && sizeof br_seq_kit_condit
                sizeof br_seq_kit_retrig == 256u, "pattern arrays match the PATTERN section");
 
 /* Bring the PATTERN section into range (the same rules as the codec). */
+static uint8_t *br_v17_pattern_block_fix(uint8_t *p, unsigned b)
+{
+    const br_v17_pattern_block_t *k = &br_v17_pattern_blocks[b];
+    for (uint32_t at = 0; at < k->bytes; at += k->elem) {
+        uint32_t v = k->elem == 2u ? br_v17_rd16(p + at) : p[at], w = br_v17_pattern_fix(k->rule, v);
+        if (w != v) { ++br_v17_clamps; br_v17_put(p + at, w, k->elem); }
+    }
+    return p + k->bytes;
+}
+
 static void br_v17_pattern_bytes_fix(uint8_t *p)
 {
-    uint32_t b, at = 0u;
-    for (b = 0u; b < BR_V17_PATTERN_BLOCK_COUNT; ++b) {
-        const br_v17_pattern_block_t *k = &br_v17_pattern_blocks[b];
-        uint32_t end = at + k->bytes;
-        for (; at < end; at += k->elem) {
-            uint32_t v = k->elem == 2u ? br_v17_rd16(p + at) : p[at], w = br_v17_pattern_fix(k->rule, v);
-            if (w != v) { ++br_v17_clamps; br_v17_put(p + at, w, k->elem); }
-        }
-    }
+    for (unsigned b = 0; b < BR_V17_PATTERN_BLOCK_COUNT; ++b)
+        p = br_v17_pattern_block_fix(p, b);
 }
 
 /* The header and the four field sections of a record at b. Returns where its PATTERN section starts. */
@@ -447,14 +450,18 @@ static uint8_t *br_capture_fields(uint8_t *b)
     }
     /* v18 stores the two panel patches per track in the unused upper bits of
      * the eight existing route-enable bytes. Each patch takes 19 bits. */
+    /* The eight one-byte BOOLs are adjacent. Walk the row table once,
+     * outside all 152 bit stores, and advance by the track stride. */
+    const uint32_t routes = br_v17_wire_at(BR_V17_ROW(T, route_enabled), 0u, 0u);
     for (uint32_t part = 0u; part < BR_PARTS; ++part) {
+        uint32_t base = routes + part * BR_V17_TRACK_BYTES;
         uint32_t bit = 0u;
         for (uint32_t slot = 0u; slot < 2u; ++slot) {
             const volatile br_route_config_t *patch = &br_part[part].mod.route[BR_ROUTES + slot];
             uint32_t packed = (patch->source & 31u) | ((patch->target & 31u) << 5u) |
                 (((uint32_t)patch->amount & 255u) << 10u) | ((patch->enabled & 1u) << 18u);
             for (uint32_t n = 0u; n < 19u; ++n, ++bit) {
-                uint32_t pos = br_v17_wire_at(BR_V17_ROW(T, route_enabled), part, bit / 7u);
+                uint32_t pos = base + bit / 7u;
                 b[pos] |= (uint8_t)(((packed >> n) & 1u) << (1u + bit % 7u));
             }
         }
@@ -462,17 +469,17 @@ static uint8_t *br_capture_fields(uint8_t *b)
 #if BR_USB_AUDIO_FULL
     /* USB AUDIO = FULL: the first bit after track 1's two patches (BR_V17_USB_FULL_BIT). */
     if (fm1_usb_audio_full)
-        b[br_v17_wire_at(BR_V17_ROW(T, route_enabled), 0u, BR_V17_USB_FULL_BIT / 7u)] |=
+        b[routes + BR_V17_USB_FULL_BIT / 7u] |=
             (uint8_t)(1u << (1u + BR_V17_USB_FULL_BIT % 7u));
 #endif
     /* CLOCK SOURCE = SEND USB: the next bit (BR_V17_CLOCK_SEND_BIT); the clock row holds 0. */
     if (br_midi_clock_out && !br_midi_clock_enabled)
-        b[br_v17_wire_at(BR_V17_ROW(T, route_enabled), 0u, BR_V17_CLOCK_SEND_BIT / 7u)] |=
+        b[routes + BR_V17_CLOCK_SEND_BIT / 7u] |=
             (uint8_t)(1u << (1u + BR_V17_CLOCK_SEND_BIT % 7u));
     /* CLOCK SOURCE = CLOCK: the bit after it (BR_V17_CLOCK_HAND_BIT), with the clock row at 1: 1.0 and earlier
      * 1.1 builds read CLOCK/PLAY, the nearest they have. */
     if (br_midi_clock_hand && br_midi_clock_enabled)
-        b[br_v17_wire_at(BR_V17_ROW(T, route_enabled), 0u, BR_V17_CLOCK_HAND_BIT / 7u)] |=
+        b[routes + BR_V17_CLOCK_HAND_BIT / 7u] |=
             (uint8_t)(1u << (1u + BR_V17_CLOCK_HAND_BIT % 7u));
     for (uint32_t part = 0u; part < BR_SYNTH_PARTS; ++part) {
         uint32_t at = br_v17_wire_at(BR_V17_ROW(K, spare_kit), 0u, part * 2u);
@@ -483,12 +490,16 @@ static uint8_t *br_capture_fields(uint8_t *b)
     return o;
 }
 
+static uint8_t *br_capture_prefix(uint8_t *bytes)
+{
+    return br_v17_section_header(br_capture_fields(bytes), BR_V17_SEC_PATTERN, BR_V17_PATTERN_BYTES);
+}
+
 static int br_capture(br_session_t *s)
 {
     uint8_t *o;
     if (!s) return 0;
-    o = br_capture_fields(s->b);
-    o = br_v17_section_header(o, BR_V17_SEC_PATTERN, BR_V17_PATTERN_BYTES);
+    o = br_capture_prefix(s->b);
     br_v17_capture_pattern(o);
     br_v17_pattern_bytes_fix(o);
     return 1;
@@ -911,6 +922,9 @@ static int br_save_capture_copy(void)
     /* br_loaded is no longer needed once migration is accepted. SAVE is
      * blocked while legacy bytes must be preserved, so it can stage a
      * validated capture without a 3.5 KiB automatic session object. */
+#if BR_FROZEN_SAVE && defined(FM1_DEVICE)
+    if (br_frozen.slot_plus_one) return 0;
+#endif
     if (br_session_save_blocked() || !br_capture(&br_loaded)) return 0;
     br_pending_save = br_loaded;
     for (p = 0u; p < BR_SYNTH_PARTS; ++p)

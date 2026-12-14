@@ -52,6 +52,28 @@ def decode_stream(palette, data, pixel_count, short_runs):
     if len(decoded) != pixel_count: raise ValueError('incorrect pixel count')
     return decoded
 
+def decode16(palette, stream, total):
+    codes = iter(x for byte in stream for x in (byte & 15, byte >> 4))
+    pixels = []
+    try:
+        while len(pixels) < total:
+            index = next(codes)
+            count = 1
+            if not index:
+                count = next(codes)
+                if not count:
+                    count = next(codes) | next(codes) << 4
+                    if count < 16:
+                        raise ValueError('invalid long black skip')
+            if index >= len(palette) or count > total - len(pixels):
+                raise ValueError('palette index or skip out of bounds')
+            pixels.extend([palette[index]] * count)
+    except StopIteration as exc:
+        raise ValueError('truncated startup data') from exc
+    if list(codes) not in ([], [0]):
+        raise ValueError('trailing startup data')
+    return pixels
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--reuse-dsp', action='store_true')
@@ -95,16 +117,16 @@ def main():
     actual = bytes(values('br_startup_art_rle'))
     expected_palette, expected_data = encode16(expected[top*240:bottom*240])
     assert palette == expected_palette and actual == expected_data and len(palette) == 16
-    decoded_crop = []
-    offset = 0
-    while offset < len(actual):
-        first = actual[offset]; offset += 1
-        index, count = first >> 4, first & 15
-        if not count:
-            count = actual[offset]; offset += 1
-            assert count >= 16
-        assert index < len(palette) and count <= (bottom-top)*240-len(decoded_crop)
-        decoded_crop.extend([palette[index]]*count)
+    decoded_crop = decode16(palette, actual, (bottom-top)*240)
+    for count in (0, 1, 14, 15, 16, 17, 254, 255, 256, 510, 511):
+        for lead in ([], [3]):
+            source = lead + [0] * count + [1, 2]
+            colors, stream = encode16(source)
+            assert decode16(colors, stream, len(source)) == source
+    for bad in (b'', bytes([0]), bytes([0, 0]), bytes([0, 1]), bytes([0x20]), bytes([0x11])):
+        try: decode16(palette, bad, 1)
+        except ValueError: pass
+        else: raise AssertionError('malformed black skip or trailing data accepted')
     assert decoded_crop == expected[top*240:bottom*240]
     decoded = [0]*(top*240) + decoded_crop + [0]*((240-bottom)*240)
     for boundary in range(240 * 40, 240 * 240, 240 * 40):

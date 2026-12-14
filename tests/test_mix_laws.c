@@ -25,7 +25,12 @@ static double fx_phase, fx_hz = 689.0625;     /* 689 Hz: four whole cycles per b
 static void fx_setup(void)
 {
     br_app_init(); fm1_ms = 1000u;
+    /* Isolate the pan law and one traversal of the modulation delay. */
+    br_master.fx.filter = 64u;
+    ++br_master.fx.filter_snap_generation;
+    br_master.revision += 2u;
     for (uint32_t p = 0u; p < BR_PARTS; ++p) {
+        br_part_pending[p].mod_feedback = 0u;
         br_effective_sound[p].pan = 64u; br_effective_sound[p].delay = 0u;
         br_effective_sound[p].reverb = 0u; br_effective_sound[p].drive = 0u;
         br_effective_fx[p].mod_mix = 0u;

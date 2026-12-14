@@ -223,23 +223,44 @@ int main(void)
             assert(0);
         }
     }
-    /* The same host from a cold START, no clock before it: the follower
-     * locks on the pairs at the source's tempo and counts every pulse. */
+    /* The same host from a cold START, no clock before it: pairs from the first
+     * pulse are what a 60 BPM clock sent twice in one packet gives. The follower
+     * refuses them before it locks; the transport plays at neither tempo, the
+     * wait for lock ends, and the stop word says INVALID. */
+    {
+        uint32_t nt=0u, sent=0u, stop_before=br_engine_clock_stop_word();
+        setup(); clock_event(0xfau,0u);
+        for (uint32_t b=0u;b<1500u && !br_clock_experiment.invalid;++b) {
+            uint32_t now=ticks_now();
+            while (nt + 500000u <= now) {
+                clock_event(0xf8u,nt+500000u); clock_event(0xf8u,nt+500000u);
+                nt += 1000000u; sent += 2u;
+            }
+            block(); assert(!br_playing && !br_clock_experiment.follower.locked);
+        }
+        assert(br_clock_experiment.invalid && !br_playing && !br_clock_experiment.wait_transport && sent <= 48u);
+        assert((br_engine_clock_stop_word()&15u)==((stop_before&15u)<15u ? (stop_before&15u)+1u : 15u) &&
+               ((br_engine_clock_stop_word()>>24)&31u)==BR_CLOCK_FAIL_INVALID);
+    }
+    /* A host that holds pulses back two at a time and then sends one alone, by
+     * turns, from a cold START: not a clock sent twice. The follower locks on
+     * the source's tempo and counts every pulse. */
     {
         uint32_t nt=0u, sent=0u;
         setup(); clock_event(0xfau,0u);
         for (uint32_t b=0u;b<1500u;++b) {
             uint32_t now=ticks_now();
-            while (nt + 500000u <= now) {
+            while (nt + 1000000u <= now) {
                 clock_event(0xf8u,nt+500000u); clock_event(0xf8u,nt+500000u);
-                nt += 1000000u; sent += 2u;
+                clock_event(0xf8u,nt+1000000u);
+                nt += 1500000u; sent += 3u;
             }
             block(); assert(!br_clock_experiment.invalid);
         }
         assert(br_playing && br_clock_experiment.follower.locked);
         assert(br_midi_clock_bpm>=119u && br_midi_clock_bpm<=121u);
         if (follower_quarters() < 4*(int32_t)(sent-1u)-1 || follower_quarters() > 4*(int32_t)(sent-1u)+1) {
-            fprintf(stderr,"pairs from START: phase %d quarter pulses, sent %u\n",follower_quarters(),sent);
+            fprintf(stderr,"pairs and singles from START: phase %d quarter pulses, sent %u\n",follower_quarters(),sent);
             assert(0);
         }
     }

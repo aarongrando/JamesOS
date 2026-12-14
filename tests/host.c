@@ -111,7 +111,23 @@ static uint32_t ui_test_lcd_blits;
 #ifdef UI_CUE_FLICKER_TEST
 static uint32_t host_blits_cross_cue,host_cue_blits;
 #endif
+#ifdef UI_TEST_LCD_DMA
+/* The real display continues reading after lcd_blit returns. Catch canvas
+ * reuse before the next command or explicit sync, including skipped blits. */
+static uint16_t host_lcd_pending[240 * 40];
+static const uint16_t *host_lcd_src;
+static uint32_t host_lcd_count, host_lcd_overlap;
+static void lcd_sync(void)
+{
+    if (host_lcd_count && memcmp(host_lcd_pending, host_lcd_src, host_lcd_count * 2u)) {
+        fprintf(stderr, "LCD DMA source overwritten before sync\n");
+        abort();
+    }
+    host_lcd_count = 0;
+}
+#else
 static void lcd_sync(void) {}
+#endif
 static void lcd_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)
 {
     uint32_t i, j;
@@ -125,6 +141,13 @@ static void lcd_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)
 static void lcd_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *px)
 {
     uint32_t i, j;
+#ifdef UI_TEST_LCD_DMA
+    if (host_lcd_count) ++host_lcd_overlap;
+    lcd_sync();
+    if (w * h > 240u * 40u) abort();
+    host_lcd_src = px; host_lcd_count = w * h;
+    memcpy(host_lcd_pending, px, host_lcd_count * 2u);
+#endif
     if (x + w > 240u || y + h > 240u) { fprintf(stderr, "out of bounds blit %u %u %u %u\n", x,y,w,h); abort(); }
 #ifdef UI_CUE_FLICKER_TEST
     if (y < 216u && y + h > 216u) ++host_blits_cross_cue;

@@ -9,8 +9,8 @@ step 2, the loader reads the whole package and writes it. In both steps the
 device asks (SysEx read requests on the logical image) and we answer. Then
 the FM-1 restarts and the installed identity is checked.
 
-  fm1_install.py PACKAGE.fwsc [--port NAME] [--yes] [--force]
-  fm1_install.py --info [--port NAME]
+  fm1_install.py PACKAGE.fwsc [--port NAME] [--identity PREFIX] [--yes] [--force]
+  fm1_install.py --info [--port NAME] [--identity PREFIX]
 
 The device is the one whose model (FM-1, SMK-37 Pro) matches the package: every
 candidate port answers the identity handshake first, and a package is never
@@ -19,6 +19,15 @@ name is exactly NAME (ignoring case and a trailing Windows port number) wins
 over ports that merely contain NAME, so "--port FM-1" means the FM-1 even when
 an SMK-37 Pro port called "FM-1 JamesOS" is also connected. --info lists every
 device that answers.
+
+--identity PREFIX picks the unit by what it answers instead of by port name (which
+swaps with the order the units were connected): every candidate port is asked for
+its identity, the same question --info asks, and the one whose identity starts with
+PREFIX (ignoring case; for example FM-1_9673609, FM-1_967 or "SMK-37 Pro_965") is
+used. None matching is exit 3 and the identities seen are listed; several matching
+is exit 2 and they are listed; nothing is written in either case. With --port as
+well, only that port is asked, and its identity must still match. A unit in update
+mode answers as its loader (ota-...), so a build's prefix does not match it.
 
 If the device is still in update mode (an earlier install was cut off), the
 install finishes the write. Needs mido with python-rtmidi.
@@ -40,7 +49,8 @@ two answer at once, and reported as unverified when a unit still answers as
 that loader after the restart.
 
 Exit codes: 0 done, 1 cancelled or other error, 2 bad arguments or package, or
-several devices of the package's model (choose one with --port), 3 FM-1 not found, 4 connection lost or the device stopped, 5 timeout (no
+several devices of the package's model (choose one with --port or --identity), or
+several devices matching --identity, 3 FM-1 not found or no device matches --identity, 4 connection lost or the device stopped, 5 timeout (no
 loader / no restart), 6 wrong model, another identity after the install, or the
 FM-1 is in another firmware's update mode, 7 written but not verified: another unit
 of the model appeared during the install, so the restarted unit cannot be told
@@ -816,8 +826,29 @@ class Progress:
             self.line = False
 
 
+def select_identity(devs, prefix):
+    """the devices whose identity starts with `prefix` (ignoring case); the others' links are closed.
+    None or several matching is an error (not_found / ambiguous): nothing has been written yet."""
+    want = prefix.casefold()
+    mine = [d for d in devs if d.id.text.casefold().startswith(want)]
+    for d in devs:
+        if d not in mine or len(mine) != 1:
+            d.link.close()
+    seen = ", ".join(f"{d.id.text} ({d.name})" for d in devs) or "none"
+    if not mine:
+        raise InstallError("notfound", f"no device answers with an identity starting {prefix!r}; seen: {seen}. "
+                                       "Nothing was written.")
+    if len(mine) > 1:
+        raise InstallError("ambiguous", f"several devices answer with an identity starting {prefix!r} "
+                                        f"({', '.join(f'{d.id.text} ({d.name})' for d in mine)}): "
+                                        "give more of the identity or choose one with --port. Nothing was written.")
+    return mine
+
+
 def run(a, backend, out, ask):
     up = Updater(backend, a.port)
+    if a.identity is not None:
+        up.find_all = lambda _all=up.find_all: select_identity(_all(), a.identity)
     if a.info:
         devs = up.find_all()
         if not devs:
@@ -857,6 +888,9 @@ def main(argv=None, backend=None, out=sys.stdout, ask=ask_tty):
     ap.add_argument("--info", action="store_true", help="print the identity of every connected device")
     ap.add_argument("--port", metavar="NAME",
                     help="MIDI port to use: its exact name, or part of it when no port has exactly that name")
+    ap.add_argument("--identity", metavar="PREFIX",
+                    help="use the unit whose identity starts with PREFIX (e.g. FM-1_9673609, FM-1_967); "
+                         "none or several matching writes nothing")
     ap.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     ap.add_argument("--force", action="store_true",
                     help="compatibility flag; independent package and embedded-loader validation still applies")

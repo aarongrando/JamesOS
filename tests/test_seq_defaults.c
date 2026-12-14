@@ -9,8 +9,7 @@ int main(void)
 {
     br_app_init(); fm1_ms=2000u;
 #if BR_ENABLE_PLAITS
-    /* INIT restores the captured factory snapshot, not whatever the user was
-     * editing. Verify complete bank sounds and the kit both before and after. */
+    /* Check startup and INIT, including the shared effects and kit. */
     {
         static const uint8_t defaults[BR_SYNTH_PARTS] = {0u, 23u, 12u};
         br_bank_state_t expected, got;
@@ -23,14 +22,43 @@ int main(void)
             for (uint32_t p = 0u; p < BR_SYNTH_PARTS; ++p) {
                 memset(&expected, 0, sizeof expected); memset(&got, 0, sizeof got);
                 br_bank_state(&br_bank[defaults[p]], &expected);
+#if BR_PRODUCT_FM1
+                if (p == 0u) {
+                    /* Analog VCF shares the original slot's envelopes. */
+                    expected.preset = BR_FIRST_PLAITS;
+                    expected.harmonics = 63u;
+                    expected.timbre = expected.color = 64u;
+                    expected.aux = 32u;
+                    expected.voice_mode = 2u;
+                    expected.delay = 9u;
+                    expected.reverb = 24u;
+                }
+#endif
                 br_bank_take(&got, &br_part[p].sound, &br_part[p].mod);
                 assert(!memcmp(&expected, &got, sizeof got));
             }
+#if BR_PRODUCT_FM1
+            assert(br_part[0].fx.delay_engine == BR_DELAY_TAPE && br_part[0].fx.delay_time == 68u);
+            assert(br_part[0].fx.delay_feedback == 55u && br_part_pending[0].delay_tone == 87u);
+            assert(br_part[0].fx.mod_rate == 29u && br_part[0].fx.mod_depth == 34u);
+            assert(br_part_pending[0].mod_feedback == 108u && br_master.fx.filter == 66u);
+            assert(br_master.reverb_engine == BR_REVERB_SPACE && br_master.reverb_size == 31u);
+            assert(br_master.reverb_decay == 4u && br_master.reverb_manual == 32u);
+            assert(br_master.reverb_extra[BR_REVERB_X_PREDELAY] == 1u);
+#else
+            assert(br_master.fx.filter == 64u && br_master.reverb_engine == BR_REVERB_ROOM);
+            assert(br_part[0].fx.delay_engine == BR_DELAY_DIGITAL && !br_master.reverb_manual);
+#endif
             br_kit_bank_take(&kit, &br_part[BR_DRUM_PART].sound);
             assert(kit.preset == BR_KIT_PLAITS && kit.timbre == 76u && kit.color == 82u &&
                    kit.harmonics == 84u && kit.decay == 64u && kit.snap == 92u && kit.tune == 0);
             if (!pass) {
                 br_part[0].sound.timbre = 1u;
+                br_part[0].sound.voice_mode = 1u;
+                br_part[0].fx.delay_feedback = 0u;
+                br_master.reverb_engine = BR_REVERB_HALL;
+                br_master.reverb_manual = 0u;
+                br_master.fx.filter = 10u;
                 br_part[BR_DRUM_PART].sound.timbre = 1u;
                 assert(br_restore(&es.factory));
             }
@@ -39,11 +67,19 @@ int main(void)
          * factory sounds, when restored. */
         {
             br_session_t custom;
+            br_part[0].sound.timbre = 57u;
+            br_part[0].sound.voice_mode = 1u;
+            br_part[0].fx.delay_feedback = 44u;
+            br_master.reverb_engine = BR_REVERB_HALL;
+            br_master.fx.filter = 51u;
             br_part[1].sound.timbre = 21u;
             br_part[1].sound.plaits_harmonics = 17u;
             assert(br_capture(&custom));
-            br_part[1].sound.timbre = 99u;
+            assert(br_restore(&es.factory));
             assert(br_restore(&custom));
+            assert(br_part[0].sound.timbre == 57u && br_part[0].sound.voice_mode == 1u);
+            assert(br_part[0].fx.delay_feedback == 44u && br_master.reverb_engine == BR_REVERB_HALL);
+            assert(br_master.fx.filter == 51u);
             assert(br_part[1].sound.timbre == 21u && br_part[1].sound.plaits_harmonics == 17u);
             assert(br_restore(&es.factory));
         }

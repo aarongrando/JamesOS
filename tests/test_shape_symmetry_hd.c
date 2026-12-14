@@ -62,6 +62,18 @@ int main(int argc, char **argv)
         cv_begin(60, 60, C_BLACK); bw_toggle(0, 0, 60, (uint32_t)q);
         hd_box_t track = hd_box(cv_px, 60, 60, C_BLACK, 1), puck = {60, 60, -1, -1};
         uint32_t odd = 0;
+#if BR_PIXEL_ICONS
+        /* A 2x2 cell grid rounds the outer box and puck centre. The raised
+         * left edge and shaded right edge share a silhouette, not a colour. */
+        HD_CHECK(track.left == 4 && track.right == 55 && track.top == 20 && track.bottom == 39,
+                 "toggle %d: pixel track bounds", q);
+        for (int y = 0; y < 60; ++y) for (int x = 0; x < 60; ++x) {
+            int corner = (x < 6 || x >= 54) && (y < 22 || y >= 38);
+            int inside = x >= 4 && x < 56 && y >= 20 && y < 40 && !corner;
+            odd += (cv_px[y*60+x] != swap16(C_BLACK)) != inside;
+        }
+        HD_CHECK(!odd, "toggle %d: %u pixels outside expected silhouette", q, odd);
+#else
         HD_CHECK(track.left == 5 && track.right == 55, "toggle %d: track spans x %d..%d (5..55)", q, track.left, track.right);
         for (int32_t y = track.top; y <= track.bottom; ++y) for (int32_t x = track.left; x <= track.right; ++x) {
             int32_t m = track.left + track.right - x;
@@ -70,14 +82,20 @@ int main(int argc, char **argv)
         }
         HD_CHECK(!odd, "toggle %d: %u track pixels (outside the puck) differ from their mirror by more than "
                  "one dither step", q, odd);
+#endif
         for (int32_t y = 0; y < 60; ++y) for (int32_t x = 0; x < 60; ++x) if (neutral_bright(cv_px[y * 60 + x])) {
             if (x < puck.left) puck.left = x; if (x > puck.right) puck.right = x;
             if (y < puck.top) puck.top = y; if (y > puck.bottom) puck.bottom = y;
         }
+#if BR_PIXEL_ICONS
+        HD_CHECK(puck.left == cx-knob+1 && puck.right == cx+knob && puck.top == 22 && puck.bottom == 37,
+                 "toggle %d: expected a 16px puck on the end cell", q);
+#else
         HD_CHECK(puck.left + puck.right == 2 * cx && puck.right - puck.left <= 2 * knob + 2 && puck.right - puck.left >= 2 * knob - 2,
                  "toggle %d: puck x %d..%d is centred on the track end %d", q, puck.left, puck.right, cx);
         HD_CHECK(puck.top + puck.bottom == 60 || puck.top + puck.bottom == 61,
                  "toggle %d: puck y %d..%d is centred on the track (y 30)", q, puck.top, puck.bottom);
+#endif
     }
     /* Gate pulse: bars at centre-2-2i and centre+2i mirror about x 29.5, so must everything else. */
     {

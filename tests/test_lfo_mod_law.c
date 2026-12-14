@@ -443,6 +443,35 @@ static void test_mono_voice_modes(void)
            br_mono_glide[0].elapsed < br_mono_glide[0].duration && br_mono_lpg[0] != 0);
     br_start_note_now(0u, 48u, 100u, 0u);
     assert(br_mono_glide[0].duration == 0u); /* non-overlap LEGATO is immediate */
+
+    /* Silence the consumed frames both during the engine tail and once idle. */
+    br_env[0].stage = BR_ENV_OFF;
+    for (unsigned idle = 0; idle < 2u; ++idle) {
+        if (idle) plaits_all_off(br_dsp[0].plaits);
+        for (unsigned i = 0; i < BR_BLOCK; ++i) {
+            row[i] = -123;
+            key[i] = 456;
+        }
+        br_engine_source_part(0u, row, key, BR_BLOCK - 1u, 1u);
+        for (unsigned i = 0; i < BR_BLOCK; ++i) {
+            assert(row[i] == (i == BR_BLOCK - 1u ? -123 : 0));
+            assert(key[i] == 456);
+        }
+    }
+}
+
+static void test_empty_kit_request(void)
+{
+    unsigned char before[PLAITS_KIT_STATE_BYTES];
+    int32_t row = -123, key = 456;
+    br_app_init();
+    br_mode[BR_DRUM_PART] = 4u;
+    void *state = br_plaits_kit_job_state(BR_DRUM_PART, 1u);
+    plaits_kit_note_on_mask(state, 36u, 100u, 1u);
+    memcpy(before, state, sizeof before);
+    br_engine_source_part(BR_DRUM_PART, &row, &key, 0u, 1u);
+    assert(!memcmp(before, state, sizeof before));
+    assert(row == -123 && key == 456);
 }
 
 int main(void)
@@ -457,6 +486,7 @@ int main(void)
     test_depth_text();
     test_attenuverters();
     test_mono_voice_modes();
+    test_empty_kit_request();
     puts("lfo mod law: all checks passed");
     return 0;
 }

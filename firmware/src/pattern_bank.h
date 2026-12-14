@@ -13,6 +13,8 @@ enum { BR_BANK_OK=0, BR_BANK_FULL=1, BR_BANK_INVALID=-1, BR_BANK_CORRUPT=-2 };
 typedef struct {
     uint8_t *arena;
     size_t capacity, size;
+    /* Equal nonempty intervals share immutable compressed bytes. size counts
+     * physical bytes, including the separately owned clipboard. */
     size_t offset[FM1_PATTERN_COUNT], length[FM1_PATTERN_COUNT];
     size_t clip_offset, clip_length; /* ephemeral; not a song pattern */
     uint16_t used;
@@ -55,7 +57,8 @@ int br_pattern_bank_paste(br_pattern_bank *, unsigned destination,
 /* A stored (not active) pattern replaced by snapshot, for edits made while another pattern
  * plays. live is not read. The store may grow only up to stored_limit: the arena less the
  * worst-case size of the outgoing pattern, which a later switch must still find room for.
- * A replacement no larger than the stored copy is always taken. FULL changes nothing. */
+ * Replacing one of several identical slots can require a new record. Changes
+ * without physical growth are always taken. FULL changes nothing. */
 size_t br_pattern_bank_stored_limit(const br_pattern_bank *);
 int br_pattern_bank_store(br_pattern_bank *, unsigned destination,
     const br_pattern_snapshot *snapshot, uint8_t *encoded, size_t encoded_capacity);

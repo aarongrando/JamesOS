@@ -39,7 +39,7 @@ static uint8_t get(fm1_codec_bytes *b, uint32_t i) {
  * (fm1_codec_encode_pass, pattern_storage_codec.c); this wrapper only supplies
  * the bounded read cache. */
 static int pass(fm1_codec_source_read read, void *ctx, uint32_t n, uint8_t *out, size_t cap,
-                size_t *written) {
+                size_t *written, int retry) {
     cache a;
     size_t pos;
     a.bytes.mem = 0;
@@ -49,23 +49,40 @@ static int pass(fm1_codec_source_read read, void *ctx, uint32_t n, uint8_t *out,
     a.ctx = ctx;
     a.size = n;
     a.end = 0;
-    pos = fm1_codec_encode_pass(&a.bytes, n, out, 0, cap);
+    pos = retry ? fm1_codec_retry_pass(&a.bytes, n, out, cap)
+                : fm1_codec_encode_pass(&a.bytes, n, out, 0, cap);
     if (a.bytes.error)
         return FM1_CODEC_INVALID;
     *written = pos;
     return FM1_CODEC_OK;
+}
+int fm1_codec_source_stage(fm1_codec_source_read read, void *ctx, uint32_t n, uint8_t *out,
+                           size_t cap, size_t *written) {
+    if (!read || !written || (!out && cap) || n > 84480u ||
+        pass(read, ctx, n, out, cap, written, 0) != FM1_CODEC_OK)
+        return FM1_CODEC_INVALID;
+    return *written > cap ? FM1_CODEC_FULL : FM1_CODEC_OK;
+}
+int fm1_codec_source_fit(fm1_codec_source_read read, void *ctx, uint32_t n, uint8_t *out,
+                         size_t cap, size_t *written) {
+    int rc = fm1_codec_source_stage(read, ctx, n, out, cap, written);
+    if (rc != FM1_CODEC_FULL)
+        return rc;
+    if (pass(read, ctx, n, out, cap, written, 1) != FM1_CODEC_OK)
+        return FM1_CODEC_INVALID;
+    return *written > cap ? FM1_CODEC_FULL : FM1_CODEC_OK;
 }
 int fm1_codec_source_encode(fm1_codec_source_read read, void *ctx, uint32_t n, uint8_t *out,
                             size_t cap, size_t *written) {
     size_t need, actual;
     if (!read || !written || (!out && cap) || n > 84480u)
         return FM1_CODEC_INVALID;
-    if (pass(read, ctx, n, 0, 0, &need) != FM1_CODEC_OK)
+    if (pass(read, ctx, n, 0, 0, &need, 0) != FM1_CODEC_OK)
         return FM1_CODEC_INVALID;
     *written = need;
     if (need > cap)
         return FM1_CODEC_FULL;
-    if (pass(read, ctx, n, out, cap, &actual) != FM1_CODEC_OK || actual != need)
+    if (pass(read, ctx, n, out, cap, &actual, 0) != FM1_CODEC_OK || actual != need)
         return FM1_CODEC_INVALID;
     return FM1_CODEC_OK;
 }

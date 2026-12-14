@@ -28,8 +28,51 @@ static void put(const snap_t *s)
     br_comp_gain_target_valid = s->valid; br_comp_gain_target_reseed = s->reseed;
 }
 
+/* The two compressor implementations share these helpers. Use division
+ * as an independent check on both sides of each fast-path boundary. */
+static void check_rounding(void)
+{
+    static const int32_t samples[] = {
+        INT32_MIN, -131069, -65537, -65536, -65535, -9, -8, -7, -1,
+        0, 1, 7, 8, 9, 65534, 65535, 65536, 131069, INT32_MAX
+    };
+    static const uint32_t gains[] = {0, 1, 16383, 32767, 32768, 32769, 519337};
+    for (unsigned i = 0; i < sizeof samples / sizeof samples[0]; ++i) {
+        int32_t x = samples[i];
+        assert(br_comp_div4_toward_zero(x) == x / 4);
+        assert(br_comp_div8_toward_zero(x) == x / 8);
+        for (unsigned j = 0; j < sizeof gains / sizeof gains[0]; ++j) {
+            uint32_t q = gains[j];
+            int64_t product = (int64_t)x * q;
+            int64_t expected = product / 32768;
+            if (x >= -65536 && x <= 65535 && q <= 32768 && product % 32768 < 0)
+                --expected;
+            assert(br_comp_mul_q15(x, q) == (int32_t)expected);
+        }
+    }
+}
+
+/* Compare signed interpolation with the original reciprocal on both sides
+ * of unity, for every compressed Q15 gain, makeup setting and mix. */
+static void check_mix_gain(void)
+{
+    for (uint32_t db = 0; db <= 24u; ++db) {
+        uint32_t makeup = br_comp_makeup_q15(db);
+        for (uint32_t gain = 0; gain <= 32768u; ++gain) {
+            int32_t wet = (int32_t)(((uint64_t)gain * makeup) >> 15);
+            for (uint32_t mix = 0; mix <= 128u; ++mix) {
+                int32_t delta = (wet - 32768) * (int32_t)(mix > 127u ? 127u : mix);
+                uint32_t expected = (uint32_t)(32768 + br_fx_div127(delta));
+                assert(br_comp_mix_gain(gain, makeup, mix) == expected);
+            }
+        }
+    }
+}
+
 int main(void)
 {
+    check_rounding();
+    check_mix_gain();
     uint64_t steps = 0;
     for (uint32_t config = 0u; config < 400u; ++config) {
         br_compressor_config_t c = BR_COMP_DEFAULTS;

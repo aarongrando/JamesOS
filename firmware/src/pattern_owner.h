@@ -46,6 +46,9 @@ int br_ps_host_adopt_copy(const br_pattern_bank *, const br_pattern_snapshot *, 
  * Runtime transport state is reset in the returned song copy. */
 int br_ps_host_export(br_pattern_bank *view, br_pattern_snapshot *active,
                       fm1_pattern_song *song);
+/* On the foreground pattern claim only. Copies records, excluding any
+ * transient clipboard, pending handoff or transport position. */
+int br_ps_freeze_bank(br_pattern_bank *, fm1_pattern_song *, uint8_t *, size_t);
 int br_ps_select(uint32_t target);
 int br_ps_copy_pattern(uint32_t source);
 int br_ps_paste_pattern(uint32_t target);

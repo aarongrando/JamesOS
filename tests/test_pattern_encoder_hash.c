@@ -12,6 +12,7 @@
 #include <string.h>
 #include "pattern_storage_codec.h"
 #include "pattern_codec_source.h"
+#include <assert.h>
 
 static uint64_t h_full = 1469598103934665603ull, h_slice = 1469598103934665603ull,
                 h_src = 1469598103934665603ull, h_dec = 1469598103934665603ull;
@@ -33,6 +34,51 @@ static int mem_read(void *v, uint32_t off, void *dst, uint32_t n)
 }
 
 static uint8_t outbuf[200000], outbuf2[200000];
+
+typedef struct {
+    mem_src data;
+    unsigned pass, fail, change;
+} retry_src;
+static int retry_read(void *v, uint32_t off, void *dst, uint32_t n)
+{
+    retry_src *src = v;
+    if (!off) ++src->pass;
+    if (src->pass == src->fail || mem_read(&src->data, off, dst, n)) return -1;
+    if (!off && src->pass == src->change) *(uint8_t *)dst ^= 1;
+    return 0;
+}
+
+/* Exercise the fixed-slot policy separately so the canonical hashes stay pinned. */
+static void retry_check(const uint8_t *in, size_t n, size_t need)
+{
+    static uint8_t back[84480];
+    retry_src s = {{in, (uint32_t)n, 0}, 0, 0, 0};
+    size_t w = 0;
+    memset(outbuf2, 0x5a, need + 1);
+    assert(fm1_codec_source_fit(retry_read, &s, n, outbuf2, need, &w) == FM1_CODEC_OK);
+    assert(w == need && !memcmp(outbuf, outbuf2, w) && outbuf2[w] == 0x5a);
+    assert(s.pass == (n != 0));
+    s.pass = 0;
+    outbuf2[need - 1] = 0x5a;
+    int rc = fm1_codec_source_fit(retry_read, &s, n, outbuf2, need - 1, &w);
+    assert(s.pass == 2 * (n != 0) && outbuf2[need - 1] == 0x5a);
+    if (rc == FM1_CODEC_OK) {
+        assert(w < need && fm1_pattern_codec_decode(outbuf2, w, back, n) == FM1_CODEC_OK);
+        assert(!memcmp(back, in, n));
+    } else {
+        assert(rc == FM1_CODEC_FULL && w >= need);
+    }
+    if (!n) return;
+    s.pass = 0;
+    s.fail = 1;
+    assert(fm1_codec_source_fit(retry_read, &s, n, outbuf2, need - 1, &w) == FM1_CODEC_INVALID);
+    s.pass = 0;
+    s.fail = 2;
+    assert(fm1_codec_source_fit(retry_read, &s, n, outbuf2, need - 1, &w) == FM1_CODEC_INVALID);
+    s.pass = s.fail = 0;
+    s.change = 2;
+    assert(fm1_codec_source_fit(retry_read, &s, n, outbuf2, need - 1, &w) == FM1_CODEC_INVALID);
+}
 
 static void run(const uint8_t *in, size_t n, int all_slices)
 {
@@ -75,6 +121,7 @@ static void run(const uint8_t *in, size_t n, int all_slices)
     /* source encoder over the same bytes, also with a failing read */
     if (n <= 84480u) {
         mem_src s = {in, (uint32_t)n, 0};
+        retry_check(in, n, need);
         memset(outbuf2, 0xC3, need + 16);
         rc = fm1_codec_source_encode(mem_read, &s, (uint32_t)n, outbuf2, sizeof outbuf2, &w);
         h_src = fnv_word(h_src, rc); h_src = fnv_word(h_src, (int64_t)w);
@@ -82,8 +129,16 @@ static void run(const uint8_t *in, size_t n, int all_slices)
         h_src = fnv_word(h_src, rc == FM1_CODEC_OK && w == need && !memcmp(outbuf, outbuf2, need));
         rc = fm1_codec_source_encode(mem_read, &s, (uint32_t)n, outbuf2, need ? need - 1 : 0, &w);
         h_src = fnv_word(h_src, rc); h_src = fnv_word(h_src, (int64_t)w);
+        memset(outbuf2, 0x5a, need + 16);
+        rc = fm1_codec_source_stage(mem_read, &s, (uint32_t)n, outbuf2, need - 1, &w);
+        assert(rc == FM1_CODEC_FULL && w == need && outbuf2[need - 1] == 0x5a);
+        rc = fm1_codec_source_stage(mem_read, &s, (uint32_t)n, outbuf2, need, &w);
+        assert(rc == FM1_CODEC_OK && w == need && !memcmp(outbuf, outbuf2, need));
+        assert(outbuf2[need] == 0x5a);
         if (n > 8) {
             s.fail_at = (uint32_t)(n / 2);
+            assert(fm1_codec_source_stage(mem_read, &s, (uint32_t)n, outbuf2, need, &w) ==
+                   FM1_CODEC_INVALID);
             rc = fm1_codec_source_encode(mem_read, &s, (uint32_t)n, outbuf2, sizeof outbuf2, &w);
             h_src = fnv_word(h_src, rc);
         }

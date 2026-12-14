@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "pattern_pair_stream.h"
+#include "pattern_crc.h"
 #include "pattern_overlap.h"
 #include <string.h>
 #define PAGE 256u
@@ -14,17 +15,8 @@ static void put(uint8_t *p, uint32_t n) {
     p[2] = (uint8_t)(n >> 16);
     p[3] = (uint8_t)(n >> 24);
 }
-static uint32_t crcadd(uint32_t c, const uint8_t *p, uint32_t n) {
-    uint32_t i;
-    while (n--) {
-        c ^= *p++;
-        for (i = 0; i < 8; i++)
-            c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
-    }
-    return c;
-}
 static uint32_t crc(const uint8_t *p, uint32_t n) {
-    return ~crcadd(~0u, p, n);
+    return ~fm1_crc_extend(~0u, p, n);
 }
 static int blank(const uint8_t *p, uint32_t n) {
     while (n--)
@@ -71,6 +63,14 @@ static int storage_read(void *v, uint32_t off, void *out, uint32_t n) {
     int rc;
     if (!r || (!out && n) || off > r->len || n > r->len - off)
         return -1;
+    if (r->s->inspection) {
+        if (n) {
+            if (fm1_mem_overlap(out, n, r->s->inspection, r->len))
+                return -1;
+            memcpy(out, r->s->inspection + off, n);
+        }
+        return 0;
+    }
     rc = bounded_read(r->s, r->start + off, out, n);
     if (rc)
         r->io_error = 1;
@@ -98,13 +98,21 @@ static int inspect(const pps_store *s, uint32_t slot, unsigned copy, uint8_t *sc
         head[52] || head[53] || head[54] || head[55] || get(head + 88) != crc(head, 88) ||
         get(head + 92) != COMMIT || !blank(head + 96, PAGE - 96))
         return PS_CORRUPT;
+    /* Every call reads both the header and the full sector from NOR.
+     * Lend only this call's CRC-covered bytes to its semantic decoder.
+     * No reuse between generations, checks, or erase authorizations. */
+    if (s->inspection && (fm1_mem_overlap(s->inspection, n, scratch, PAGE) ||
+                          fm1_mem_overlap(s->inspection, n, s, sizeof *s)))
+        return PS_IO;
     remaining = n;
     for (i = 1; i < 16; i++) {
         if (s->read(s->ctx, addr(s, slot, copy) + i * PAGE, scratch, PAGE))
             return PS_IO;
         part = remaining < PAGE ? remaining : PAGE;
         if (part) {
-            c = crcadd(c, scratch, part);
+            if (s->inspection)
+                memcpy(s->inspection + n - remaining, scratch, part);
+            c = fm1_crc_extend(c, scratch, part);
             remaining -= part;
         }
         if (!blank(scratch + part, PAGE - part))
@@ -228,7 +236,7 @@ int pps_save(const pps_store *s, uint32_t slot, const char *name, uint32_t len, 
             part = PAGE;
         if (source(source_ctx, i, scratch, part))
             return PS_IO;
-        c = crcadd(c, scratch, part);
+        c = fm1_crc_extend(c, scratch, part);
     }
     r = select_pair(s, slot, scratch, heads, &k, state);
     if (r != PS_OK && r != PS_EMPTY)
@@ -327,11 +335,13 @@ int pps_load(const pps_store *s, uint32_t slot, void *out, uint32_t cap, uint32_
     }
     return PS_OK;
 }
-int pps_reader_open(const pps_store *s, uint32_t slot, pps_reader *out, void *scratch) {
+static int inspect_pair(const pps_store *s, uint32_t slot, pps_reader *out, void *scratch,
+                        int writing) {
     uint8_t heads[2][PAGE];
     int state[2], k, r;
-    if (!config(s, slot, scratch) || !out || fm1_mem_overlap(out, sizeof *out, scratch, PAGE) ||
-        fm1_mem_overlap(out, sizeof *out, s, sizeof *s) ||
+    if (!config(s, slot, scratch) ||
+        (out && (fm1_mem_overlap(out, sizeof *out, scratch, PAGE) ||
+                 fm1_mem_overlap(out, sizeof *out, s, sizeof *s))) ||
         fm1_mem_overlap(s, sizeof *s, scratch, PAGE))
         return PS_INVALID;
     r = select_pair(s, slot, scratch, heads, &k, state);
@@ -343,6 +353,16 @@ int pps_reader_open(const pps_store *s, uint32_t slot, pps_reader *out, void *sc
     }
     if (r)
         return r;
+    /* A surviving copy permits reads even if the other copy is torn.
+     * A write needs two consecutive generations or an erased sibling.
+     * The erase callback still obtains a separate fresh authorization. */
+    if (writing && state[!k] != PS_OK) {
+        r = scan_blank(s, addr(s, slot, (unsigned)!k), scratch);
+        if (r != PS_EMPTY)
+            return r;
+    }
+    if (!out)
+        return PS_OK;
     memset(out, 0, sizeof *out);
     out->store = s;
     out->slot = slot;
@@ -350,6 +370,12 @@ int pps_reader_open(const pps_store *s, uint32_t slot, pps_reader *out, void *sc
     out->length = get(heads[k] + 32);
     memcpy(out->header, heads[k], PAGE);
     return PS_OK;
+}
+int pps_reader_open(const pps_store *s, uint32_t slot, pps_reader *out, void *scratch) {
+    return out ? inspect_pair(s, slot, out, scratch, 0) : PS_INVALID;
+}
+int pps_pair_state(const pps_store *s, uint32_t slot, void *scratch, int writing) {
+    return inspect_pair(s, slot, NULL, scratch, writing);
 }
 int pps_reader_info(const pps_reader *r, ps_info *info) {
     const uint8_t *h;

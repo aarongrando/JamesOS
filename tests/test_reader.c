@@ -14,9 +14,6 @@ volatile unsigned fm1_project_old_format_seen;   /* pattern_project.c is not lin
 #include <stdio.h>
 #include <string.h>
 
-#if !BR_CAP_READER
-int main(void) { puts("reader: BR_CAP_READER is 0, nothing to test"); return 0; }
-#else
 /* the project store the SAVE menu talks to (as tests/test_save_ux_1953.c) */
 int br_pp_target_scan(unsigned s, char name[13]) { if (s != 1u) return PFS_EMPTY; strcpy(name, "MY SONG"); return PFS_OK; }
 int br_pp_target_save(unsigned s, const char *name) { (void)s; (void)name; return PFS_OK; }
@@ -125,7 +122,11 @@ int main(void)
     printf("HELLO answer    \"%s\"\n", hello_text);
     CHECK(hellos == 1u && rd_host_out[4] == RD_HELLO && rd_host_out[5] == 1u && !strcmp(hello_text, text));
     CHECK(rd_host_out[rd_host_len - 2u] == 0u && rd_host_out[rd_host_len - 1u] == 0xF7);   /* empty link */
+#if BR_PRODUCT_FM1
+    expect_say("home", RD_NOW, "ANALOG VCF. TIMBRE 50%, HARMONICS 50%, MORPH 50%, OSC MIX 25% AUX");
+#else
     expect_say("home", RD_NOW, "ANALOG VCF. TIMBRE 45%, HARMONICS 50%, MORPH 6%, OSC MIX MAIN");
+#endif
 
     /* 3. walking the screens (exact bytes) */
     tap(BTN_ENV);
@@ -236,4 +237,3 @@ int main(void)
     printf("reader: all checks passed (%u SAYs, %u HELLO answers)\n", said_n, hellos);
     return 0;
 }
-#endif

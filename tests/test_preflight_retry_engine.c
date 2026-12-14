@@ -918,15 +918,37 @@ static void test_split_layout(void)
     assert(br_audio_late_index_ok(9u, 10u) && br_audio_late_index_ok(8u, 10u));
     br_audio_source_jobs[9].predecessor = 0u;        /* the reverb depends on nothing */
     assert(!br_audio_source_graph_layout(bus, BR_BLOCK, 10u, br_audio_source_queue.deadline_tick));
-    /* The fused graph never gains a reverb job. */
-    split_build(0u, 8u);
+    /* A cheap host track must not alternate between charging itself for
+     * the shared return and splitting on the resulting high cost. */
+    split_build(0u, 9u);
     assert(br_audio_source_jobs[7].kind == BR_AUDIO_JOB_KIT_FINALIZE);
+    assert(br_audio_source_jobs[8].kind == BR_AUDIO_JOB_SHARED_REVERB);
+    assert(br_audio_source_graph_layout(bus, BR_BLOCK, 9u, br_audio_source_queue.deadline_tick));
+    assert(br_audio_late_index_ok(8u, 9u));
+    assert(!br_audio_late_index_ok(2u, 9u));
+    for (uint32_t block = 0u; block < 6u; ++block) {
+        br_fx_job_cost[2] = br_gr_separate_seq == br_fx_block_seq ? 800u : 9000u;
+        ++br_fx_block_seq;
+        assert(br_audio_build_fusion_jobs(bus, BR_BLOCK) == 9u);
+        assert(br_audio_source_jobs[2].kind == BR_AUDIO_JOB_FUSED_TRACK);
+        assert(br_audio_source_jobs[8].kind == BR_AUDIO_JOB_SHARED_REVERB);
+        assert(br_gr_separate_seq == br_fx_block_seq);
+    }
+    br_fx_job_cost[2] = 0u;
+    br_audio_source_jobs[8].predecessor = 2u;
+    assert(!br_audio_source_graph_layout(bus, BR_BLOCK, 9u, br_audio_source_queue.deadline_tick));
+    ++br_fx_block_seq;
+    assert(br_audio_build_fusion_jobs(bus, BR_BLOCK / 2u) == 8u);
+    assert(br_gr_separate_seq != br_fx_block_seq);
     split_reverb = 0u;
     br_gr_run = br_gr_key_valid = 0u;
     br_gr_separate_seq = 0xffffffffu;
 
-    /* Not the standard graph (the drum track is not a kit): nothing splits. */
+    assert(br_audio_build_fusion_jobs(bus, BR_BLOCK) == 8u);
+
+    /* No kit means no separate jobs, even with reverb active. */
     setup(); br_mode[3] = 0u; br_audio_split_test_force = 7u;
+    br_gr_run = br_gr_key_valid = 1u;
     assert(br_audio_build_fusion_jobs(bus, BR_BLOCK) == 4u);
     for (uint32_t i = 0u; i < 4u; ++i) assert(br_audio_source_jobs[i].kind == BR_AUDIO_JOB_FUSED_TRACK);
     br_mode[3] = 4u;
@@ -970,16 +992,25 @@ static void test_split_runs_on_two_cores(void)
     br_audio_source_fusion_cancel();
 }
 
-static void test_split_fx_late_on_c1(void)
+static void test_split_fx_late_on_c1(uint32_t shared)
 {
     pthread_t worker;
     br_audio_source_late_t late = {UINT32_MAX, 0u, 0u};
     uint32_t i, dl;
-    split_build(1u << 2, 9u);
+    split_reverb = shared;
+    split_build(shared ? 0u : 1u << 2, 9u);
+    split_reverb = 0u;
+    if (shared) {
+        br_gr_key_valid = 0u;
+        br_gr_prepare();
+        assert(br_gr_rv.configured && br_gr_out_seq != br_fx_block_seq);
+        br_gr_have[br_gr_cur ^ 1u][0] = 1u;
+        br_gr_send[br_gr_cur ^ 1u][0][0] = 10000;
+    }
     dl = br_audio_source_queue.deadline_tick;
     for (i = 0u; i < 8u; ++i) { br_audio_source_jobs[i].state = 2u; br_audio_source_jobs[i].executor_core = 0u; }
     br_audio_source_queue.completed = 8u;
-    for (i = 0u; i < BR_PARTS; ++i) br_fx_fusion_done[i] = i != 2u;
+    for (i = 0u; i < BR_PARTS; ++i) br_fx_fusion_done[i] = shared || i != 2u;
     /* A source job is never an acceptable late job. */
     assert(br_audio_source_record_late(&late, 2u, 9u, dl, dl) == BR_AUDIO_QUEUE_FAILED);
     atomic_store(&c1_pause, 1u); atomic_store(&c1_started, 0u); atomic_store(&c1_release, 0u);
@@ -1006,16 +1037,37 @@ static void test_split_fx_late_on_c1(void)
     assert(br_audio_source_accept_complete_late(bus, BR_BLOCK, 9u, dl, &late));
     assert(br_audio_source_queue.completed == 9u && br_audio_source_jobs[8].state == 2u);
     assert(br_fx_fusion_done[2] == 1u);
+    if (shared) assert(br_gr_out_seq == br_fx_block_seq && !br_gr_rv.idle);
     br_audio_source_fusion_cancel();
     pause_job = 7u; expire_job = 7u; expire_on_return = 0u; expire_core = 0u;
 }
 
+static void test_snapshot_equality(void)
+{
+    uint32_t a[30] = {0}, b[30] = {0};
+    unsigned char *x = (unsigned char *)a, *y = (unsigned char *)b;
+    for (uint32_t n = 0u; n <= 112u; ++n) {
+        assert(br_audio_snapshot_equal(a, b, n));
+        assert(br_audio_snapshot_equal(x + 1, y + 1, n));
+        for (uint32_t k = 0u; k < n; ++k) {
+            y[k] = 0x80u;
+            assert(!br_audio_snapshot_equal(a, b, n));
+            y[k] = 0u;
+            y[k + 1] = 0x80u;
+            assert(!br_audio_snapshot_equal(x + 1, y + 1, n));
+            y[k + 1] = 0u;
+        }
+    }
+}
+
 int main(void)
 {
+    test_snapshot_equality();
     uint32_t ok, uncontained;
     test_split_layout();
     test_split_runs_on_two_cores();
-    test_split_fx_late_on_c1();
+    test_split_fx_late_on_c1(0u);
+    test_split_fx_late_on_c1(1u);
     setup();
     assert(br_audio_worker_source_queue_context_valid(&br_audio_source_queue));
     expire_on_return = 0u;

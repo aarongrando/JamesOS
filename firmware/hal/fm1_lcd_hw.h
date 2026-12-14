@@ -58,13 +58,17 @@ FM1_INLINE void fm1_lcd_hw_init(void)
 
 FM1_INLINE void fm1_lcd_baud(uint32_t b) { FM1_LCD_SPI_BAUD = b; }
 
+/* Read completion without clearing it. Only fm1_lcd_wait acknowledges it. */
+static __attribute__((noinline)) uint32_t fm1_lcd_pending(uint32_t probes)
+{
+    for (; probes; --probes)
+        if (FM1_LCD_SPI_CON & 0x8000u) return 0u;
+    return 1u;
+}
+
 static void fm1_lcd_wait(void)
 {
-    uint32_t n;
-    for (n = 0; n < 4000000u && !(FM1_LCD_SPI_CON & 0x8000u); n++)
-        ;
-    if (n == 4000000u)
-        fm1_lcd_timeouts++;
+    if (fm1_lcd_pending(4000000u)) fm1_lcd_timeouts++;
     FM1_LCD_SPI_CON |= 0x4000u;
 }
 

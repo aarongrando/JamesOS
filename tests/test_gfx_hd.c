@@ -141,18 +141,32 @@ static void scene(void)
 static uint16_t ref[CV_MAX];
 
 /* Draw the scene into strips of `rows` rows and width w, through cv_blit. */
+/* A strip may be at either end of the backing store. Guard both sides. */
+static void mark_store(void)
+{
+    for (uint32_t i = 0; i < CV_MAX; ++i) cv_store[i] = 0xA5A5u;
+}
+static void check_store(void)
+{
+    uint32_t start = (uint32_t)(cv_px - cv_store);
+    for (uint32_t i = 0; i < CV_MAX; ++i)
+        if ((i < start || i >= start + cv_w * cv_h) && cv_store[i] != 0xA5A5u) {
+            CHECK(0, "write outside a %ux%u strip at index %u", cv_w, cv_h, i);
+            break;
+        }
+}
+
 static void render_strips(uint32_t w, uint32_t rows)
 {
     memset(screen, 0, sizeof screen);
     for (uint32_t y = 0; y < 240u; y += rows) {
         uint32_t n = 240u - y < rows ? 240u - y : rows;
+        mark_store();
         cv_begin(w, n, BG);
-        for (uint32_t i = w * n; i < CV_MAX; ++i) cv_px[i] = 0xA5A5u;     /* sentinel past the strip */
         cv_oy = -(int32_t)y;
         scene();
         cv_oy = 0;
-        for (uint32_t i = w * n, bad = 0; i < CV_MAX && !bad; ++i)
-            if (cv_px[i] != 0xA5A5u) { bad = 1; CHECK(0, "write outside a %ux%u strip at oy %d (index %u)", w, n, -(int)y, i); }
+        check_store();
         cv_blit(0, y);
     }
 }
@@ -196,11 +210,12 @@ static void test_strips(void)
     CHECK(same_as_ref(240), "40-row strips differ from one tall canvas");
     /* strips far away from the scene: nothing at all may change */
     for (int32_t oy = -2000; oy <= 2000; oy += 4000) {
+        mark_store();
         cv_begin(240, 40, BG);
-        for (uint32_t i = 240u * 40u; i < CV_MAX; ++i) cv_px[i] = 0xA5A5u;
         cv_oy = oy; scene(); cv_oy = 0;
         uint32_t bad = 0;
-        for (uint32_t i = 0; i < CV_MAX; ++i) bad += cv_px[i] != (i < 240u * 40u ? swap16(BG) : 0xA5A5u);
+        check_store();
+        for (uint32_t i = 0; i < 240u * 40u; ++i) bad += cv_px[i] != swap16(BG);
         CHECK(!bad, "%u pixels changed with cv_oy %d", bad, oy);
     }
 }
@@ -227,6 +242,21 @@ static void test_exact(void)
         ok &= px_at(x, y) == ((x >= 20 && x < 100) ? DK : BG);
     CHECK(ok, "rounded rect straight part is not exact");
     CHECK(px_at(21, 6) != DK && px_at(21, 6) != BG && px_at(20, 5) == BG, "rounded corner pixels are wrong");
+    /* Compare every corner against the analytic distance, across the
+     * table boundary, both filled and outlined on a nonblack backdrop. */
+    for (int r = 1; r <= 8; ++r) for (int frame = 0; frame <= 1; ++frame) {
+        uint16_t bg = RGB(24, 36, 54);
+        cv_begin(32, 24, bg);
+        hd__rrect(1, 2, 30, 20, r, T1, T1, T1, T1, frame);
+        for (int y = 0; y < r; ++y) for (int x = 0; x < r; ++x) {
+            int a = r * 256 + 128 - hd__len(16 * (r - x) - 8, 16 * (r - y) - 8);
+            if (frame) a = 256 - abs(256 - a);
+            uint16_t c = a <= 0 ? bg : a >= 255 ? T1 : hd_mix(bg, T1, (uint32_t)a);
+            CHECK(px_at(1+x, 2+y) == c && px_at(30-x, 2+y) == c &&
+                  px_at(1+x, 21-y) == c && px_at(30-x, 21-y) == c,
+                  "corner r=%d frame=%d at %d,%d", r, frame, x, y);
+        }
+    }
     /* horizontal and vertical 1 px lines == cv_line */
     cv_begin(240, 40, BG); cv_oy = 0;
     cv_line(10, 5, 100, 5, C_WHITE); cv_line(120, 2, 120, 37, T3);

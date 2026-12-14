@@ -39,6 +39,15 @@ volatile uint32_t br_fx_output_scale_request, br_fx_output_prescaled;
 
 static int32_t clip(int32_t v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }
 
+/* Keep the expected speaker signal independent of both block paths. */
+static void reference_gain(int32_t *b)
+{
+    for (uint32_t i = 0u; i < 2u * N; ++i) {
+        int64_t p = (int64_t)b[i] * master_q12;
+        b[i] = clip((int32_t)((p + (p < 0 ? -2048 : 2048)) / 4096));
+    }
+}
+
 /* A block with samples inside and outside the 16-bit range (hot effects and makeup stay wide until the clip). */
 static void fill(int32_t *b, uint32_t seed)
 {
@@ -49,6 +58,7 @@ static void fill(int32_t *b, uint32_t seed)
         if (x & 0x100u) b[i] = -b[i];
     }
     b[0] = 32767; b[1] = -32768; b[2] = 32768; b[3] = -40000; b[4] = 40000; b[5] = -32767; b[6] = 0; b[7] = 1;
+    b[8] = INT32_MIN; b[9] = INT32_MAX; b[10] = -1;
 }
 
 static void stream(uint32_t feed, uint32_t r48)
@@ -85,7 +95,7 @@ static void ring_frames(uint32_t from, uint32_t n, int16_t *lr)
     }
 }
 
-static const int32_t gains[] = {0, 1, 215, 1000, 2048, 4088, 4096};
+static const int32_t gains[] = {0, 1, 215, 1000, 2048, 4088, 4095, 4096, 4097, 8192, 65535};
 #define GAINS (sizeof gains / sizeof gains[0])
 
 int main(void)
@@ -99,7 +109,7 @@ int main(void)
     for (full = 0u; full < 2u; ++full) for (g = 0u; g < GAINS; ++g) {
         stream(0u, 0u); fm1_usb_audio_full = (uint8_t)full; master_q12 = gains[g];
         fill(in, g); memcpy(b, in, sizeof b); memcpy(want, in, sizeof want);
-        fm1_scale_q12_clip_block(want, 2u * N, &master_q12);
+        reference_gain(want);
         assert(!fm1_usb_audio_full_now() && BR_OUTPUT_SCALE_REQUEST == 1u);
         assert(block(b, -1) == 0u && !memcmp(b, want, sizeof b));
         for (i = 0u; i < UA_N; ++i) assert(ua_ring[i] == 0x55555555u);
@@ -109,7 +119,7 @@ int main(void)
     for (g = 0u; g < GAINS; ++g) {
         stream(1u, 0u); fm1_usb_audio_full = 0u; master_q12 = gains[g];
         fill(in, g); memcpy(b, in, sizeof b); memcpy(want, in, sizeof want);
-        fm1_scale_q12_clip_block(want, 2u * N, &master_q12);
+        reference_gain(want);
         assert(BR_OUTPUT_SCALE_REQUEST == 1u && block(b, -1) == N && !memcmp(b, want, sizeof b));
         ring_frames(0u, N, got);
         for (i = 0u; i < 2u * N; ++i) assert(got[i] == want[i]);
@@ -121,7 +131,7 @@ int main(void)
     for (g = 0u; g < GAINS; ++g) {
         stream(1u, 0u); fm1_usb_audio_full = 1u; master_q12 = gains[g];
         fill(in, g); memcpy(b, in, sizeof b); memcpy(want, in, sizeof want);
-        fm1_scale_q12_clip_block(want, 2u * N, &master_q12);
+        reference_gain(want);
         assert(fm1_usb_audio_full_now() && BR_OUTPUT_SCALE_REQUEST == 0u);
         assert(block(b, -1) == N && !memcmp(b, want, sizeof b));
         ring_frames(0u, N, got);
@@ -140,7 +150,7 @@ int main(void)
     for (g = 0u; g < GAINS; ++g) for (full = 0u; full < 2u; ++full) {
         stream(1u, 0u); fm1_usb_audio_full = (uint8_t)full; master_q12 = gains[g];
         fill(in, 7u + g); memcpy(b, in, sizeof b); memcpy(want, in, sizeof want);
-        fm1_scale_q12_clip_block(want, 2u * N, &master_q12);
+        reference_gain(want);
         assert(block(b, (int32_t)!full) == N && !memcmp(b, want, sizeof b));
         ring_frames(0u, N, got);
         for (i = 0u; i < 2u * N; ++i) assert(got[i] == want[i]);
@@ -156,7 +166,7 @@ int main(void)
         for (g = 0u; g < sizeof feed; ++g) {
             uac.feed = feed[g]; ua_r = ua_w;             /* the computer keeps up */
             fill(in, 20u + g); memcpy(b, in, sizeof b); memcpy(want, in, sizeof want);
-            fm1_scale_q12_clip_block(want, 2u * N, &master_q12);
+            reference_gain(want);
             assert(BR_OUTPUT_SCALE_REQUEST == !feed[g]);
             assert(block(b, -1) == (feed[g] ? N : 0u) && !memcmp(b, want, sizeof b));
             if (feed[g]) {
@@ -176,7 +186,7 @@ int main(void)
         stream(1u, 1u); fm1_usb_audio_full = 1u; master_q12 = 300;
         for (k = 0u; k < 3u; ++k) {
             fill(in, 40u + k); memcpy(b, in, sizeof b); memcpy(want, in, sizeof want);
-            fm1_scale_q12_clip_block(want, 2u * N, &master_q12);
+            reference_gain(want);
             ua_r = ua_w - (ua_w > 64u ? 64u : ua_w);
             i = block(b, -1); assert(i >= N && i <= N + N / 8u + 2u && !memcmp(b, want, sizeof b));
             frames_full += i;

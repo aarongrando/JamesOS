@@ -30,12 +30,18 @@ static size_t dump(uint8_t *out)
     assert(br_capture(&s)); memcpy(out, &s, sizeof s); n += sizeof s;
     assert(br_ps_host_export(&v, &live, &song));
     used = v.used; memcpy(out + n, &used, 2); n += 2; out[n++] = v.active;
-    x = (uint32_t)v.size; memcpy(out + n, &x, 4); n += 4;
+    /* The historical image stores the same 315-byte record at slots 0 and 5.
+     * Check the compact bank first, then expand its last slot for the original
+     * byte-for-byte comparison of every pattern, offset, session and live edit. */
+    assert(br_pattern_bank_verify(&v) == BR_BANK_OK);
+    assert(v.size == 1671 && v.offset[0] == v.offset[5] && v.length[0] == 315 && v.length[5] == 315);
+    x = (uint32_t)(v.size + v.length[5]); memcpy(out + n, &x, 4); n += 4;
     for (unsigned i = 0; i < 11u; i++) {
-        x = (uint32_t)v.offset[i]; memcpy(out + n, &x, 4); n += 4;
+        x = (uint32_t)(i == 5 ? v.size : v.offset[i]); memcpy(out + n, &x, 4); n += 4;
         x = (uint32_t)v.length[i]; memcpy(out + n, &x, 4); n += 4;
     }
     memcpy(out + n, v.arena, v.size); n += v.size;
+    memcpy(out + n, v.arena + v.offset[5], v.length[5]); n += v.length[5];
     memcpy(out + n, &live, sizeof live); n += sizeof live;
     return n;
 }

@@ -19,7 +19,7 @@ static void setup(void) {
     br_snapshot(0); br_select_mode(0); br_build_effective(0);
     br_seq_frames[0]=br_seq_gate_frames[0]=0u; br_seq_note[0]=255u;
     br_seq_next[0]=br_seq_started[0]=br_seq_deferred_off[0]=0u;
-    br_seq_cycle[0]=0u; memset(br_micro_event[0],0,sizeof br_micro_event[0]);
+    br_seq_cycle[0]=0u; br_micro_active[0]=0u;
     br_playing=1u;
 }
 int main(void) {
@@ -137,7 +137,7 @@ int main(void) {
     br_seq_kit_condition[0][0]=br_seq_kit_condition[1][1]=0u;
     br_snapshot(BR_DRUM_PART); br_select_mode(BR_DRUM_PART); br_build_effective(BR_DRUM_PART);
     br_seq_frames[BR_DRUM_PART]=0u; br_seq_next[BR_DRUM_PART]=0u; br_seq_started[BR_DRUM_PART]=0u;
-    memset(br_micro_event[BR_DRUM_PART],0,sizeof br_micro_event[BR_DRUM_PART]);
+    br_micro_active[BR_DRUM_PART]=0u;
     memset(br_seq_lane_gate_frames[BR_DRUM_PART],0,sizeof br_seq_lane_gate_frames[BR_DRUM_PART]);
     br_playing=1; duration=br_step_base_duration(BR_DRUM_PART); unit=duration/8u;
     br_seq_process(BR_DRUM_PART,unit); assert(!br_seq_lane_gate_frames[BR_DRUM_PART][0]);
@@ -147,7 +147,7 @@ int main(void) {
     /* The expanded range also schedules crossing kit lanes independently. */
     br_seq_kit_micro[0][0]=7; br_seq_kit_micro[1][1]=-7;
     br_seq_frames[BR_DRUM_PART]=0u; br_seq_next[BR_DRUM_PART]=0u; br_seq_started[BR_DRUM_PART]=0u;
-    memset(br_micro_event[BR_DRUM_PART],0,sizeof br_micro_event[BR_DRUM_PART]);
+    br_micro_active[BR_DRUM_PART]=0u;
     memset(br_seq_lane_gate_frames[BR_DRUM_PART],0,sizeof br_seq_lane_gate_frames[BR_DRUM_PART]);
     br_seq_process(BR_DRUM_PART,unit); assert(!br_seq_lane_gate_frames[BR_DRUM_PART][0] && !br_seq_lane_gate_frames[BR_DRUM_PART][1]);
     br_seq_process(BR_DRUM_PART,1); assert(br_seq_lane_gate_frames[BR_DRUM_PART][1]);
@@ -187,6 +187,21 @@ int main(void) {
             }
         }
     }
+    /* Fill all slots. The extra note drops. The first slot reused below
+     * must fire before the four older events at the same deadline. */
+    setup(); br_seq_frames[0]=1000u;
+    for (uint32_t i=0u; i<BR_SEQ_EVENT_SLOTS; ++i)
+        br_micro_schedule(0,i&1u,0,(i&1u)?4u:0u,0);
+    assert(br_micro_active[0]==0xffu);
+    br_micro_schedule(0,1,0,0,0);
+    br_seq_process(0,1u);
+    assert(br_seq_note[0]==60u && br_micro_active[0]==0xaau);
+    br_micro_schedule(0,0,0,3,0);
+    assert(br_micro_active[0]==0xabu);
+    br_seq_process(0,3u);
+    assert(br_seq_note[0]==60u && br_micro_active[0]==0xabu);
+    br_seq_process(0,1u);
+    assert(br_seq_note[0]==62u && !br_micro_active[0]);
     puts("PASS: microtimed playback, recording grid and session migration");
     return 0;
 }

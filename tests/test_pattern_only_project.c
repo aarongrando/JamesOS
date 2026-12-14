@@ -21,6 +21,127 @@ static void init_pattern(br_pattern_snapshot *p) {
  memset(p->synth_note,255,sizeof p->synth_note); memset(p->synth_velocity,255,sizeof p->synth_velocity);
  memset(p->kit_note,255,sizeof p->kit_note); memset(p->kit_pitch,255,sizeof p->kit_pitch);
 }
+/* Read slices out of order, including ones that cross record boundaries. */
+static void source_slices(size_t len) {
+ uint32_t seed=0x685afb39u;
+ for(unsigned i=0;i<384;i++) {
+  seed=1664525u*seed+1013904223u;
+  uint32_t off=seed%(uint32_t)len, n=(seed>>16)%389u;
+  if(n>len-off) n=(uint32_t)len-off;
+  assert(!fm1_project_source_read(&source,off,streamed,n) && !memcmp(streamed,wire+off,n));
+ }
+ assert(!fm1_project_source_read(&source,(uint32_t)len,NULL,0));
+ assert(fm1_project_source_read(&source,(uint32_t)len,streamed,1));
+}
+typedef struct { size_t len; unsigned calls,cut,rewinds; uint32_t end; } reader;
+static int tracked_read(void *ctx,uint32_t off,void *dst,uint32_t n) {
+ reader *r=ctx;
+ if(++r->calls==r->cut) return -1;
+ r->rewinds+=off<r->end;
+ r->end=off+n;
+ return read_at(&r->len,off,dst,n);
+}
+static int stream_load(reader *r) {
+ return fm1_project_decode_stream(tracked_read,r,(uint32_t)r->len,valid,0,&work,restored,
+                                  &loaded_bank,target_arena,sizeof target_arena,&loaded,&loaded_state);
+}
+static void check_stream(size_t len) {
+ uint8_t *rec=bank.arena+bank.offset[1];
+ assert(source.direct==0x7fe);
+ source_slices(len);
+ assert(fm1_project_source_read(&source,source.offset[1]+5,rec,1));
+ /* Shift the boundary between two zero runs. The decoded bytes, CRC and
+  * stored length still match, but these are no longer canonical PSC3 bytes. */
+ assert(bank.length[1]>19 && rec[18]==0x7f && rec[19]==0x46);
+ rec[18]--; rec[19]++;
+ assert(fm1_project_source_init(&source,session,&bank,&live,&state,valid,0,&work)==FM1_PROJECT_OK);
+ assert(source.direct==0x7fc && source.total==len);
+ assert(!fm1_project_source_read(&source,0,streamed,(uint32_t)len) && !memcmp(streamed,wire,len));
+ source_slices(len);
+ rec[18]++; rec[19]--;
+ rec[8]^=1;
+ assert(fm1_project_source_init(&source,session,&bank,&live,&state,valid,0,&work)==FM1_PROJECT_INVALID);
+ rec[8]^=1;
+ assert(fm1_project_source_init(&source,session,&bank,&live,&state,valid,0,&work)==FM1_PROJECT_OK);
+ for(unsigned tight=0;tight<2;tight++) {
+  /* With room for the whole body only the CRC pass needs a rewind. With
+   * space for just the inactive bank, the active record uses stream reads. */
+  work.arena_capacity=tight?bank.size:len-source.offset[0];
+  reader run={.len=len};
+  assert(stream_load(&run)==FM1_PROJECT_OK && (tight || run.rewinds==1));
+  assert(!memcmp(&loaded,&live,sizeof live) && loaded_bank.size==bank.size);
+  assert(!memcmp(target_arena,bank.arena,bank.size));
+  loaded_bank.used=0; restored[0]=0; target_arena[0]=0; loaded.length[0]=0; loaded_state.used=0;
+  for(unsigned cut=1;cut<=run.calls;cut++) {
+   assert(stream_load(&(reader){.len=len,.cut=cut})==FM1_PROJECT_INVALID);
+   assert(!loaded_bank.used && !restored[0] && !target_arena[0] && !loaded.length[0] && !loaded_state.used);
+  }
+  /* The memory codec also supports PSC2, but stream records require PSC3. */
+  for(unsigned slot=0;slot<2;slot++) {
+   uint8_t *version=wire+source.offset[slot]+5+3;
+   *version=2; fix_crc(wire,len);
+   assert(stream_load(&(reader){.len=len})==FM1_PROJECT_INVALID);
+   *version=3; fix_crc(wire,len);
+  }
+ }
+ work.arena_capacity=1;
+ assert(stream_load(&(reader){.len=len})==FM1_PROJECT_FULL);
+ for(unsigned slot=0;slot<2;slot++) {
+  uint8_t *crc=wire+source.offset[slot]+5+8;
+  *crc^=1; fix_crc(wire,len);
+  assert(stream_load(&(reader){.len=len})==FM1_PROJECT_INVALID);
+  *crc^=1; fix_crc(wire,len);
+ }
+ work.arena_capacity=sizeof work_arena;
+}
+/* Two distinct records of the same length, followed by a duplicate of the
+ * second. Only a complete byte match may succeed in the exact-size arena. */
+static void check_shared_stream(void) {
+ size_t len=0;
+ uint32_t seed=73;
+ init_pattern(&live);
+ fm1_pattern_song_init(&state);
+ assert(br_pattern_bank_init(&bank,source_arena,sizeof source_arena)==BR_BANK_OK);
+ clip=live;
+ for(unsigned p=0;p<3;p++) for(unsigned j=0;j<64;j++) {
+  seed=1664525u*seed+1013904223u;
+  clip.step[p][j]=BR_NOTE_STEP(36+(seed>>26),64+((seed>>18)&63));
+ }
+ for(unsigned i=1;i<4;i++) {
+  clip.step[0][0]=BR_NOTE_STEP(i==1?47:48,100);
+  assert(br_pattern_bank_paste(&bank,i,&live,&clip,encoded,sizeof encoded)==BR_BANK_OK);
+ }
+ assert(bank.length[1]==bank.length[2] && bank.length[2]>FM1_PROJECT_ARRANGEMENT);
+ assert(bank.offset[1]!=bank.offset[2] && bank.offset[2]==bank.offset[3]);
+ state.used=bank.used;
+ assert(fm1_project_encode(session,&bank,&live,&state,valid,0,&work,wire,sizeof wire,&len)==FM1_PROJECT_OK);
+ assert(fm1_project_source_init(&source,session,&bank,&live,&state,valid,0,&work)==FM1_PROJECT_OK);
+ assert(fm1_project_source_inactive_size(&source)==bank.size && source.total==len);
+ assert(source.offset[2]!=source.offset[3]);
+ assert(!fm1_project_source_read(&source,0,streamed,(uint32_t)len) && !memcmp(streamed,wire,len));
+ work.arena_capacity=bank.size;
+ assert(fm1_project_decode(wire,len,valid,0,&work,restored,&loaded_bank,target_arena,bank.size,
+                           &loaded,&loaded_state)==FM1_PROJECT_OK);
+ assert(loaded_bank.size==bank.size && loaded_bank.offset[2]==loaded_bank.offset[3]);
+ reader run={.len=len};
+ assert(stream_load(&run)==FM1_PROJECT_OK);
+ assert(loaded_bank.size==bank.size && loaded_bank.offset[2]==loaded_bank.offset[3]);
+ assert(!memcmp(target_arena,bank.arena,bank.size));
+ loaded_bank.used=0; restored[0]=0; target_arena[0]=0;
+ for(unsigned cut=1;cut<=run.calls;cut++) {
+  assert(stream_load(&(reader){.len=len,.cut=cut})==FM1_PROJECT_INVALID);
+  assert(!loaded_bank.used && !restored[0] && !target_arena[0]);
+ }
+ /* A mismatch in the last chunk must not be mistaken for an alias.
+  * A damaged incoming record takes precedence over FULL. */
+ wire[len-1]^=1; fix_crc(wire,len);
+ assert(stream_load(&(reader){.len=len})==FM1_PROJECT_INVALID);
+ memcpy(wire,streamed,len);
+ work.arena_capacity--;
+ assert(stream_load(&(reader){.len=len})==FM1_PROJECT_FULL);
+ work.arena_capacity=sizeof work_arena;
+}
+
 int main(void) {
  size_t len=0; session[0]=0x42; init_pattern(&live); fm1_pattern_song_init(&state);
  /* Chord steps (instrument.h BR_STEP_CHORD_MASK) live in the step word: every pattern below copies these, and
@@ -40,6 +161,7 @@ int main(void) {
  assert(fm1_project_source_init(&source,session,&bank,&live,&state,valid,0,&work)==FM1_PROJECT_OK && source.total==len);
  for(uint32_t i=0;i<len;) { uint32_t n=(len-i>117)?117:(uint32_t)(len-i); assert(!fm1_project_source_read(&source,i,streamed+i,n)); i+=n; }
  assert(!memcmp(wire,streamed,len));
+ check_stream(len);
  assert(fm1_project_decode_stream(read_at,&len,(uint32_t)len,valid,0,&work,restored,&loaded_bank,target_arena,sizeof target_arena,&loaded,&loaded_state)==FM1_PROJECT_OK);
  assert(!memcmp(session,restored,sizeof session) && loaded_bank.used==0x7ff && loaded_bank.active==0);
  assert(loaded_state.song_length==64 && loaded_state.loop_count==2 && loaded_state.mode==FM1_SONG_MODE_SONG && loaded_state.end==FM1_SONG_END_LOOP);
@@ -94,5 +216,6 @@ int main(void) {
    assert(fm1_project_decode(v5,n5,valid_v5,0,&work,restored,&loaded_bank,arena2,sizeof arena2,&loaded,&st)==FM1_PROJECT_INVALID && !fm1_project_old_format_seen);
    assert(fm1_project_decode(v5_image,FM1_PROJECT_HEADER_BYTES+100u,valid_v5,0,&work,restored,&loaded_bank,arena2,sizeof arena2,&loaded,&st)==FM1_PROJECT_INVALID);
  }
+ check_shared_stream();
  puts("pattern-only 11-pattern project and arrangement round-trip passed; real v5 project loads as b9ef12f did"); return 0;
 }

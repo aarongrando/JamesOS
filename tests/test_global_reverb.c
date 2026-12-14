@@ -20,14 +20,23 @@ static void publish(uint32_t p) { RING_PUBLISH(); br_part[p].revision++; }
 
 static void setup(void)
 {
+    br_bank_state_t source;
     br_app_init(); fm1_ms = 1000u;
+    /* Keep the original track 1 reference for the measured tail levels.
+     * Loading an engine alone preserves the starting patch's macros. */
+    br_bank_state(&br_bank[0], &source);
+    br_part[0].revision++;
+    br_bank_put(&source, &br_part[0].sound, &br_part[0].mod);
+    publish(0u);
+    br_master.fx.filter = 64u;
+    br_master.reverb_manual = 0u;
+    br_master.reverb_size = 64u;
+    br_master.reverb_engine = BR_REVERB_SPACE;
+    br_master.reverb_decay = 40u;
     for (uint32_t p = 0u; p < BR_SYNTH_PARTS; ++p) {
-        /* The factory project may intentionally leave some tracks silent.
-         * Exercise shared sends with an audible, identical synth on each. */
         br_load_preset(p, BR_FIRST_PLAITS);
         br_part[p].revision++;
-        br_part[p].sound.reverb = 0u; br_part[p].sound.delay = 0u; br_master.reverb_size = 64u;
-        br_master.reverb_engine = BR_REVERB_SPACE; br_master.reverb_decay = 40u;
+        br_part[p].sound.reverb = 0u; br_part[p].sound.delay = 0u;
         publish(p);
     }
 }

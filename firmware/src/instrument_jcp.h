@@ -653,6 +653,9 @@ static uint32_t jcp_project(uint32_t save, uint32_t slot, const uint8_t *text, u
 {
     static const char alphabet[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
     char name[13]; uint32_t i, k, replace = 0u; int ok = 0;
+#if BR_FROZEN_SAVE
+    if (es_frozen_pending) { o[0] = JCP_BUSY; return 1u; }
+#endif
     if (save && (slot & JCP_SAVE_REPLACE)) { replace = 1u; slot &= ~JCP_SAVE_REPLACE; }
     if (slot >= ES_SLOTS || tn > 12u) { o[0] = JCP_BAD_ARGUMENT; return 1u; }
     for (i = 0u; i < tn; ++i) {

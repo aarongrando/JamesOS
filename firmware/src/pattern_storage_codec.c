@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "pattern_storage_codec.h"
+#define FM1_PATTERN_CRC_DEFINE 1
+#include "pattern_crc.h"
 #include "pattern_codec_pass.h"
 #include "pattern_overlap.h"
 #include <stdint.h>
@@ -23,13 +25,6 @@ static void put32(uint8_t *p, uint32_t n) {
     p[2] = (uint8_t)(n >> 16);
     p[3] = (uint8_t)(n >> 24);
 }
-static uint32_t crc_byte(uint32_t c, uint8_t b) {
-    unsigned i;
-    c ^= b;
-    for (i = 0; i < 8; i++)
-        c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
-    return c;
-}
 #if FM1_PATTERN_OVERLAP_SHARED
 int fm1_mem_overlap(const void *a, size_t an, const void *b, size_t bn) {
     uintptr_t x = (uintptr_t)a, y = (uintptr_t)b;
@@ -51,7 +46,7 @@ static void literals(uint8_t *out, size_t start, size_t cap, size_t *o, const ui
         emit(out, start, cap, o, lit[j]);
     *count = 0;
 }
-/* The one V3 encoder pass, shared by the in-memory encoders below and the
+/* The canonical V3 encoder pass, shared by the in-memory encoders below and the
  * bounded-source encoder (pattern_codec_source.c). Output bytes outside
  * [start, start+cap) are counted but not written. A source read error sets
  * in->error; the output is then disposable. */
@@ -107,7 +102,7 @@ size_t fm1_codec_encode_pass(fm1_codec_bytes *in, size_t n, uint8_t *out, size_t
                 literals(out, start, cap, &o, lit, &count);
         }
         for (j = 0; j < run; j++) {
-            crc = crc_byte(crc, IN(i + j));
+            crc = fm1_crc_byte(crc, IN(i + j));
             if (n - (i + j) >= 3u)
                 table[((uint32_t)IN(i + j) * 251u + (uint32_t)IN(i + j + 1u) * 31u +
                        IN(i + j + 2u)) &
@@ -131,6 +126,105 @@ size_t fm1_codec_encode_pass(fm1_codec_bytes *in, size_t n, uint8_t *out, size_t
             if (k >= start && k - start < cap)
                 out[k - start] = h[k];
     }
+    return o;
+}
+
+/* Four 16-bit hints per hash bucket fit in the normal 2 KiB match table.
+ * A low word can wrap or be stale. It is only a hint. Check the distance
+ * and every byte against the source before emitting a match. */
+static uint16_t *recent(uint16_t hint[256][4], fm1_codec_bytes *in, size_t i) {
+    uint32_t w = ((uint32_t)IN(i) << 16) | ((uint32_t)IN(i + 1) << 8) | IN(i + 2);
+    return hint[((w * 0x9e3779b1u) >> 22) & 255u];
+}
+typedef struct {
+    unsigned run, kind, distance;
+} token;
+static token probe(uint16_t hint[256][4], fm1_codec_bytes *in, size_t i, size_t n,
+                   unsigned previous) {
+    unsigned limit = n - i < 64u ? (unsigned)(n - i) : 64u;
+    unsigned repeat = 1, best = 0, distance = 0;
+    uint8_t v = IN(i);
+    while (repeat < limit && IN(i + repeat) == v)
+        ++repeat;
+    if (limit >= 3 && repeat < limit) {
+        uint16_t *p = recent(hint, in, i);
+        for (unsigned k = 0; k < 5; ++k) {
+            unsigned d = k < 4 ? (uint16_t)(i - p[k]) : previous;
+            if (d && d <= WINDOW && d <= i && IN(i + best) == IN(i - d + best)) {
+                unsigned length = 0;
+                while (length < limit && IN(i - d + length) == IN(i + length))
+                    ++length;
+                if (length > best) {
+                    best = length;
+                    distance = d;
+                }
+                if (best == limit)
+                    break;
+            }
+        }
+    }
+    if (!v && repeat >= 2u && repeat + 2u >= best)
+        return (token){repeat, 1, 0};
+    if (repeat >= 3u && repeat >= best)
+        return (token){repeat, 2, 0};
+    if (best >= 4u)
+        return (token){best, 3, distance};
+    return (token){1, 0, 0};
+}
+/* The token cost is its kind for non-literals (zero 1, repeat 2, match 3).
+ * Fixed-slot overflow only. This uses a fresh match table after the
+ * canonical pass has returned. The ordinary encoder keeps its fast path. */
+size_t fm1_codec_retry_pass(fm1_codec_bytes *in, size_t n, uint8_t *out, size_t cap) {
+    uint16_t hints[256][4];
+    uint8_t lit[64];
+    size_t i = 0, o = HEADER, count = 0;
+    uint32_t crc = ~0u;
+    unsigned previous = 0;
+
+    memset(hints, 0xff, sizeof hints);
+    while (i < n) {
+        token t = probe(hints, in, i, n, previous);
+        /* Spend one literal only if the next token saves more bytes,
+         * including the new literal header when the buffer is empty. */
+        if (t.kind && t.run < 64u && t.run < n - i) {
+            token u = probe(hints, in, i + 1u, n, previous);
+            if (u.kind && u.run - u.kind > t.run - t.kind + !count)
+                t = (token){1, 0, 0};
+        }
+        if (in->error)
+            return o;
+        if (t.kind) {
+            literals(out, 0, cap, &o, lit, &count);
+            emit(out, 0, cap, &o, (uint8_t)((t.kind << 6) | (t.run - 1u)));
+            if (t.kind == 2)
+                emit(out, 0, cap, &o, IN(i));
+            if (t.kind == 3) {
+                previous = t.distance;
+                emit(out, 0, cap, &o, (uint8_t)previous);
+                emit(out, 0, cap, &o, (uint8_t)(previous >> 8));
+            }
+        } else {
+            lit[count++] = IN(i);
+            if (count == sizeof lit)
+                literals(out, 0, cap, &o, lit, &count);
+        }
+        for (unsigned j = 0; j < t.run; ++j) {
+            crc = fm1_crc_byte(crc, IN(i + j));
+            if (n - (i + j) >= 3u) {
+                uint16_t *p = recent(hints, in, i + j);
+                p[3] = p[2];
+                p[2] = p[1];
+                p[1] = p[0];
+                p[0] = (uint16_t)(i + j);
+            }
+        }
+        if (in->error)
+            return o;
+        i += t.run;
+    }
+    literals(out, 0, cap, &o, lit, &count);
+    if (cap >= HEADER && get32(out + 8) != ~crc)
+        in->error = 1;
     return o;
 }
 #undef IN
@@ -211,7 +305,7 @@ static int decode_window(const uint8_t *in, size_t n, uint8_t *out, size_t expec
                             : kind == 1 ? 0
                             : kind == 2 ? value
                                         : window[(o + j - distance) % window_size];
-                crc = crc_byte(crc, v);
+                crc = fm1_crc_byte(crc, v);
                 window[(o + j) % window_size] = v;
                 if (round)
                     out[o + j] = v;
@@ -340,7 +434,7 @@ int fm1_pattern_codec_decode_stream(fm1_codec_read_fn read, void *ctx, uint32_t 
                     v = value;
                 else
                     v = window[(o + j - distance) % WINDOW];
-                crc = crc_byte(crc, v);
+                crc = fm1_crc_byte(crc, v);
                 window[(o + j) % WINDOW] = v;
                 if (round)
                     out[o + j] = v;

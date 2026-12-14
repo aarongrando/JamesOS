@@ -4,6 +4,8 @@ import argparse
 from pathlib import Path
 import subprocess
 
+from host_target import target
+
 ROOT = Path(__file__).resolve().parents[1]
 FLAGS = [
     '-std=c11', '-O2', '-fwrapv', '-Wno-unused-function',
@@ -41,15 +43,21 @@ def main():
         subprocess.run(['cc', *FLAGS, '-c', 'firmware/src/audio_fixed8_plan_unit.c',
                         '-o', str(planner)], cwd=ROOT, stdout=log,
                        stderr=subprocess.STDOUT, check=True)
-        binary = out / 'test_cold_stagger'
-        subprocess.run(['c++', '-x', 'c', *FLAGS, 'tests/test_cold_stagger.c',
-                        '-x', 'none', str(planner), *map(str, objects),
-                        '-o', str(binary)], cwd=ROOT, stdout=log,
-                       stderr=subprocess.STDOUT, check=True)
-    result = subprocess.run([str(binary)], cwd=ROOT, capture_output=True, text=True)
-    (out / 'result.log').write_text(result.stdout + result.stderr)
-    print(result.stdout + result.stderr, end='')
-    result.check_returncode()
+        for paired in (0, 1):
+            name = 'test_cold_stagger' if not paired else 'test_cold_pair'
+            binary = out / name
+            flags = ['-DBR_MODEL_MOD=1', f'-DBR_EXPECT_COLD_PAIR={paired}']
+            # Exercise the actual product default and the opposite setting.
+            if paired != (target() == 'fm1'):
+                flags.append(f'-DBR_COLD_SYNTH_PAIR={paired}')
+            subprocess.run(['c++', '-x', 'c', *FLAGS, *flags, 'tests/test_cold_stagger.c',
+                            '-x', 'none', str(planner), *map(str, objects),
+                            '-o', str(binary)], cwd=ROOT, stdout=log,
+                           stderr=subprocess.STDOUT, check=True)
+            result = subprocess.run([str(binary)], cwd=ROOT, capture_output=True, text=True)
+            (out / ('pair.log' if paired else 'result.log')).write_text(result.stdout + result.stderr)
+            print(name, result.stdout + result.stderr, end='')
+            result.check_returncode()
 
 if __name__ == '__main__':
     main()

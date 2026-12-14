@@ -5,7 +5,7 @@
  * Channel messages share the USB MIDI queue and routing. Clock and transport
  * get the current timer timestamp; song position is forwarded for the same
  * fail-closed handling as USB. Other system messages and SysEx are ignored. */
-#include "../hal/fm1_uart.h"   /* registers; relative, so the host tests find it too */
+#include "../hal/fm1_uart.h"   /* registers */
 #include "midi_sensing.h"
 
 #define UM_RING 128u

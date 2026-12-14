@@ -67,6 +67,25 @@ int main(void)
         br_effective_sound[3].delay = 0u;
     }
     assert(!br_fx_delay_lent);
+    /* A stopped SAVE or JCP SILENCE can cut a ringing chord before the
+     * next audit has returned its lines. Every line must be usable again. */
+    br_playing = 0u;
+    for (uint32_t pass = 0; pass < 3u; ++pass) {
+        for (uint32_t q = 0; q < BR_PARTS; ++q) {
+            uint32_t v = BR_CHORD_DELAY_VOICE + q;
+            assert(br_chord_bind_delay(v, 1u, 0u, &wait));
+            br_chord_voice[v].part = 0u;
+            br_delay_line[q][0] = 123;
+        }
+        assert(br_fx_delay_lent == (1u << BR_PARTS) - 1u);
+        assert(!br_engine_quiet());
+        assert(es_silence_for_save());
+        assert(!br_fx_delay_lent);
+        for (uint32_t q = 0; q < BR_PARTS; ++q) {
+            assert(br_chord_voice[BR_CHORD_DELAY_VOICE + q].lend_delay == 255u);
+            assert(!br_delay_line[q][0]);
+        }
+    }
     puts("PASS: global delay chord loans honor shared send ownership");
     return 0;
 }

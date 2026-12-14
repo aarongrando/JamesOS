@@ -23,17 +23,25 @@ static void draw_icon(uint32_t channel, uint32_t dest)
 {
     cv_begin(60u, 60u, BR_BACKGROUND); cv_oy = 0; bw_midi_channel(0, 0, 60u, channel | dest << 8);
 }
-/* Centroid of the exactly-white pixels between radius 14 and 23 of the socket centre (30, 29). */
-static int lit_dot(double *angle, double *radius)
+/* Use the full shaded marker rather than its off-centre white highlight.
+ * The widely spaced reference channels cannot overlap at any pixel. */
+static void check_dot(uint32_t dest, uint32_t ch)
 {
-    double sx = 0, sy = 0; uint32_t n = 0;
-    for (int32_t y = 0; y < 60; ++y) for (int32_t x = 0; x < 60; ++x) {
-        double dx = x - 30, dy = y - 29, r = sqrt(dx * dx + dy * dy);
-        if (r >= 14.0 && r <= 23.0 && cv_px[y * 60 + x] == swap16(C_WHITE)) { sx += dx; sy += dy; ++n; }
+    double theta = (ch - 1u) * M_PI / 8.0;
+    int cx = 30 + 2 * (int)lround(9 * sin(theta));
+    int cy = 28 - 2 * (int)lround(9 * cos(theta));
+    unsigned changed = 0, outside = 0;
+    for (int y = 0; y < 60; ++y) for (int x = 0; x < 60; ++x) {
+        int i = 60 * y + x;
+        uint16_t a = icon[1][i], b = icon[6][i], c = icon[11][i];
+        uint16_t bg = (a == b || a == c) ? a : b;
+        if (icon[ch][i] == bg) continue;
+        ++changed;
+        if (x < cx-2 || x > cx+3 || y < cy-2 || y > cy+3) ++outside;
     }
-    if (!n) return 0;
-    sx /= n; sy /= n; *radius = sqrt(sx * sx + sy * sy); *angle = atan2(sy, sx) * 180.0 / M_PI;
-    return 1;
+    HD_CHECK(changed == 36u && !outside,
+             "destination %u channel %u: 6x6 marker at (%d,%d), %u changed, %u outside",
+             dest, ch, cx, cy, changed, outside);
 }
 
 int main(int argc, char **argv)
@@ -70,32 +78,13 @@ int main(int argc, char **argv)
     br_key_up(0u); HD_CHECK(host_midi_out_count == 2u, "no second note off");
     /* The icon, for a track (T1) and a kit lane (D2). */
     for (uint32_t dest = 0u; dest < 7u; dest += 4u) {
-        double a1 = 0, step = 0;
         for (uint32_t channel = 0; channel <= 16u; ++channel) {
-            double angle, radius;
             draw_icon(channel, dest); memcpy(icon[channel], cv_px, sizeof icon[channel]);
             hd_box_t b = hd_box(cv_px, 60, 60, BR_BACKGROUND, 1);
             HD_CHECK(b.left >= 0 && b.top >= 0 && b.right < 60 && b.bottom < 60 && b.left > 0 && b.top > 0,
                      "destination %u channel %u: inside the cell (x %d..%d, y %d..%d)", dest, channel, b.left, b.right, b.top, b.bottom);
-            if (!channel) continue;
-            HD_CHECK(lit_dot(&angle, &radius) && fabs(radius - 18.0) <= 1.0,
-                     "destination %u channel %u: the lit dot is on the ring (radius %.2f)", dest, channel, radius);
-            if (channel == 1u) a1 = angle;
-            else {
-                double d = fmod(angle - a1 + 720.0, 360.0);
-                if (channel == 2u) step = d < 180.0 ? 22.5 : -22.5;   /* the direction the ring counts */
-                HD_CHECK(fabs(remainder(d - (channel - 1u) * step, 360.0)) < 3.0,
-                         "destination %u channel %u: the dot steps by 1/16 turn (at %.1f deg from channel 1)", dest, channel, d);
-            }
         }
-        /* Channels 1-16 differ only around the dots that move: everything nearer the centre than
-         * radius 14 (the socket and its pins) is identical. */
-        for (uint32_t channel = 2u; channel <= 16u; ++channel) {
-            uint32_t n = 0;
-            for (int32_t y = 0; y < 60; ++y) for (int32_t x = 0; x < 60; ++x)
-                if ((x - 30) * (x - 30) + (y - 29) * (y - 29) < 13 * 13) n += icon[channel][y * 60 + x] != icon[1][y * 60 + x];
-            HD_CHECK(!n, "destination %u channel %u: socket and pins as for channel 1 (%u px differ)", dest, channel, n);
-        }
+        for (uint32_t ch = 1; ch <= 16; ++ch) check_dot(dest, ch);
         {   /* OFF: a struck-through grey socket: the pins are dim, the strike crosses the centre */
             uint32_t centre_off = icon[0][29 * 60 + 30], centre_on = icon[1][29 * 60 + 30];
             HD_CHECK(centre_off != centre_on, "destination %u: OFF strikes through the socket centre", dest);

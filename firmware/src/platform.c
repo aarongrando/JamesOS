@@ -182,6 +182,11 @@ static uint32_t platform_audio_render_half(int32_t *out, uint32_t frames)
     BR_IDLE_STAMP(0);
     if (br_engine_pipeline_uncontained_fault_get())
         return FM1_AUDIO_RENDER_UNCONTAINED;
+    /* Amortize the clear and I2S conversion branches over eight words
+     * in the 512-word DMA half. Short buffers still use the same bounds. */
+#if defined(__clang__)
+#pragma clang loop unroll_count(8)
+#endif
     for (i = 0u; i < 2u * frames; ++i) out[i] = 0;
     audio_block_commits = 0u;
     result = app_audio(out, frames);
@@ -202,8 +207,12 @@ static uint32_t platform_audio_render_half(int32_t *out, uint32_t frames)
             platform_audio_block_done(out + 2u * offset, count);
         }
     }
-    if (!BR_IDLE_OUT_ZERO() || frames > BR_AUDIO_BLOCK_FRAMES)   /* a zero buffer shifts to itself */
-        for (i = 0u; i < 2u * frames; ++i) out[i] <<= 7;
+    if (!BR_IDLE_OUT_ZERO() || frames > BR_AUDIO_BLOCK_FRAMES) { /* a zero buffer shifts to itself */
+#if defined(__clang__)
+#pragma clang loop unroll_count(8)
+#endif
+        for (i = 0u; i < 2u * frames; ++i) out[i] = (int32_t)((uint32_t)out[i] << 7);
+    }
     BR_IDLE_STAMP(21);
     return FM1_AUDIO_RENDER_OK;
 }
@@ -542,6 +551,8 @@ static int32_t fm1_battery_level(void) { return fm1_battery_bars(&fm1_battery, f
 #include "usb.c"
 #if BR_CAP_DIN_MIDI
 #include "midi_uart.c"
+#else
+static volatile uint32_t midi_in_overflow;   /* no jack: set only after an update session (ota_session_closed) */
 #endif
 
 #if BR_PRODUCT_SMK37
@@ -881,6 +892,24 @@ static void ota_idle(void)
     fm1_wdt_feed();
     if (recovery_active) recovery_poll();
 }
+/* The running firmware's update session blocks the foreground, and only the foreground empties the MIDI ring:
+ * notes and clock from USB are dropped at the door meanwhile (usb.c midi_in_closed), so a program sending clock
+ * or notes to the unit cannot fill the ring and hold back the updater's replies. A session that returns has
+ * committed nothing: the ring is emptied once more and the foreground lets go of the MIDI-held notes, whose
+ * note-offs may have been dropped (midi_in_overflow, dinghy.c). */
+static void ota_session_closed(void)
+{
+    uint32_t irq = irq_save();
+    midi_in_closed = 1u;
+    mi_r = mi_w;
+    irq_restore(irq);
+    ota_session();
+    irq = irq_save();
+    mi_r = mi_w;
+    midi_in_overflow = 1u;
+    midi_in_closed = 0u;
+    irq_restore(irq);
+}
 static int ota_in_area(uint32_t off, uint32_t n) { return FL_IN(off, n, OTA_AREA, OTA_AREA + OTA_AREA_LEN); }
 static int ota_erase(uint32_t off)
 {
@@ -1089,7 +1118,7 @@ static void midi_send(uint32_t st, uint32_t d1, uint32_t d2)   /* from the main 
 
 /* ---- the timer: 10 kHz key scan, milliseconds, USB at 2 kHz. It outranks the audio ISR; nested in a
  * render it only scans, counts and feeds the USB audio stream (as sloopDX main.c) */
-/* Optional placement in the normal .ram_audio region copied by fm1_cstart.
+/* Placed in the normal .ram_audio region copied by fm1_cstart.
  * This is not the strict, call-free .ram_text flash routine section. */
 #define FM1_TIMER5_RAM_ATTR \
     __attribute__((section(".ram_audio.scanner"), noinline, used))
@@ -1701,9 +1730,7 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
 extern void isr_alnk0(void);
 
 /* ---- the main loop's duties: watchdog, USB, the installer's update request, the MASTER knob */
-#if BR_CAP_READER
 static int br_reader_frame(const uint8_t *p, uint32_t n);   /* instrument_reader.h */
-#endif
 #ifndef BR_CAP_JCP
 #define BR_CAP_JCP 1                           /* JamesOS Control Protocol (test branch) */
 #endif
@@ -1723,13 +1750,11 @@ static void platform_poll(void)
     fm1_foreground_journal_store_poll(fm1_ticks());
 #endif
     usb_retry(fm1_ms);
-#if BR_CAP_READER
     {   /* a screen reader's SysEx is taken before the updater looks at the frame */
         const uint8_t *p;
         uint32_t n;
         if (ota_frame_get(&p, &n) && br_reader_frame(p, n)) ota_frame_done();
     }
-#endif
 #if BR_CAP_JCP
     {   /* a JCP frame is taken before the updater looks at it, like the screen reader's */
         const uint8_t *p;
@@ -1757,7 +1782,7 @@ static void platform_poll(void)
     if (usb.ota_req) {
         usb.ota_req = 0;
 #if BR_PRODUCT_SMK37
-        if (ota_flash_ok) ota_session();
+        if (ota_flash_ok) ota_session_closed();
         ota_screen_until = (fm1_ms + 2000u) | 1u;   /* returns only if nothing was committed */
 #else
         if (flash_ok) {
@@ -1768,7 +1793,7 @@ static void platform_poll(void)
             uart_midi_paused = 1u;
             mi_r = mi_w;
             irq_restore(irq);
-            ota_session();                      /* returns only if nothing was committed */
+            ota_session_closed();               /* returns only if nothing was committed */
             ota_screen_until = (fm1_ms + 2000u) | 1u;
             irq = irq_save();
             /* Discard wire bytes accumulated during a failed/refused update;
@@ -2378,7 +2403,6 @@ void fm1_cstart(void)
     uint32_t early_p33[6], early_p33_i;
     fm1_power_read_sample_t extra_entry;
     fm1_p33_checked_t extra_ctx, reset_ctx, wdt_ctx, early_ctx;
-#if BR_CAP_SUPPLY396
     uint32_t vp_executed,vp_rescue,vp_rc,prior_errors,next_boot_id,vp_sequence,early_clock[8];
     uint32_t vp_step,vp_clock_ok;
 #if FM1_MBOOT_RUNTIME_396
@@ -2389,18 +2413,15 @@ void fm1_cstart(void)
     fm1_vp_io_t vp_io;
     fm1_vp_report_t vp_report;
     volatile fm1_vpd_attempt_t *vp_attempt;
-#endif
     /* First C startup action: old BSS samples must never label this boot. */
 #if !defined(FM1_DEVELOPMENT_DIAGNOSTICS) || FM1_DEVELOPMENT_DIAGNOSTICS
     fm1_power_read_entry_ready = 0u;
     fm1_vpd_ready = 0u;
 #endif
     fm1_fault_ram_code_barrier();
-#if BR_CAP_SUPPLY396
     vp_executed=0u;vp_rescue=0u;vp_step=FM1_START_STEP_NONE;vp_clock_ok=0xffu;
     for(early_p33_i=0u;early_p33_i<FM1_VP_COUNT;early_p33_i++)vp_seen.raw[early_p33_i]=FM1_VP_UNKNOWN;
     vp_report.status=FM1_VP_UNKNOWN;vp_report.last_step=vp_report.write_count=FM1_VP_UNKNOWN;
-#endif
     extra_ctx.timeouts=0u;reset_ctx.timeouts=0u;wdt_ctx.timeouts=0u;early_ctx.timeouts=0u;
     fm1_p33_timeouts=0u;
     /* The no-journal hold helper may merely return success, so verify the
@@ -2451,7 +2472,6 @@ void fm1_cstart(void)
         (void)fm1_p33_checked_read(&early_ctx,0x09u,&early_p33[5]);
     early_p33[1]=early_ctx.timeouts;
     if(!fm1_cpu1_worker_hw_reset_held())for(;;) { }
-#if BR_CAP_SUPPLY396
     if(boot_mode==BOOT_NORMAL) {
         fm1_vp_target_init(&vp_target);
         fm1_vp_target_set_reset_profile(&vp_target,p3,rst_src);
@@ -2517,10 +2537,6 @@ void fm1_cstart(void)
             }
         }
     }
-#else
-    /* Keep the SMK-37 SPL clock and supply configuration. The FM-1
-     * 396 MHz voltage transition was qualified for a different boot profile. */
-#endif
     if (boot_mode == BOOT_ROM &&
         !(fm1_cpu1_early_record.magic == FM1_CPU1_EARLY_RESULT_MAGIC &&
           fm1_cpu1_early_record.state == FM1_CPU1_EARLY_IN_PROGRESS))
@@ -2560,7 +2576,6 @@ void fm1_cstart(void)
     fm1_fault_ram_code_barrier();
     fm1_power_read_entry_ready = FM1_POWER_READ_READY;
     fm1_fault_ram_code_barrier();
-#if BR_CAP_SUPPLY396
     if(vp_executed) {
         volatile uint32_t *dst=(volatile uint32_t *)&fm1_vpd_report;
         const uint32_t *src=(const uint32_t *)&vp_report;
@@ -2568,22 +2583,14 @@ void fm1_cstart(void)
         fm1_fault_ram_code_barrier();fm1_vpd_ready=FM1_VPD_READY;fm1_fault_ram_code_barrier();
     }
 #endif
-#endif
-#if BR_CAP_SUPPLY396
     fm1_start_note_fill(&fm1_start_note,vp_step,p3,rst_src,vp_seen.raw,vp_clock_ok,
                         vp_report.status,vp_report.last_step,vp_report.write_count);
-#else
-    fm1_start_note_fill(&fm1_start_note,FM1_START_STEP_NONE,p3,rst_src,0,0xffu,
-                        0xffu,0xffu,0xffu);
-#endif
-#if BR_CAP_SUPPLY396
     if(vp_rescue) {
         fm1_start_note.rescue=FM1_START_RESCUE_POWER;
         fm1_boot.p3_rst=(uint8_t)p3;fm1_boot.rst_src=rst_src;fm1_boot.wdt_con=wdt_con;
         fm1_foreground_journal_begin(&previous_journal,previous_journal_mask);
         recovery_main();for(;;) { }
     }
-#endif
 #if defined(FM1_DEVICE) && FM1_RAM_IMAGE_CRC_DIAG
     fm1_ram_image_crc_capture(boot_mode);
 #endif

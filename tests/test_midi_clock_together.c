@@ -14,7 +14,7 @@
 
 #define FS 44100u
 #define PULSES 480
-typedef char follower_size_unchanged[sizeof(fm1_midi_clock_t) == 152 ? 1 : -1];
+typedef char follower_size_unchanged[sizeof(fm1_midi_clock_t) == 160 ? 1 : -1];
 
 static uint32_t seed_state = 1u;
 static double uniform(void)
@@ -24,7 +24,7 @@ static double uniform(void)
 }
 static double period_of(double bpm) { return FS * 60.0 / (24.0 * bpm); }
 
-typedef struct { int stopped, suspect, locked; double phase, period; } outcome_t;
+typedef struct { int stopped, invalid, suspect, locked; double phase, period; } outcome_t;
 static fm1_midi_clock_t clock_state;
 static uint64_t projected;
 static outcome_t outcome;
@@ -47,6 +47,7 @@ static void event(uint8_t status, uint64_t frame)
     flags = fm1_mc_event(&clock_state, status, frame);
     if (flags & FM1_MC_SUSPECT) ++outcome.suspect;
     if (flags & (FM1_MC_INVALID | FM1_MC_LOST)) outcome.stopped = 1;
+    if (flags & FM1_MC_INVALID) outcome.invalid = 1;
     assert(clock_state.window_owed <= 11u && clock_state.counted <= 5u);
     assert(!clock_state.window_have || clock_state.window_ticks + 11u >= clock_state.window_intervals);
 }
@@ -78,6 +79,16 @@ static void play(double period, int before, double jitter_ms)
     event(0xFAu, arrival[0] - 1u);
     for (k = 0; k < PULSES; ++k) if (!lost[k]) event(0xF8u, arrival[k]);
     finish();
+}
+/* What br_clock_fail (instrument_audio.c) resets in the follower after INVALID or LOST, and
+ * nothing else; the harness then goes on from `at`. */
+static void fail_reset(double at)
+{
+    clock_state.running = clock_state.pending = clock_state.have_tick = 0u;
+    clock_state.intervals = 0u; clock_state.locked = 0u;
+    clock_state.probe_active = clock_state.probe_intervals = 0u; clock_state.multiple_run = 0u;
+    clock_state.window_have = 0u; clock_state.window_intervals = 0u;
+    outcome = (outcome_t){0}; projected = (uint64_t)llround(at);
 }
 /* Still playing, on the source's tempo, and on the pulse the source is on. */
 static int good(double period)
@@ -126,26 +137,32 @@ int main(void)
                     for (k = align; k + size - 1 < PULSES - 6; k += size)
                         for (j = 0; j < size - 1; ++j) held[k + j] = 1u;
                     play(period, before, 0.0); ok = good(period);
-                    /* Known: four periods without a pulse is a lost clock (fm1_mc_advance),
-                     * so fours at 60 BPM stop when the wait begins at a pulse. */
-                    if (bpm == 60 && !before && size == 4 && align == 0) ok = outcome.stopped;
+                    /* Refused: with no clock before START and no pulse after the first alone,
+                     * nothing tells this host from a clock sent `size` times. (Clock before START
+                     * here is single pulses: the follower has locked before the groups begin.) */
+                    if (!before && align < 2) ok = outcome.invalid;
                     expect(ok, "always groups", bpm, before, size, align);
                 }
-            /* Singles and groups mixed, each arrival up to 1 ms early or late, clock running
-             * before START. */
-            if (before)
-                for (seed = 1; seed <= 400; ++seed) {
-                    double chance = seed % 3 == 0 ? 0.02 : seed % 3 == 1 ? 0.1 : 0.3;
-                    seed_state = (uint32_t)seed * 2654435761u + (uint32_t)bpm; if (!seed_state) seed_state = 1u;
-                    no_holds();
-                    for (k = 0; k < PULSES - 8; ++k)
-                        if (uniform() < chance) {
-                            int g = 1 + (int)(uniform() * (bpm == 60 ? 2 : 3)), j;
-                            for (j = 0; j < g && k + j < PULSES - 8; ++j) held[k + j] = 1u;
-                            k += g;
-                        }
-                    play(period, before, 1.0); expect(good(period), "mixed with jitter", bpm, before, seed, 0);
-                }
+            /* Singles and groups mixed, each arrival up to 1 ms early or late, with and without
+             * clock before START. */
+            for (seed = 1; seed <= 400; ++seed) {
+                double chance = seed % 3 == 0 ? 0.02 : seed % 3 == 1 ? 0.1 : 0.3;
+                int ok;
+                seed_state = (uint32_t)seed * 2654435761u + (uint32_t)bpm; if (!seed_state) seed_state = 1u;
+                no_holds();
+                for (k = 0; k < PULSES - 8; ++k)
+                    if (uniform() < chance) {
+                        int g = 1 + (int)(uniform() * (bpm == 60 ? 2 : 3)), j;
+                        for (j = 0; j < g && k + j < PULSES - 8; ++j) held[k + j] = 1u;
+                        k += g;
+                    }
+                play(period, before, 1.0); ok = good(period);
+                /* Known, and so before a clock sent twice was refused (the ambiguous-gap check,
+                 * not the sent-twice one): with no clock before START, at 300 BPM a stream is now
+                 * and then refused, never followed wrong. */
+                if (!before && bpm == 300 && !ok) ok = outcome.stopped && !outcome.locked;
+                expect(ok, "mixed with jitter", bpm, before, seed, 0);
+            }
         }
     }
     /* Locked, a group of five to eleven, the wait before it under the loss timeout (100 ms):
@@ -171,15 +188,113 @@ int main(void)
             play(period, 96, 0.0); expect(good(period), "locked, always long groups", t, 96, size, 0);
         }
     }
-    /* Slow tempos, no clock before START, always in groups: every single interval is out of
-     * range for a period, the window is not. It locks and stays locked. */
+    /* Slow tempos, no clock before START, always in groups from the first pulse: the same
+     * pulses as a clock sent twice or three times at a slower tempo. Refused. */
     for (size = 2; size <= 3; ++size)
         for (t = 30; t <= 90; t += 10) {
             int j; double period = period_of(t);
             no_holds();
             for (k = 0; k + size - 1 < PULSES - 6; k += size) for (j = 0; j < size - 1; ++j) held[k + j] = 1u;
-            play(period, 0, 0.0); expect(good(period), "slow, always groups", t, 0, size, 0);
+            play(period, 0, 0.0); expect(outcome.invalid, "slow, always groups", t, 0, size, 0);
         }
+    /* A clock sent twice or three times (every F8 repeated in one USB packet: one frame), from
+     * start-up, with and without clock before START: refused (INVALID) before it locks, never
+     * followed at two or three times the tempo, and never a silent wait. */
+    for (size = 2; size <= 3; ++size)
+        for (t = 30; t <= 300; t += 15)
+            for (before = 0; before <= 96; before += 96) {
+                double period = period_of(t), at = 1000.0; int j;
+                begin();
+                for (k = 0; k < before; ++k, at += period)
+                    for (j = 0; j < size; ++j) event(0xF8u, (uint64_t)llround(at));
+                event(0xFAu, (uint64_t)llround(at) - 1u);
+                for (k = 0; k < PULSES && !outcome.stopped; ++k, at += period)
+                    for (j = 0; j < size; ++j) event(0xF8u, (uint64_t)llround(at));
+                finish();
+                expect(outcome.invalid && !clock_state.locked && k <= 48, "clock sent more than once", t, before, size, k);
+            }
+    /* The same with every packet up to 1, 2 or 3 ms early or late (the jitter the follower
+     * allows), from start-up and after ten seconds of clock before START. Seeds 13 to 16: each
+     * copy after the first comes one 2 kHz poll (22 frames) later, as on the TRS input or when a
+     * copy falls into the next USB transfer: about two times in three, one time in a hundred,
+     * one in twenty, always. Refused, never followed at two or three times the tempo, never a
+     * silent wait. */
+    for (size = 2; size <= 3; ++size)
+        for (t = 30; t <= 300; t += 15)
+            for (before = 0; before <= 1; ++before)
+                for (seed = 1; seed <= 16; ++seed) {
+                    double period = period_of(t), at = 1000.0;
+                    double spread = (seed <= 12 ? 1 + seed % 3 : seed % 3) * (FS / 1000.0);
+                    double split = seed == 13 ? 0.64 : seed == 14 ? 0.01 : seed == 15 ? 0.05 : seed == 16 ? 1.0 : 0.0;
+                    int ahead = before ? (int)(10.0 * FS / period) : 0, j;
+                    uint64_t last = 0u, frame;
+                    seed_state = (uint32_t)seed * 2654435761u + (uint32_t)(t * 8 + size * 2 + before);
+                    begin();
+                    for (k = 0; k < ahead + PULSES && !outcome.stopped; ++k, at += period) {
+                        frame = (uint64_t)llround(at + (uniform() * 2.0 - 1.0) * spread);
+                        if (frame <= last + 1u) frame = last + 2u;
+                        if (k == ahead) event(0xFAu, frame - 1u);
+                        for (j = 0; j < size; ++j) {
+                            if (j && uniform() < split) frame += 22u;
+                            event(0xF8u, frame);
+                        }
+                        last = frame;
+                    }
+                    finish();
+                    expect(outcome.invalid && !clock_state.locked && k <= 48,
+                           "clock sent more than once, jittered", t, ahead, size, seed);
+                }
+    /* No clock before START; START and the first n pulses in one packet, sent when the last of
+     * them is due, then single pulses up to 0, 1 or 3 ms early or late: a host catching up, not
+     * a clock sent twice. It locks on the source's tempo and counts every pulse. */
+    for (size = 10; size <= 20; size += 2)
+        for (t = 30; t <= 300; t += 30)
+            for (seed = 0; seed < 3; ++seed) {
+                double period = period_of(t);
+                int j;
+                seed_state = (uint32_t)(seed + 1) * 2654435761u + (uint32_t)(t * 32 + size);
+                no_holds(); for (j = 0; j < size - 1; ++j) held[j] = 1u;
+                play(period, 0, seed == 0 ? 0.0 : seed == 1 ? 1.0 : 3.0);
+                expect(good(period), "START and a burst, then singles", t, 0, size, seed);
+            }
+    /* Refused, then a clock sent once on the same follower (nothing reset but what
+     * br_clock_fail resets): it locks on the source's tempo. Then that clock is lost and a clock
+     * sent twice follows: refused again. */
+    for (t = 30; t <= 300; t += 30) {
+        double period = period_of(t), at = 1000.0;
+        int j;
+        begin();
+        for (k = 0; k < 96 && !outcome.invalid; ++k, at += period)
+            for (j = 0; j < 2; ++j) event(0xF8u, (uint64_t)llround(at));
+        expect(outcome.invalid && !clock_state.locked, "sent twice, refused", t, 0, 2, k);
+        fail_reset(at);
+        for (k = 0; k < 96; ++k, at += period) event(0xF8u, (uint64_t)llround(at));
+        event(0xFAu, (uint64_t)llround(at) - 1u);
+        for (k = 0; k < PULSES; ++k, at += period) event(0xF8u, (uint64_t)llround(at));
+        finish();
+        expect(good(period), "after a refusal, sent once", t, 96, 1, 0);
+        at += 0.5 * FS;                   /* half a second without a pulse: lost */
+        event(0xF8u, (uint64_t)llround(at));
+        expect(outcome.stopped, "lost", t, 0, 1, 0);
+        fail_reset(at);
+        for (k = 0; k < 96 && !outcome.invalid; ++k, at += period)
+            for (j = 0; j < 2; ++j) event(0xF8u, (uint64_t)llround(at));
+        expect(outcome.invalid && !clock_state.locked, "lost, then sent twice", t, 0, 2, k);
+    }
+    /* Locked on single pulses, then the clock comes twice: the follower stays on the source's
+     * tempo and counts only its pulses (a repeat adds no pulse to a phase that has passed it). */
+    for (t = 0; t < 3; ++t) {
+        double period = period_of(tempos[t]), at = 1000.0;
+        begin();
+        for (k = 0; k < 96; ++k, at += period) event(0xF8u, (uint64_t)llround(at));
+        event(0xFAu, (uint64_t)llround(at) - 1u);
+        for (k = 0; k < PULSES; ++k, at += period) {
+            event(0xF8u, (uint64_t)llround(at));
+            if (k >= PULSES / 2) event(0xF8u, (uint64_t)llround(at));
+        }
+        finish();
+        expect(good(period), "locked, then the clock twice", tempos[t], 96, 2, 0);
+    }
     /* No clock before START, a group right after it and another at the lock. */
     for (t = 0; t < 2; ++t) {
         double period = period_of(tempos[t + 1]);

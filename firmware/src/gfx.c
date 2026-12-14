@@ -7,11 +7,23 @@
 #define CV_MAX (240u * 40u)       /* 19,200 B; fits every instrument canvas */
 #endif
 #if defined(DINGHY_HOST) || defined(DINGHY_WEB)
-static uint16_t cv_px[CV_MAX];                /* Native/browser emulation does not place device RAM sections */
+static uint16_t cv_store[CV_MAX];                /* Native/browser emulation does not place device RAM sections */
 #else
-static uint16_t cv_px[CV_MAX] __attribute__((section(".pool")));
+static uint16_t cv_store[CV_MAX] __attribute__((section(".pool")));
 #endif
+static uint16_t *cv_px = cv_store;
 static uint32_t cv_w, cv_h;
+/* LCD transfers serialize at lcd_window. Only the most recently submitted
+ * pixels can still be in use. A skipped blit (e.g. equal CRC) must leave
+ * that range intact even if several more canvases are drawn. */
+static uint32_t cv_dma_first, cv_dma_end;
+static void cv_submit(uint32_t x, uint32_t y, uint32_t row, uint32_t rows)
+{
+    const uint16_t *src = cv_px + row * cv_w;
+    lcd_blit(x, y + row, cv_w, rows, src);
+    cv_dma_first = (uint32_t)(src - cv_store);
+    cv_dma_end = cv_dma_first + rows * cv_w;
+}
 static int32_t cv_oy;            /* y offset for graph drawing */
 static int32_t cv_ox;            /* the graph x of canvas column 0 (a part of a wider picture); 0 otherwise */
 
@@ -58,8 +70,17 @@ static void cv_send_held(uint32_t rows)       /* the next `rows` held rows (all 
     uint32_t r0 = cv_h - cv_held;
     if (rows > cv_held) rows = cv_held;
     if (!rows) return;
-    lcd_blit(cv_held_x, cv_held_y + r0, cv_w, rows, cv_px + r0 * cv_w);
+    cv_submit(cv_held_x, cv_held_y, r0, rows);
     cv_held = (uint16_t)(cv_held - rows);
+}
+/* A synchronous foreground transaction may reuse the strip only between
+ * drawing passes. Never discard held rows or lend bytes still owned by DMA.
+ * The next cv_begin initializes every pixel it can send. */
+static uint8_t *cv_idle_scratch(uint32_t n)
+{
+    if (n > sizeof cv_store || cv_held) return 0;
+    if (cv_dma_end) { lcd_sync(); cv_dma_end = 0u; }
+    return (uint8_t *)cv_store;
 }
 static void cv_begin(uint32_t w, uint32_t h, uint16_t bg)
 {
@@ -67,22 +88,34 @@ static void cv_begin(uint32_t w, uint32_t h, uint16_t bg)
     if (w * h > CV_MAX)
         h = CV_MAX / w;
     cv_send_held(CV_MAX);           /* a drawing outside the sliced passes: finish the held rows first */
-    lcd_sync();                     /* the last blit may still read cv_px */
+    /* Draw at either end of the existing strip buffer while DMA reads the
+     * other end. Wait only if neither gap fits, including full-screen art. */
+    n = w * h;
+    cv_px = cv_store;
+    if (cv_dma_end && n > cv_dma_first) {
+        uint32_t tail = (CV_MAX - n) & ~3u;
+        if (tail >= cv_dma_end) cv_px += tail;
+        else { lcd_sync(); cv_dma_end = 0u; }
+    }
     cv_w = w;
     cv_h = h;
     cv_background = bg;
-    n = w * h;
+#if BR_PRODUCT_FM1
+    /* A whole icon can be cleared before its first band. The FM-1's
+     * memset uses four word stores per iteration on a black canvas. */
+    if (bg == C_BLACK) { memset(cv_px, 0, n * sizeof *cv_px); return; }
+#endif
     for (i = 0; i < n; i++)
         cv_px[i] = swap16(bg);
 }
 
-static void cv_blit(uint32_t x, uint32_t y) { lcd_blit(x, y, cv_w, cv_h, cv_px); }
+static void cv_blit(uint32_t x, uint32_t y) { cv_submit(x, y, 0u, cv_h); }
 
 /* canvas rows r0 .. cv_h-1 only, to screen row y + r0 */
 static void cv_blit_from(uint32_t x, uint32_t y, uint32_t r0)
 {
     if (r0 < cv_h)
-        lcd_blit(x, y + r0, cv_w, cv_h - r0, cv_px + r0 * cv_w);
+        cv_submit(x, y, r0, cv_h - r0);
 }
 
 static inline void cv_pset(int32_t x, int32_t y, uint16_t c)

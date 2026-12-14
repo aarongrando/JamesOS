@@ -8,24 +8,23 @@
  * unchanged. Values are the spec's 0-127 numbers (assets/presets/bank.json). */
 #define BR_BANK_COUNT 128u
 
+/* Keep name pointers and model IDs directly addressable. Repeated parameter
+ * groups live once in flash and are read only when applying a sound. */
+typedef struct { uint8_t f, q; } br_bank_filter_t;
+typedef struct { uint8_t a, d, s, r, aux, voice_mode; } br_bank_amp_t;
+typedef struct { uint8_t dly, drive; } br_bank_send_t;
+typedef struct { uint8_t target, rate, depth; } br_bank_lfo_t;
+typedef struct { uint8_t target; int8_t amount; uint8_t decay; } br_bank_env_t;
+
 typedef struct {
     char name[11];
-    uint8_t model;                   /* Plaits model, 0..23 */
-    uint8_t h, t, m;                 /* harmonics, timbre, morph */
-    uint8_t f, q;                    /* low-pass cutoff (127 = open), resonance */
-    uint8_t a, d, s, r;              /* amplitude envelope */
-    uint8_t dly, rev, drive;                /* sends */
-    uint8_t lfo_target, lfo_rate, lfo_depth;   /* LFO 1; target 0 = none */
-    uint8_t env_target;              /* modulation envelope target; 0 = none */
-    int8_t env_amount;
-    uint8_t env_decay;
-    uint8_t aux;                     /* Plaits main/aux output mix */
-    uint8_t voice_mode;              /* 0 legacy/default, 1 mono, 2 poly */
+    uint8_t model, h, t, m;          /* Plaits model, harmonics, timbre, morph */
+    uint8_t filter, amp, send;       /* indices into the generated tables */
+    uint8_t rev;                     /* reverb send, 0..127 */
+    uint8_t lfo, env;                /* LFO 1 and modulation envelope indices */
 } br_bank_t;
 
-static const br_bank_t br_bank[BR_BANK_COUNT] = {
 #include "instrument_bank_data.inc"
-};
 
 static inline const char *br_bank_category(uint32_t n)
 {
@@ -95,24 +94,29 @@ static inline void br_bank_put(const br_bank_state_t *s, volatile br_sound_t *k,
 static inline void br_bank_state(const br_bank_t *b, br_bank_state_t *s)
 {
     uint32_t i;
-    s->preset = BR_FIRST_PLAITS + b->model; s->harmonics = b->h; s->aux = b->aux; s->voice_mode = b->voice_mode;
+    const br_bank_filter_t *filter = &br_bank_filters[b->filter];
+    const br_bank_amp_t *amp = &br_bank_amps[b->amp];
+    const br_bank_send_t *send = &br_bank_sends[b->send];
+    const br_bank_lfo_t *lfo = &br_bank_lfos[b->lfo];
+    const br_bank_env_t *env = &br_bank_envs[b->env];
+    s->preset = BR_FIRST_PLAITS + b->model; s->harmonics = b->h; s->aux = amp->aux; s->voice_mode = amp->voice_mode;
     s->timbre = b->t; s->color = b->m;
-    s->filter = b->f >= 127u ? 64u : (uint32_t)(b->f >> 1);
-    s->resonance = b->q; s->keytrack = 0u; s->filter_env_depth = 0;
-    s->attack = b->a; s->decay = b->d; s->sustain = b->s; s->release = b->r;
-    s->delay = b->dly; s->reverb = b->rev; s->drive = b->drive;
+    s->filter = filter->f >= 127u ? 64u : (uint32_t)(filter->f >> 1);
+    s->resonance = filter->q; s->keytrack = 0u; s->filter_env_depth = 0;
+    s->attack = amp->a; s->decay = amp->d; s->sustain = amp->s; s->release = amp->r;
+    s->delay = send->dly; s->reverb = b->rev; s->drive = send->drive;
     s->timbre_mod = s->fm_mod = s->morph_mod = 64u;   /* neutral modulation scale */
     s->harmonics_mod = 0u;
-    s->env_attack = 5u; s->env_decay = b->env_decay; s->env_sustain = 0u; s->env_release = 61u;
-    s->env_target = b->env_target ? b->env_target : BR_TARGET_FILTER;
-    s->env_amount = b->env_target ? b->env_amount : 0;
+    s->env_attack = 5u; s->env_decay = env->decay; s->env_sustain = 0u; s->env_release = 61u;
+    s->env_target = env->target ? env->target : BR_TARGET_FILTER;
+    s->env_amount = env->target ? env->amount : 0;
     for (i = 0u; i < BR_LFOS; ++i) {
         s->lfo[i].wave = BR_WAVE_SINE; s->lfo[i].rate = 102u + 7u * i;
         s->lfo[i].depth = 0u; s->lfo[i].target = BR_TARGET_OFF;
     }
-    if (b->lfo_target) {
-        s->lfo[0].target = b->lfo_target; s->lfo[0].rate = b->lfo_rate;
-        s->lfo[0].depth = b->lfo_depth;
+    if (lfo->target) {
+        s->lfo[0].target = lfo->target; s->lfo[0].rate = lfo->rate;
+        s->lfo[0].depth = lfo->depth;
     }
 }
 

@@ -8,21 +8,39 @@ JamesOS is independent, open-source firmware for the **M-VAVE FM-1**. It turns t
 
 A [Gjelly](https://gjelly.com/JamesOS) project by Aaron Grando, a.k.a. James Os.
 
-**[Install or update](https://gjelly.com/JamesOS/install)** · **[FM-1 manual](https://gjelly.com/JamesOS/manual)** · **[SMK-37 Pro manual](https://gjelly.com/JamesOS/manual-k)** · **[What's new](https://gjelly.com/JamesOS/whats-new)** · **[Command line](https://github.com/aarongrando/jamesos-cli)**
+**[Install or update](https://gjelly.com/JamesOS/install/ptr)** · **[FM-1 manual](https://gjelly.com/JamesOS/manual)** · **[SMK-37 Pro manual](https://gjelly.com/JamesOS/manual-k)** · **[What's new](https://gjelly.com/JamesOS/whats-new)** · **[Command line](https://github.com/aarongrando/jamesos-cli)**
 
 ## Public Test Realm
 
 This is the `ptr` branch: the source of the JamesOS Public Test Realm, where changes reach JamesOS first while they are still moving. The stable release, JamesOS 1.0.1, is on [`main`](https://github.com/aarongrando/JamesOS/tree/main).
 
-**1.1 PTR · Build 3610**
+**1.1 PTR · Build 3935**
 
 | Product | Device | Firmware identity |
 | --- | --- | --- |
-| JamesOS | M-VAVE FM-1 | `FM-1_9673610` |
+| JamesOS | M-VAVE FM-1 | `FM-1_9673935` |
 
-This build is for the FM-1. **Back up your projects before you install it:** what you save on a Public Test Realm build may not open on JamesOS 1.0.
+**Back up your projects before installing.** What you save on the Public Test Realm may not open on JamesOS 1.0.1.
 
-[What's in it](https://gjelly.com/JamesOS/ptr) · [Firmware and source downloads](https://github.com/aarongrando/JamesOS/releases/tag/v1.1-ptr-3610)
+[What's in it](https://gjelly.com/JamesOS/ptr) · [Firmware and source downloads](https://github.com/aarongrando/JamesOS/releases/tag/v1.1-ptr-3935)
+
+## New in build 3935
+
+**QuickSave while the loop plays.** Start with a project saved in a slot and use the FM-1’s internal clock. Hold REC and press SAVE. When you see **SAVE ON STOP**, try a new bass line or turn a few knobs. The queued save keeps the version you heard when you pressed SAVE. Press REC + SAVE again to cancel. Otherwise stop, let the sound fade and wait for **SAVED** before switching off. If you follow MIDI clock, stop before saving.
+
+- **Pixel bloom.** Switch tracks on HOME to see the controls glow in the track colour. Turn ATTACK on ENV to watch the light follow the curve. The mixer and FX sends have smooth, raised labels.
+- **Faster screen updates.** The FM-1 redraws smaller areas as you edit a graph or change pages. The SAVE browser reads the highlighted slot first.
+- **A new starting sound.** INIT opens with a polyphonic ANALOG VCF patch on track 1, tape delay and Space reverb. Saved projects keep their own sounds.
+- **More room for voices.** Plaits and the effects use less processing time. Two synth tracks can start in the same audio block after silence when the engines and available processing time allow it. The six-operator FM engines decode factory patches on demand.
+- **MIDI clock.** The FM-1 checks for duplicate clock pulses before locking to the tempo. Route each clock to it once.
+
+## Coming from JamesOS 1.0.1?
+
+- **Hold a chord and start the sequencer.** POLY tracks share voices across pages and during playback. You can play chords on SPEECH, PARTICLES and STRING, and on tracks with MODEL modulation.
+- **Recall the saved mix mid-loop.** Hold OCT− and press SAVE to bring back the saved sounds, kit and master effects. Keep your current steps, mutes and tempo.
+- **Connect another instrument.** Send notes from the keys, sequencer, arpeggiator and drum kit over USB MIDI. Choose OFF, CLOCK, CLK/PLAY or SEND for CLOCK SOURCE. More knobs respond to MIDI CC, including filters, sends and LFOs.
+- **Record at full level.** Set USB AUDIO to FULL on TEMPO to record independently of the MASTER knob. Choose MASTER to follow the knob.
+- **Also in 1.1** are shaded pixel graphics, smoother modulation, tempo-synced TREM and the `jamesos silence` command for a stopped instrument.
 
 ## Screens
 
@@ -76,11 +94,11 @@ See the [release notes](docs/RELEASE-1.0.md) for details.
 3. Connect your instrument with a USB data cable and follow the installer. It chooses the right package for your instrument.
 4. Keep it switched on and connected until the installer reports that it is done.
 
-This build installs on an FM-1 over JamesOS 1.0, a released 1.0b build or M-VAVE's original V15 firmware. A first install also replaces the bootloader with m-bootloader 3.0, and the installer asks you to confirm first; after that it cannot put 1.0b back. Changing firmware can overwrite saved data, and an interrupted update can leave the instrument unresponsive.
+The application update works over JamesOS 1.0, 1.0.1 and PTR builds 3606 and 3610. The installer offers the package with m-bootloader 3.0 for a released 1.0b build or M-VAVE V15.
 
 ### Existing projects
 
-The install keeps the saved projects where they are. A project saved on a Public Test Realm build may not open on JamesOS 1.0, and taking it back to 1.0 is not promised. An FM-1 on the original V16 firmware takes [JamesOS 1.0](https://gjelly.com/JamesOS/install) first. An FM-1 that still runs 1.0a returns to the original V15 firmware first. To go back to the release, install JamesOS 1.0 from [its installer](https://gjelly.com/JamesOS/install).
+The update keeps saved projects in place. From M-VAVE V16, install [JamesOS 1.0.1](https://gjelly.com/JamesOS/install) first. From 1.0a, return to M-VAVE V15 first. The [stable installer](https://gjelly.com/JamesOS/install) also takes an FM-1 back to JamesOS 1.0.1.
 
 ## Accessibility
 
@@ -88,13 +106,13 @@ The [FM-1 Screen Reader](https://charlesvestal.github.io/fm1-reader/) reads page
 
 ## Known issues
 
-What is known about this build is under [Known for now](https://gjelly.com/JamesOS/ptr#known) on the Public Test Realm page.
+See [Playing at the limits](https://gjelly.com/JamesOS/ptr#known) for details on voice allocation and MIDI behavior.
 
 To [report a problem](https://github.com/aarongrando/JamesOS/issues), put PTR and the build number from the TEMPO screen in the title, and include your device, the steps that lead to it and what happened.
 
 ## Build from source
 
-See [Build instructions](docs/BUILD.md) for the build-3610 commands and the host tests. Both products are built with the open pi32v2 LLVM compiler and the pinned AC79 SDK. The Plaits engines are a git submodule: run `git submodule update --init firmware/plaits` after cloning.
+See [Build instructions](docs/BUILD.md) for the build commands for 3935. Both products are built with the open pi32v2 LLVM compiler and the pinned AC79 SDK. The Plaits engines are a Git submodule. Run `git submodule update --init firmware/plaits` after cloning.
 
 | Directory | Contents |
 | --- | --- |

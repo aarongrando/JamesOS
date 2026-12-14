@@ -15,10 +15,14 @@ static void write_canonical(int n) {
     const auto& f = engine.voice_[j]; const auto& v = f.voice_;
     const int patch = f.patch_ ? int(f.patch_ - engine.patches_) : -1;
     write_value(patch); write_value(f.parameters_); write_value(f.lfo_);
-    write_value(v.gate_); write_value(v.operator_); write_value(v.operator_envelope_);
+    write_value(v.gate_); write_value(v.operator_);
     write_value(v.pitch_envelope_); write_value(v.normalized_velocity_); write_value(v.note_);
-    write_value(v.operator_scaling_); write_value(v.scaling_dirty_); write_value(v.ratios_);
-    write_value(v.level_headroom_); write_value(v.level_); write_value(v.feedback_state_);
+    for (const auto& c : v.control_) {
+      write_value(c.envelope); write_value(c.ratio); write_value(c.headroom);
+      write_value(c.level); write_value(c.rate); write_value(c.key_offset);
+      write_value(c.amp_mod_sensitivity); write_value(c.brightness_mask);
+    }
+    write_value(v.scaling_dirty_); write_value(v.feedback_state_);
     write_value(v.dirty_);
   }
   write_bytes(engine.temp_buffer_, sizeof(float) * plaits::kMaxBlockSize * 4u);

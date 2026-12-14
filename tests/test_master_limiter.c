@@ -5,6 +5,7 @@
 #undef main
 #include <assert.h>
 #include <math.h>
+#include <stdlib.h>
 #include <stdio.h>
 
 #define RATE 44100.0
@@ -52,6 +53,46 @@ static double tone(const double *x, uint32_t n, double freq)
     return sqrt(re * re + im * im);
 }
 
+/* Check the Q15 ramp by interpolating the two endpoint cuts directly.
+ * Use signed wide arithmetic independent of the limiter's running gain. */
+static void check_partial_blocks(void)
+{
+    static const int32_t peaks[] = {
+        0, 24576, -24577, 26000, -26001, 32767, -40960, INT32_MIN, INT32_MAX
+    };
+    static const uint32_t cuts[] = {0, 1, 8, 128, 17001, 32768};
+    int32_t in[2u * BR_BLOCK], out[2u * BR_BLOCK];
+    for (uint32_t n = 0; n <= BR_BLOCK; ++n)
+        for (unsigned k = 0; k < sizeof peaks / sizeof peaks[0]; ++k)
+            for (unsigned j = 0; j < sizeof cuts / sizeof cuts[0]; ++j) {
+                int64_t peak = llabs((int64_t)peaks[k]);
+                uint32_t old = cuts[j];
+                int32_t cut = (int32_t)old - (int32_t)(old / 32 + old / 128) - 8;
+                int32_t target = peak > 26000 ? 32768 - (26000 * 32768) / peak : 0;
+                if (cut < target) cut = target;
+                for (uint32_t i = 0; i < 2u * BR_BLOCK; ++i)
+                    in[i] = i & 1u ? 0 : (int32_t)(peak * (i % 97u) / 97);
+                if (n) in[2u * n - 1u] = peaks[k];
+                memcpy(out, in, sizeof in);
+                br_master_state.limit_cut = old;
+                br_master_limit_block(out, n);
+                uint32_t applied = old;
+                for (uint32_t f = 1; f <= n; ++f) {
+                    applied = (old * (BR_BLOCK - f) + (uint32_t)cut * f) / BR_BLOCK;
+                    for (uint32_t i = 2u * (f - 1u); i < 2u * f; ++i) {
+                        int64_t x = in[i];
+                        int64_t a = llabs(x) * (32768 - applied) / 32768;
+                        if (a > 40960) a = 40960;
+                        if (a > 24576) a -= (a - 24576) * (a - 24576) / 32768;
+                        if (a > 32767) a = 32767;
+                        assert(out[i] == (x < 0 ? -a : a));
+                    }
+                }
+                assert(br_master_state.limit_cut == applied);
+                assert(!memcmp(out + 2u * n, in + 2u * n, 2u * (BR_BLOCK - n) * sizeof *in));
+            }
+}
+
 int main(void)
 {
     static int32_t in[2u * BR_BLOCK], out[2u * BR_BLOCK];
@@ -62,6 +103,8 @@ int main(void)
     br_app_init();
     assert(BR_BLOCK == 256u);
     assert(br_master_state.limit_cut == 0u);       /* br_fx_init leaves unity */
+
+    check_partial_blocks();
 
     /* (a) A signal peaking at 20000 is passed through bit-identically. */
     reset();

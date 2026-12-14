@@ -118,11 +118,7 @@ int main(void) {
    uint32_t peak=silent ? 0 : (dry ? (4000+(n-1)*7)/4 : 6000+(n-1)*11);
    uint32_t fall=initial_meter>8 ? initial_meter-(initial_meter>>3) : 0;
    expected_meter=meter_on ? (peak>fall ? peak:fall) : initial_meter;
-   br_fx_finish_block(bus,out,n,!dry && !br_comp_bypassed()
-#if BR_FX_MASTER_FRAME_INLINE_FINISH
-     ,dry
-#endif
-   );
+   br_fx_finish_block(bus,out,n,!dry && !br_comp_bypassed(),dry);
    assert(br_fx_meter_value[0]==expected_meter);
    for (uint32_t p=0;p<BR_PARTS;++p) word(br_fx_meter_value[p]);
    for (uint32_t i=0;i<2*n;++i) word((uint32_t)out[i]);

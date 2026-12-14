@@ -8,6 +8,8 @@ static void on(uint32_t p, uint32_t n, uint32_t v) { br_engine_note_on(p,n,v); a
 static void off(uint32_t p, uint32_t n) { br_engine_note_off(p,n); audio(); }
 int main(void) {
  br_app_init(); fm1_ms=2000u;
+ /* INIT may be polyphonic. Exercise last-note priority in MONO. */
+ br_part[0].sound.voice_mode=1u; br_part[0].revision+=2u;
  on(0,60,40); assert(br_env[0].note==60);
  on(0,64,90); assert(br_env[0].note==64);
  off(0,64); assert(br_env[0].note==60 && br_env[0].velocity==40 && br_env[0].stage != BR_ENV_RELEASE);

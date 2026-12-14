@@ -1,4 +1,5 @@
 #include "pattern_fixed_runtime.h"
+#include "pattern_crc.h"
 #include "pattern_overlap.h"
 #include "pattern_codec_source.h"
 #include "pattern_storage_codec.h"
@@ -83,15 +84,32 @@ static int scratch_safe(fm1_fixed_runtime *r) {
     return !fm1_mem_overlap(p, 4096, r->old_bank.arena, r->old_bank.capacity) &&
            !fm1_mem_overlap(p, 4096, a->previous_live, sizeof *a->previous_live);
 }
+static int compact_enabled(const fm1_fixed_runtime *r) {
+    return FM1_PROJECT_CAN_WRITE_COMPACT && r->compact_writes == 1;
+}
+int fm1_fixed_runtime_set_write_version(fm1_fixed_runtime *r, unsigned version) {
+    if (!r || !r->port || r->active || r->bridge.busy || r->bridge.fault ||
+        (version != FM1_PROJECT_ENVELOPE_VERSION && version != FM1_PROJECT_COMPACT_VERSION))
+        return PFS_INVALID;
+    if (!FM1_PROJECT_CAN_WRITE_COMPACT && version == FM1_PROJECT_COMPACT_VERSION)
+        return PFS_INVALID;
+    r->compact_writes = version == FM1_PROJECT_COMPACT_VERSION;
+    return PFS_OK;
+}
 static int capture(fm1_fixed_runtime *r) {
     fm1_project_adapter *a = r->adapter;
     const fm1_project_adapter_ops *o = r->ops;
     int rc;
-    if (!fence(r) || !o->quiescent(o->context) || !o->capture(a->session, FM1_PROJECT_SESSION) ||
-        !o->export_bank(o->context, &a->bank, a->live, &a->song))
+    if (!fence(r) || !o->quiescent(o->context))
         return 0;
-    rc = fm1_project_source_init(&a->source, a->session, &a->bank, a->live, &a->song, o->validate,
-                                 o->context, a->work);
+    if (!r->frozen_name && (!o->capture(a->session, FM1_PROJECT_SESSION) ||
+        !o->export_bank(o->context, &a->bank, a->live, &a->song)))
+        return 0;
+    /* SAVE and the post-load working copy share the same format preference.
+     * Never shorten a session that cannot be rebuilt from its active pattern. */
+    unsigned version = compact_enabled(r) ? FM1_PROJECT_COMPACT_VERSION : FM1_PROJECT_ENVELOPE_VERSION;
+    rc = fm1_project_source_init_version(&a->source, a->session, &a->bank, a->live, &a->song,
+                                         o->validate, o->context, a->work, version);
     if (rc != FM1_PROJECT_OK)
         return 0;
     r->mode = 0;
@@ -125,7 +143,6 @@ static int readonly_erase(void *v, uint32_t a) {
  * Explicit replacement reclaims incompatible copies under the parked owner. */
 static int auto_state(fm1_fixed_runtime *r, uint32_t slot, unsigned *initializing, int read_only) {
     pps_store s;
-    pps_reader reader;
     int rc;
     if (!fence(r) || !r->park || slot >= PS_TOTAL_SLOTS)
         return -1;
@@ -138,18 +155,20 @@ static int auto_state(fm1_fixed_runtime *r, uint32_t slot, unsigned *initializin
     memcpy(s.role, r->pinned.role, 16);
     s.validate = fm1_pair_project_validate;
     s.validate_ctx = &r->stage;
-    rc = pps_reader_open(&s, slot, &reader, r->adapter->sector + 3584u);
+    s.inspection = fm1_pair_inspection(&r->stage);
+    rc = pps_pair_state(&s, slot, r->adapter->sector + 3584u, !read_only);
     if (rc == PS_EMPTY) {
         *initializing = 1;
         return 1;
     }
     if (rc != PS_OK)
         return faulted(r) ? -1 : rc == PS_CORRUPT ? -2 : -3;
-    if (!read_only && pps_erase_allowed(&s, slot, !reader.copy, r->adapter->sector + 3584u) != 1)
-        return faulted(r) ? -1 : -2;
     *initializing = 0;
     return 1;
 }
+/* Directory scans and project downloads only read. The fenced pair reader
+ * performs selection and semantic validation under the bound owner. */
+enum { NAMED_READ = 6 };
 static int begin(fm1_fixed_runtime *r, uint32_t slot, int mode, int working_write,
                  fm1_fixed_bridge_transaction *t) {
     fm1_project_adapter *a = 0;
@@ -157,7 +176,13 @@ static int begin(fm1_fixed_runtime *r, uint32_t slot, int mode, int working_writ
     br_pattern_park_io *park = 0;
     uint32_t token = 0;
     size_t cap = 0;
+    int named_read = mode == NAMED_READ;
     int x = 0;
+    if (named_read) {
+        if (working_write || slot == FM1_FIXED_WORKING_SLOT)
+            return -1;
+        mode = 2;
+    }
     unsigned init0 = 0, init1 = 0;
     if (!r || !same_port(r->port, &r->pinned) || r->active || slot >= PS_TOTAL_SLOTS ||
         r->next_lease > UINT32_MAX - 2u)
@@ -225,7 +250,9 @@ static int begin(fm1_fixed_runtime *r, uint32_t slot, int mode, int working_writ
     if (!fm1_fixed_stage_ready(&r->stage) || !scratch_safe(r))
         goto error;
     if (r->pinned.fixed_partition_auto) {
-        x = FM1_DELETE_RAW_MODE(mode) ? 1 : auto_state(r, slot, &init0, mode == 1 || mode == 2);
+        x = named_read || FM1_DELETE_RAW_MODE(mode)
+                ? 1
+                : auto_state(r, slot, &init0, mode == 1 || mode == 2);
         if (x == -2 && (mode == 0 || mode == 3)) {
             init0 = 2;
             x = 1;
@@ -261,6 +288,9 @@ static int begin(fm1_fixed_runtime *r, uint32_t slot, int mode, int working_writ
     }
     r->states[0] = init0;
     r->states[1] = init1;
+    /* The queued request cannot authorize a first named write or reclaim
+     * incompatible data in either pair. */
+    if (r->frozen_name && (mode != 0 || init0 || init1 == 2)) goto denied;
     if (!pps_owner_bind(&r->owner[0], park, &r->lease[0], r->lease[0].token, slot, r->pinned.role,
                         fm1_pair_project_validate, &r->stage, a->sector + 3840u))
         goto error;
@@ -292,12 +322,28 @@ static int prepare_load(void *v, uint32_t slot, fm1_fixed_bridge_transaction *t)
 static int prepare_recovery(void *v, fm1_fixed_bridge_transaction *t) {
     return begin(v, FM1_FIXED_WORKING_SLOT, 2, 0, t);
 }
+static int bind_access(fm1_fixed_runtime *r, fm1_fixed_bridge_access *a, unsigned i,
+                       uint32_t slot, unsigned init) {
+    r->cert[i] = (fm1_fixed_runtime_cert){r, r->token, slot, init, 1};
+    a->certify = cert;
+    a->context = &r->cert[i];
+    a->initializing = init;
+    r->opened++;
+    return 1;
+}
 static int open_pair(void *v, uint32_t slot, fm1_fixed_bridge_access *a) {
     fm1_fixed_runtime *r = v;
     unsigned i, init;
     int x;
     if (!r || !a || !fence(r))
         return -1;
+    /* The outer payload can fit even when distinct inactive records overflow
+     * a load arena. Check both before reclaiming or writing either copy. */
+    if (r->mode == 0) {
+        size_t inactive = fm1_project_source_inactive_size(&r->adapter->source);
+        if (inactive > r->stage.capacity || inactive > r->stage.work->arena_capacity)
+            return 2;
+    }
     i = slot == FM1_FIXED_WORKING_SLOT && r->owner[0].slot != slot ? 1u : 0u;
     if (i == 1) {
         if (r->opened != 1 ||
@@ -315,8 +361,8 @@ static int open_pair(void *v, uint32_t slot, fm1_fixed_bridge_access *a) {
         if (r->mode != 0 ||
             !fm1_fixed_project_source_separate(src, r->adapter->sector, PPS_MAX_PAYLOAD))
             return 0;
-        enc = fm1_codec_source_encode(fm1_project_source_read, src, src->total, r->adapter->sector,
-                                      PPS_MAX_PAYLOAD, &len);
+        enc = fm1_codec_source_fit(fm1_project_source_read, src, src->total, r->adapter->sector,
+                                    PPS_MAX_PAYLOAD, &len);
         if (enc == FM1_CODEC_FULL)
             return 2;
         if (enc != FM1_CODEC_OK)
@@ -335,11 +381,15 @@ static int open_pair(void *v, uint32_t slot, fm1_fixed_bridge_access *a) {
         if (x != 1 || init != r->states[i])
             return x < 0 ? -1 : 0;
     }
-    r->cert[i] = (fm1_fixed_runtime_cert){r, r->token, slot, init, 1};
-    a->certify = cert;
-    a->context = &r->cert[i];
-    a->initializing = init;
-    r->opened++;
+    bind_access(r, a, i, slot, init);
+    if (r->frozen_name && !i) {
+        ps_info info;
+        if (fm1_pair_bridge_info(&r->pair, slot, a->certify, a->context, &info) != PS_OK ||
+            memcmp(info.name, r->frozen_name, PS_NAME_BYTES)) {
+            r->cert[i].active = 0;
+            return faulted(r) ? -1 : 0;
+        }
+    }
     return 1;
 }
 static int close_pair(void *v, fm1_fixed_bridge_access *a) {
@@ -433,6 +483,15 @@ int fm1_fixed_runtime_bind(fm1_fixed_runtime *r, const fm1_fixed_runtime_port *p
     return PFS_OK;
 }
 
+/* The fixed partition needs no separate write admission. Both callers
+ * fully inspect both generations using a read-only store under this lease. */
+static int open_named_read(fm1_fixed_runtime *r, uint32_t slot, fm1_fixed_bridge_access *a) {
+    if (!r->pinned.fixed_partition_auto)
+        return open_pair(r, slot, a);
+    if (!fence(r) || r->opened || r->owner[0].slot != slot)
+        return -1;
+    return bind_access(r, a, 0, slot, 0);
+}
 int fm1_fixed_runtime_scan(fm1_fixed_runtime *r, uint32_t slot, char name[PS_NAME_BYTES]) {
     fm1_fixed_bridge_transaction t;
     fm1_fixed_bridge_access a;
@@ -446,7 +505,7 @@ int fm1_fixed_runtime_scan(fm1_fixed_runtime *r, uint32_t slot, char name[PS_NAM
     memset(&t, 0, sizeof t);
     memset(&a, 0, sizeof a);
     r->bridge.busy = 1;
-    x = begin(r, slot, 2, 0, &t);
+    x = begin(r, slot, NAMED_READ, 0, &t);
     if (x != 1) {
         r->bridge.busy = 0;
         if (x < 0) {
@@ -467,7 +526,7 @@ int fm1_fixed_runtime_scan(fm1_fixed_runtime *r, uint32_t slot, char name[PS_NAM
                         sizeof *r->adapter->previous_live))
         rc = PFS_INVALID;
     else {
-        x = open_pair(r, slot, &a);
+        x = open_named_read(r, slot, &a);
         if (x < 0) {
             r->bridge.fault = 1;
             rc = FM1_PROJECT_ROLLBACK_FAILED;
@@ -674,6 +733,15 @@ static int import_source(void *v, uint32_t off, void *dst, uint32_t n) {
         memcpy(dst, g->bytes + off, n);
     return 0;
 }
+/* pps_save checks its source before any erase. Keep existing sectors readable
+ * regardless of the write preference, including during pair selection. */
+static int import_validate(void *ctx, pps_read_at read, void *v, uint32_t n) {
+    import_guard *g = ctx;
+    if (g->inner->validate(g->inner->validate_ctx, read, v, n) != 1)
+        return 0;
+    return read != import_source || g->r->stage.work->decoded_version != FM1_PROJECT_COMPACT_VERSION ||
+           compact_enabled(g->r);
+}
 int fm1_fixed_runtime_import(fm1_fixed_runtime *r, uint32_t slot, const char *name,
                              const uint8_t *bytes, size_t length) {
     fm1_fixed_bridge_transaction t;
@@ -729,10 +797,13 @@ int fm1_fixed_runtime_import(fm1_fixed_runtime *r, uint32_t slot, const char *na
     g = (import_guard){
         r, &a, r->pair.store, r->park->base + slot * 2u * PS_SECTOR, bytes, (uint32_t)length};
     s = *g.inner;
+    s.inspection = fm1_pair_inspection(&r->stage);
     s.ctx = &g;
     s.read = import_read;
     s.program = import_program;
     s.erase = import_erase;
+    s.validate = import_validate;
+    s.validate_ctx = &g;
     rc = pps_save(&s, slot, nm, (uint32_t)length, import_source, &g, r->adapter->sector + 3584u,
                   &info);
     if (rc == PS_OK) {
@@ -763,7 +834,7 @@ int fm1_fixed_runtime_export(fm1_fixed_runtime *r, uint32_t slot, uint8_t *bytes
     fm1_fixed_bridge_access a;
     import_guard g;
     pps_store s;
-    pps_reader reader;
+    uint32_t copied = 0;
     ps_info info;
     unsigned i;
     int x, rc;
@@ -782,7 +853,7 @@ int fm1_fixed_runtime_export(fm1_fixed_runtime *r, uint32_t slot, uint8_t *bytes
     memset(&t, 0, sizeof t);
     memset(&a, 0, sizeof a);
     r->bridge.busy = 1;
-    x = begin(r, slot, 2, 0, &t);
+    x = begin(r, slot, NAMED_READ, 0, &t);
     if (x != 1) {
         r->bridge.busy = 0;
         if (x < 0) {
@@ -806,20 +877,21 @@ int fm1_fixed_runtime_export(fm1_fixed_runtime *r, uint32_t slot, uint8_t *bytes
         goto export_finish;
     }
 #undef EXPORT_DISJOINT
-    x = open_pair(r, slot, &a);
+    x = open_named_read(r, slot, &a);
     if (x != 1) {
         rc = x < 0 ? FM1_PROJECT_ROLLBACK_FAILED : PFS_INVALID;
         goto export_finish;
     }
     g = (import_guard){r, &a, r->pair.store, r->park->base + slot * 2u * PS_SECTOR, 0, 0};
     s = *g.inner;
+    s.inspection = fm1_pair_inspection(&r->stage);
     s.ctx = &g;
     s.read = import_read;
     s.program = readonly_program;
     s.erase = readonly_erase;
-    rc = pps_reader_open(&s, slot, &reader, r->adapter->sector + 3584u);
-    if (rc == PS_OK)
-        rc = pps_reader_info(&reader, &info);
+    /* pps_load checks the CRC of the actual exported bytes and then
+     * rereads the selected header. Publish metadata only after close. */
+    rc = pps_load(&s, slot, bytes, PPS_MAX_PAYLOAD, &copied, r->adapter->sector + 3584u, &info);
     if (rc == PS_OK) {
         for (i = 0; i < PS_NAME_BYTES && info.name[i]; i++)
             if ((unsigned char)info.name[i] < 32u || (unsigned char)info.name[i] > 126u)
@@ -833,12 +905,10 @@ int fm1_fixed_runtime_export(fm1_fixed_runtime *r, uint32_t slot, uint8_t *bytes
                     break;
                 }
     }
-    if (rc == PS_OK)
-        rc = pps_reader_read_at(&reader, 0, bytes, reader.length, r->adapter->sector + 3584u);
     if (close_pair(r, &a) != 1 || !fence(r))
         rc = FM1_PROJECT_ROLLBACK_FAILED;
     if (rc == PS_OK) {
-        *length = reader.length;
+        *length = copied;
         memcpy(name, info.name, PS_NAME_BYTES);
     } else if (rc != FM1_PROJECT_ROLLBACK_FAILED)
         rc = fm1_fixed_project_bridge_result(rc);
@@ -858,15 +928,6 @@ export_finish:
  * CRC-valid record is only a candidate: semantic validation happens on load. */
 static uint32_t list_get(const uint8_t *p) {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
-}
-static uint32_t list_crc_add(uint32_t c, const uint8_t *p, uint32_t n) {
-    uint32_t i;
-    while (n--) {
-        c ^= *p++;
-        for (i = 0; i < 8; i++)
-            c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
-    }
-    return c;
 }
 static int list_blank(const uint8_t *p, uint32_t n) {
     while (n--)
@@ -897,7 +958,7 @@ static int list_inspect(fm1_fixed_runtime *r, uint32_t slot, unsigned copy, list
             list_get(header + 20) != slot || list_get(header + 24) != copy ||
             !list_get(header + 28) || !(n = list_get(header + 32)) || n > PPS_MAX_PAYLOAD ||
             header[52] || header[53] || header[54] || header[55] || !list_blank(header + 56, 32) ||
-            list_get(header + 88) != ~list_crc_add(~0u, header, 88) ||
+            list_get(header + 88) != ~fm1_crc_extend(~0u, header, 88) ||
             list_get(header + 92) != 0x32435050u || !list_blank(header + 96, 160))
             return 1;
         for (i = 0; i < PS_NAME_BYTES - 1u && header[40 + i]; i++)
@@ -916,7 +977,7 @@ static int list_inspect(fm1_fixed_runtime *r, uint32_t slot, unsigned copy, list
             return 0;
         part = remaining < 256u ? remaining : 256u;
         if (part) {
-            c = list_crc_add(c, page, part);
+            c = fm1_crc_extend(c, page, part);
             remaining -= part;
         }
         if (!list_blank(page + part, 256u - part))
@@ -1052,7 +1113,7 @@ int fm1_fixed_runtime_export_raw(fm1_fixed_runtime *r, uint32_t slot, uint8_t *b
         rc = PFS_IO;
         goto raw_done;
     }
-    if (~list_crc_add(~0u, bytes, n) != before[selected].crc)
+    if (~fm1_crc_extend(~0u, bytes, n) != before[selected].crc)
         goto raw_done;
     if (!list_inspect(r, slot, 0, &after[0], a->sector) ||
         !list_inspect(r, slot, 1, &after[1], a->sector)) {
@@ -1074,8 +1135,8 @@ raw_done:
     return rc;
 }
 #endif
-int fm1_fixed_runtime_list(fm1_fixed_runtime *r, uint32_t first,
-                           fm1_project_list_entry out[FM1_PROJECT_LIST_PAGE]) {
+static int list_range(fm1_fixed_runtime *r, uint32_t first, uint32_t count,
+                      fm1_project_list_entry *out) {
     fm1_project_adapter *a = 0;
     const fm1_project_adapter_ops *o = 0;
     br_pattern_park_io *park = 0;
@@ -1086,9 +1147,9 @@ int fm1_fixed_runtime_list(fm1_fixed_runtime *r, uint32_t first,
     list_copy c[2];
     if (!r || !out || !r->port || !same_port(r->port, &r->pinned) ||
         !r->pinned.fixed_partition_auto || r->active || r->bridge.busy || r->bridge.fault ||
-        first > r->pinned.named_slots || r->pinned.named_slots - first < FM1_PROJECT_LIST_PAGE ||
-        fm1_mem_overlap(out, sizeof result, r, sizeof *r) ||
-        fm1_mem_overlap(out, sizeof result, r->port, sizeof *r->port))
+        first > r->pinned.named_slots || r->pinned.named_slots - first < count ||
+        fm1_mem_overlap(out, count * sizeof *result, r, sizeof *r) ||
+        fm1_mem_overlap(out, count * sizeof *result, r->port, sizeof *r->port))
         return PFS_INVALID;
     r->bridge.busy = 1;
     x = r->pinned.begin(r->pinned.ctx, 2, &a, &o, &token, &park, &cap);
@@ -1110,10 +1171,10 @@ int fm1_fixed_runtime_list(fm1_fixed_runtime *r, uint32_t first,
     if (!a || !o || !park || !token || !a->sector || cap < 256u || park->base % PS_SECTOR ||
         park->base > UINT32_MAX - PS_TOTAL_SLOTS * 2u * PS_SECTOR || park->end < park->base ||
         park->end - park->base < PS_TOTAL_SLOTS * 2u * PS_SECTOR || !fence(r) ||
-        fm1_mem_overlap(out, sizeof result, a, sizeof *a) ||
-        fm1_mem_overlap(out, sizeof result, o, sizeof *o) ||
-        fm1_mem_overlap(out, sizeof result, park, sizeof *park) ||
-        fm1_mem_overlap(out, sizeof result, a->sector, cap) ||
+        fm1_mem_overlap(out, count * sizeof *result, a, sizeof *a) ||
+        fm1_mem_overlap(out, count * sizeof *result, o, sizeof *o) ||
+        fm1_mem_overlap(out, count * sizeof *result, park, sizeof *park) ||
+        fm1_mem_overlap(out, count * sizeof *result, a->sector, cap) ||
         fm1_mem_overlap(a->sector, 256, r, sizeof *r) ||
         fm1_mem_overlap(a->sector, 256, a, sizeof *a) ||
         fm1_mem_overlap(a->sector, 256, o, sizeof *o) ||
@@ -1121,8 +1182,8 @@ int fm1_fixed_runtime_list(fm1_fixed_runtime *r, uint32_t first,
         rc = PFS_INVALID;
         goto list_done;
     }
-    memset(result, 0, sizeof result);
-    for (i = 0; i < FM1_PROJECT_LIST_PAGE; i++) {
+    memset(result, 0, count * sizeof *result);
+    for (i = 0; i < count; i++) {
         uint32_t slot = first + i;
         int selected = -1;
         if (!list_inspect(r, slot, 0, &c[0], a->sector) ||
@@ -1156,8 +1217,15 @@ list_done:
     }
     r->bridge.busy = 0;
     if (rc == PFS_OK)
-        memcpy(out, result, sizeof result);
+        memcpy(out, result, count * sizeof *result);
     return rc;
+}
+int fm1_fixed_runtime_preview(fm1_fixed_runtime *r, uint32_t slot, fm1_project_list_entry *out) {
+    return list_range(r, slot, 1u, out);
+}
+int fm1_fixed_runtime_list(fm1_fixed_runtime *r, uint32_t first,
+                           fm1_project_list_entry out[FM1_PROJECT_LIST_PAGE]) {
+    return list_range(r, first, FM1_PROJECT_LIST_PAGE, out);
 }
 
 #if (defined(FM1_PAIR_STREAM_HOST_TEST) && FM1_PAIR_STREAM_HOST_TEST && !defined(FM1_DEVICE)) ||   \

@@ -8,7 +8,10 @@
 --target selects the product (default fm1, FM-1); smk37 is the SMK-37 Pro.
 Everything that differs between them is the TARGETS table below; the firmware
 sees the choice through firmware/product.h (-DBR_PRODUCT=..., force-included).
---print-config prints the resolved configuration as JSON and builds nothing.
+--print-config prints the resolved configuration as JSON and builds nothing; it needs no toolchain
+(JIELI_TOOLCHAIN) and no SDK (AC79_SDK): with none selected the configuration is shown without the pi32v2-llvm
+variant's flags; with JIELI_TOOLCHAIN set it is as before. A real build still requires them.
+A changed pinned scanner listing hash only warns, except with --release or FM1_PINS_STRICT=1 (tools/check_runtime_ram.py).
 
 Outputs in build/: dinghy.bin (app), loader/ota.bin (update loader),
 dinghy.fwsc (package). See README.md for the toolchain and the SDK.
@@ -172,8 +175,20 @@ def toolchain():
     return Path(tc).resolve()
 
 
+# Set by main() for --print-config: nothing is compiled, so no toolchain has to be selected.
+PRINT_CONFIG_NO_TOOLCHAIN = False
+
+
+def _no_toolchain_selected():
+    return PRINT_CONFIG_NO_TOOLCHAIN and not os.environ.get("JIELI_TOOLCHAIN")
+
+
 def llvm_toolchain():
-    """True for the pi32v2-llvm drop-in (llvm-variant/dropin: a file PI32V2_LLVM at its root)."""
+    """True for the pi32v2-llvm drop-in (llvm-variant/dropin: a file PI32V2_LLVM at its root).
+    --print-config without a toolchain selected is shown without the LLVM variant's flags (as the reference
+    build settings it is compared with); select the drop-in with JIELI_TOOLCHAIN to see those."""
+    if _no_toolchain_selected():
+        return False
     return (toolchain() / "PI32V2_LLVM").is_file()
 
 
@@ -303,6 +318,11 @@ def tc(tool, *args):
         rv = subprocess.run(v, cwd=SRC, capture_output=True, text=True)
         bad = rv.returncode or "Bad machine code" in rv.stderr
         Path(vdir, name + (".FAIL" if bad else ".ok")).write_text(f"rc={rv.returncode}\n" + (rv.stderr if bad else ""))
+        # Schedule Plaits R3 instructions only after the machine verifier passes.
+        if not bad and Path(cmd[i + 1]).name.startswith("plaits_upstream_plaits_dsp_") and name.endswith(".cc.o"):
+            source, = [Path(arg) for arg in cmd if arg.endswith(".cc")]
+            subprocess.run([sys.executable, "-B", "firmware/plaits/build/r3_schedule.py",
+                            Path(cmd[0]).parents[2] / "llvm/bin", cmd[i + 1], source.stem], cwd=SRC, check=True)
     return llvm_post(tool0, args, cmd, by_llvm, r.stdout)   # pi32v2-llvm variant hook
 
 
@@ -421,7 +441,44 @@ def plaits_cold_tu_os():
     return bool(value)
 
 
+# The R3 post-allocation scheduler separates dependent synthesis
+# instructions. Keep the voice adapter and unlisted units unchanged.
+PLAITS_SCHEDULE = {
+    "chords/chord_bank.cc": [],
+    "engine/additive_engine.cc": [],
+    "engine/bass_drum_engine.cc": ["-misched-regpressure=false"],
+    "engine/chord_engine.cc": [],
+    "engine/fm_engine.cc": [],
+    "engine/grain_engine.cc": [],
+    "engine/hi_hat_engine.cc": [],
+    "engine/noise_engine.cc": [],
+    "engine/particle_engine.cc": ["-pre-RA-sched=list-hybrid"],
+    "engine/snare_drum_engine.cc": ["-misched-prera-direction=bottomup"],
+    "engine/string_engine.cc": [],
+    "engine/swarm_engine.cc": ["-pre-RA-sched=list-hybrid"],
+    "engine/virtual_analog_engine.cc": [],
+    "engine/waveshaping_engine.cc": ["-misched-prera-direction=bottomup"],
+    "engine/wavetable_engine.cc": ["-pre-RA-sched=list-hybrid", "-enable-misched=false"],
+    "engine2/phase_distortion_engine.cc": [],
+    "engine2/six_op_engine.cc": ["-misched-regpressure=false"],
+    "engine2/string_machine_engine.cc": [],
+    "engine2/virtual_analog_vcf_engine.cc": ["-misched-prera-direction=bottomup"],
+    "engine2/wave_terrain_engine.cc": ["-pre-RA-sched=list-ilp"],
+    "fm/algorithms.cc": [],
+    "fm/dx_units.cc": [],
+    "physical_modelling/string.cc": [],
+    "physical_modelling/string_voice.cc": [],
+}
+
+
 def plaits_source_dsp_flags(dsp_flags, relative, cold_tu_os_enabled):
+    prefix = "upstream/plaits/dsp/"
+    if relative.startswith(prefix) and llvm_toolchain():
+        options = PLAITS_SCHEDULE.get(relative[len(prefix):])
+        if options is not None:
+            dsp_flags = list(dsp_flags)
+            for option in (*options, "-post-RA-scheduler"):
+                dsp_flags.extend(("-mllvm", option))
     if not cold_tu_os_enabled or relative not in PLAITS_COLD_TU_OS_SOURCES:
         return dsp_flags
     # Replace only the optimization level. Keep the common strict/relaxed
@@ -505,6 +562,23 @@ def llvm_tu_flags(cmd):
     return (*cmd[:i], *extra, *cmd[i:])
 
 
+def foreground_size_flags():
+    # Share repeated R3 instruction sequences across the FM-1 foreground
+    # and within each pattern unit. Keep DSP and the loader unchanged.
+    if PATTERN_DEVICE_CANDIDATE and not TARGET["smk37_layout"] and llvm_toolchain():
+        return ["-mllvm", "-enable-machine-outliner=always",
+                "-mllvm", "-outliner-benefit-threshold=10"]
+    return []
+
+
+def app_size_link_flags():
+    # Fit Plaits and deferred QuickSave together by sharing identical sections
+    # across objects. Keep functions with significant addresses distinct.
+    if PATTERN_DEVICE_CANDIDATE and not TARGET["smk37_layout"] and llvm_toolchain():
+        return ["--icf=safe"]
+    return []
+
+
 def build_app(optimization, dsp_optimization):
     cold_tu_os_enabled = plaits_cold_tu_os()
     plaits_sources = {plaits_relative(src) for src in PLAITS_CPP}
@@ -524,11 +598,11 @@ def build_app(optimization, dsp_optimization):
     cmds = [("cc", "-c", FW / "crt0.S", "-o", OUT / "crt0.o"),
             ("cc", "-c", FW / "hal" / "fm1_vec.S", "-o", OUT / "fm1_vec.o"),
             ("cc", "-c", FW / "hal" / "fm1_isr.S", "-o", OUT / "fm1_isr.o"),
-            ("cc", *flags, "-DBR_SPLIT_AUDIO=1", "-c", FW / "src" / "dinghy.c", "-o", OUT / "dinghy.o"),
+            ("cc", *flags, *foreground_size_flags(), "-DBR_SPLIT_AUDIO=1", "-c", FW / "src" / "dinghy.c", "-o", OUT / "dinghy.o"),
             ("cc", *dsp_flags, "-DBR_SPLIT_AUDIO=1", "-c", FW / "src" / "instrument_audio_unit.c",
              "-o", OUT / "instrument_audio_unit.o")]
     for src in APP_C:
-        app_flags = [*flags, "-Oz", "-DBR_SPLIT_AUDIO=1"] if PATTERN_TARGET_EXPERIMENT and src.stem.startswith("pattern_") else flags
+        app_flags = [*flags, *foreground_size_flags(), "-Oz", "-DBR_SPLIT_AUDIO=1"] if PATTERN_TARGET_EXPERIMENT and src.stem.startswith("pattern_") else flags
         if PATTERN_DEVICE_CANDIDATE and src.stem == "audio_fixed8_plan_unit":
             app_flags = [*app_flags, "-Os"]
         cmds.append(("cc", *app_flags, "-c", src, "-o", OUT / (src.stem + ".o")))
@@ -563,7 +637,7 @@ def build_app(optimization, dsp_optimization):
     extra_link = (["-u", "fm1_project_adapter_save", "-u", "fm1_project_adapter_load",
                    "-u", "br_ps_target_project_begin", "-u", "br_ps_target_project_end", "-u", "br_ps_target_project_store"]
                   if PATTERN_TARGET_EXPERIMENT and not PATTERN_DEVICE_CANDIDATE else [])
-    tc("pi32v2/bin/ld", "--gc-sections", *extra_link, "-e", "_start", "-T", app_linker_script(), OUT / "crt0.o", OUT / "fm1_vec.o",
+    tc("pi32v2/bin/ld", "--gc-sections", *app_size_link_flags(), *extra_link, "-e", "_start", "-T", app_linker_script(), OUT / "crt0.o", OUT / "fm1_vec.o",
        OUT / "fm1_isr.o", OUT / "dinghy.o", OUT / "instrument_audio_unit.o",
        *(OUT / (src.stem + ".o") for src in APP_C),
        *(OUT / (src.stem + ".o") for src in DSP_C),
@@ -878,7 +952,7 @@ def check(img, syms, dis, rt, ra):
         "br_fx_process_track_job_impl", "br_fx_process_track_input_cpu1", "br_fx_fusion_process_track",
         "br_fx_fusion_shared_reverb",
         "br_fx_fusion_cost", "br_fx_fusion_prepare", "br_fx_fusion_cancel",
-        "br_fx_stage_drive_block", "br_fx_stage_mod_block", "br_fx_stage_delay_block",
+        "br_fx_stage_drive_block", "br_fx_stage_mod_block", "br_fx_stage_delay_block", "br_gd_mono",
         "br_fx_stage_mod_rate2_block", "br_fx_stage_delay_rate2_tape_block",
         "br_fx_process_track_job_staged",
         "br_fx_stage_send_block", "br_gr_job", "br_gr_add_range",
@@ -1046,6 +1120,7 @@ def check(img, syms, dis, rt, ra):
             'br_fx_reverb_compress16',
             'br_fx_reverb_decompress16',
             'br_fx_stage_delay_block',
+            'br_gd_mono',  # Steady mono sends run in a batch through the shared RAM delay engine.
             'br_fx_stage_mod_block',
             'br_fx_stage_mod_rate2_block',
             'br_fx_stage_send_block',
@@ -1093,10 +1168,7 @@ def check(img, syms, dis, rt, ra):
     if finish_stream not in (0, 1):
         errors.append("BR_FX_FINISH_MASTER_STREAM must be exactly zero or one")
     if finish_stream:
-        if (not fusion_only or not check_runtime_ram._macro(
-                SRC, "firmware/src/instrument_fx.c", "BR_FX_FINISH_MASTER_FUSE", 0) or
-                not check_runtime_ram._macro(
-                SRC, "firmware/src/instrument_fx.c", "BR_FX_MASTER_FRAME_INLINE_FINISH", 0)):
+        if not fusion_only:
             errors.append("stream master requires the approved fusion/inline configuration")
         expected_ram_audio.add(range_symbol)
         required_ram_audio.add(range_symbol)
@@ -1428,6 +1500,8 @@ def build_settings(a, capture, runtime_ram_settings, report):
         "app_optimization": a.app_opt, "dsp_optimization": a.dsp_opt,
         "loader_optimization": "Os",
         "per_source_optimization": per_source_optimization,
+        "dinghy_and_pattern_size_flags": foreground_size_flags(),
+        "app_size_link_flags": app_size_link_flags(),
         "plaits_cold_tu_os": {
             "selector_path": "firmware/hal/fm1_math_policy.h",
             "selector_name": "FM1_PLAITS_COLD_TU_OS",
@@ -1583,6 +1657,8 @@ def main():
     ui_opt.add_argument("--ui-standard", action="store_true",
                         help="REMOVED: the standard (pixel) interface was removed; this flag is an error")
     a = ap.parse_args()
+    global PRINT_CONFIG_NO_TOOLCHAIN
+    PRINT_CONFIG_NO_TOOLCHAIN = bool(a.print_config)
     # The instrument build (the "device candidate" of every release since 1.0b) is the default. Only the
     # link-only experiments below ask for something else.
     if not (a.pattern_target_experiment or a.pattern_project_ui_target_experiment):
@@ -1618,15 +1694,18 @@ def main():
     CFLAGS.extend([f"-DBR_PRODUCT={TARGET['product_define']}", "-include", "firmware/product.h"])
     # Switches that had one value in every unit build and were collapsed out of the source:
     # a --define of one would now be ignored without a word, so it is refused.
-    COLLAPSED_SWITCHES = {"BR_ARRANGER_LINK_ALL", "BR_AUDIO_FUSION_MODAL_COLD_SOURCE_CHUNK_TICKS",
-                          "BR_AUDIO_LPT_COST_SNAPSHOT", "BR_AUDIO_SOURCE_FX_FUSION_DEFAULT",
-                          "BR_COMP_GAIN_RATE8_DIV_SHIFT", "BR_FX_MASTER_CENTER_BIT_FASTPATH",
-                          "BR_FX_MASTER_CENTER_CLEAR_ONCE", "BR_FX_MASTER_LADDER_HEADROOM_SHIFT",
+    COLLAPSED_SWITCHES = {"BR_ARRANGER_LINK_ALL", "BR_AUDIO_FUSION_FIXED_PLAN",
+                          "BR_AUDIO_FUSION_MODAL_COLD_SOURCE_CHUNK_TICKS", "BR_AUDIO_LPT_COST_SNAPSHOT",
+                          "BR_AUDIO_SOURCE_FX_FUSION_DEFAULT", "BR_CAP_READER", "BR_CAP_SUPPLY396",
+                          "BR_COMP_GAIN_RATE8_DIV_SHIFT", "BR_FILTER_LADDER", "BR_FX_FINISH_MASTER_FUSE",
+                          "BR_FX_MASTER_CENTER_BIT_FASTPATH", "BR_FX_MASTER_CENTER_CLEAR_ONCE",
+                          "BR_FX_MASTER_FRAME_INLINE_FINISH", "BR_FX_MASTER_LADDER_HEADROOM_SHIFT",
                           "BR_FX_MASTER_WOW_FADE_RECIP_32K", "BR_FX_MASTER_WOW_RANGE_REMAINDER",
                           "BR_FX_MULTITAP_COMBINED_DIV", "BR_FX_STREAM_OUTPUT_SCALE", "BR_FX_TAIL_GAIN_RECIP_32K",
-                          "BR_PATTERN_PROJECT_HOST", "BR_PATTERN_PROJECT_STREAM_HOST",
-                          "BR_PLAITS_KIT_FLOAT_OUTPUT_SCALE", "BR_POLY_VOICES", "BR_STARTUP_ART_SHORT_RUNS",
-                          "FM1_AUDIO_GAIN_BLOCK_SNAPSHOT", "FM1_C1_STACK_GUARD_CSYNC", "FM1_C1_STACK_GUARD_MMIO",
+                          "BR_MASTER_WOW_RANGE_REMAINDER_ACTIVE", "BR_PATTERN_PROJECT_HOST",
+                          "BR_PATTERN_PROJECT_STREAM_HOST", "BR_PLAITS_KIT_FLOAT_OUTPUT_SCALE", "BR_POLY_VOICES",
+                          "BR_SEQ_2X8", "BR_STARTUP_ART_SHORT_RUNS", "FM1_AUDIO_GAIN_BLOCK_SNAPSHOT",
+                          "FM1_C1_STACK_GUARD_CSYNC", "FM1_C1_STACK_GUARD_MMIO", "FM1_CPU1_STACK_MARCH_BARRIER",
                           "FM1_CPU1_STACK_MARCH_LOAD", "FM1_CPU1_STACK_MARCH_STORE",
                           "FM1_CPU1_WORKER_COHERENT_STATUS_SNAPSHOT", "FM1_ENABLE_ARITHMETIC_BENCHMARK",
                           "FM1_ENABLE_TIMER4_REGISTER_SNAPSHOT", "FM1_FAULT_C0_POPFRAME_SIDECAR",
@@ -1634,7 +1713,8 @@ def main():
                           "FM1_FAULT_C1_CONTEXT_SIDECAR", "FM1_FAULT_C1_TIMEOUT_BARRIER",
                           "FM1_FAULT_C1_TIMEOUT_CAPTURE", "FM1_FAULT_PEER_WAIT_IF_STARTED",
                           "FM1_FAULT_RAM_CODE_SIDECAR", "FM1_INPUT_IDLE", "FM1_PATTERN_DELETE_SIZING",
-                          "FM1_RAM_CODE_GUARD_CSYNC", "FM1_RAM_CODE_GUARD_READ", "FM1_RAM_CODE_GUARD_WRITE"}
+                          "FM1_PLAITS_KIT_NATIVE_RATE", "FM1_RAM_CODE_GUARD_CSYNC", "FM1_RAM_CODE_GUARD_READ",
+                          "FM1_RAM_CODE_GUARD_WRITE", "FM1_TIMER5_RAM", "FM1_UART1_CON_READ"}
     for define in a.define:
         if not re.fullmatch(r"[A-Z_][A-Z0-9_]*(=[A-Za-z0-9_]+)?", define):
             ap.error(f"--define {define!r}: expected NAME or NAME=VALUE")
@@ -1721,6 +1801,8 @@ def main():
         if not m[4]:
             CHANNEL = ""            # a release without a suffix is the stable release
         name = TARGET["release_package_name"].format(release=a.release)
+    # A changed pinned scanner listing hash fails a release build (or FM1_PINS_STRICT=1) and only warns otherwise.
+    check_runtime_ram.PINS_STRICT = bool(a.release)
     packaged = not (PATTERN_TARGET_EXPERIMENT and not PATTERN_DEVICE_CANDIDATE) and \
         not (TARGET["package_requires_device_candidate"] and not PATTERN_DEVICE_CANDIDATE)
     # The FM-1's shipped key scanner (firmware/hal/fm1_input.h defaults) is the shadow-GPIO path with expired

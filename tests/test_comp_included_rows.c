@@ -50,11 +50,7 @@ int main(void) {
             }
         }
         for (unsigned i = 0; i < BR_BLOCK * 2u; ++i) out[i] = (int32_t)(random32() % 201u) - 100;
-        br_fx_finish_block(bus, out, n, !br_comp_bypassed()
-#if BR_FX_MASTER_FRAME_INLINE_FINISH
-                           , 0u
-#endif
-                           );
+        br_fx_finish_block(bus, out, n, !br_comp_bypassed(), 0u);
         for (unsigned i = 0; i < BR_BLOCK * 2u; ++i) word((uint32_t)out[i]);
         compressor_state();
     }

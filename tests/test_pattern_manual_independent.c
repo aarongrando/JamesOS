@@ -139,7 +139,16 @@ int br_pattern_bank_prepare(br_pattern_bank *b, unsigned target,
 static uint8_t owner_arena[20000], owner_codec[9000];
 static br_pattern_snapshot owner_live,owner_work,owner_clip;
 static int owner_quiet(void *ctx) { (void)ctx; return !br_playing && br_diagnostic_restore_in_progress; }
-static void ui_tick(void) { ++fm1_ms; br_app_tick(); }
+static void ui_tick(void)
+{
+    ++fm1_ms;
+    /* The host UI accepts MIDI transport only in CLOCK/PLAY mode. Feed
+     * queued Stop and Continue through that path while the render fixture
+     * still drives bar boundaries with its internal clock. */
+    br_midi_clock_enabled = mq_r != mq_w;
+    br_app_tick();
+    br_midi_clock_enabled = 0u;
+}
 static void note_down(unsigned k) { fm1_in.notes|=1u<<k; host_note_pressed|=1u<<k; ui_tick(); }
 static void note_up(unsigned k) { fm1_in.notes&=~(1u<<k); ui_tick(); }
 static void button_down(unsigned b) { fm1_in.buttons|=1u<<b; host_pressed|=1u<<b; ui_tick(); }
@@ -171,7 +180,7 @@ int main(void) {
     /* An old-pattern delayed micro-event may not leak across the switch. */
     br_micro_schedule(1u, 0u, 0u, BR_BLOCK * 10u, 0u);
     force_internal_bar(); assert(br_pattern_irq_edits_blocked());
-    for (unsigned i=0; i<BR_SEQ_EVENT_SLOTS; ++i) assert(!br_micro_event[1][i].active);
+    assert(!br_micro_active[1]);
     /* The target's negative first-step offset clamps to its new start. */
     assert(br_seq_note[0]==50);
     ui_tick(); assert(!br_step_active(0,1,0,0)); assert(br_seq_synth_micro[0][1]==-3);

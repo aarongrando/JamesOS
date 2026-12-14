@@ -69,7 +69,6 @@
 #define BR_CAP_WHEELS     BR_PRODUCT_SMK37   /* pitch bend and mod wheel */
 #define BR_CAP_VELOCITY   BR_PRODUCT_SMK37   /* velocity-sensing keys */
 #define BR_CAP_DIN_MIDI   BR_PRODUCT_FM1     /* UART (DIN) MIDI */
-#define BR_CAP_SUPPLY396  1                  /* 396 MHz supply step at boot (vendor360); SMK-37: only from the qualified 396 entry state */
 
 /* ---- what every instrument build has ----
  * These were build options passed on the command line for each release (several under names ending in
@@ -98,7 +97,7 @@
 #define BR_FX_GLOBAL_DELAY 1   /* one delay shared by all tracks, with a send per track */
 #endif
 #ifndef BR_FX_METER_SCAN_SPECIALIZE
-#define BR_FX_METER_SCAN_SPECIALIZE 0
+#define BR_FX_METER_SCAN_SPECIALIZE 1
 #endif
 #ifndef BR_FX_GR_FIXED_ROWS
 #define BR_FX_GR_FIXED_ROWS 1
@@ -153,14 +152,10 @@
 #define BR_POLY_SCHEDULER 1    /* fixed, as above */
 #endif
 
-/* ---- screen reader adapter (firmware/src/instrument_reader.h, docs/SCREEN-READER.md) ----
- * Default on for both products. -DBR_CAP_READER=0 leaves it out completely: every line of it
- * (and of its hooks in dinghy.c and platform.c) is inside #if BR_CAP_READER. */
-#ifndef BR_CAP_READER
-#define BR_CAP_READER 1
-#endif
-#if BR_CAP_READER != 0 && BR_CAP_READER != 1
-#error "BR_CAP_READER must be 0 or 1"
+/* The screen reader adapter (firmware/src/instrument_reader.h, docs/SCREEN-READER.md) is part of
+ * every build of both products; the switch that left it out was removed. */
+#ifdef BR_CAP_READER
+#error "the screen reader is part of every build; do not define BR_CAP_READER"
 #endif
 
 /* BR_POLY_SUPPORT: always 1. JamesOS no longer tests it; the Plaits package (firmware/plaits) still does,

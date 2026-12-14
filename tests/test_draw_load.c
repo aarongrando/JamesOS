@@ -3,7 +3,10 @@
  * millisecond with audio as the ISR would render it; input goes in as tests/host.c injects it. */
 #define DINGHY_HOST 1
 #define UI_REFRESH_TEST_COUNTERS 1
+#define UI_TEST_LCD_DMA 1
 #define UI_HOME_DOT_WATCH 1
+static unsigned draw_load_busy(void);
+#define BR_LCD_PENDING() draw_load_busy()
 /* The pass time bound (BR_PASS_TICKS) in play: every question a region asks costs 0.7 ms of a made-up clock,
  * so a pass ends after a few regions and frames are cut at many more places than bytes alone would cut them. */
 static unsigned draw_load_clock;
@@ -114,10 +117,537 @@ static void scene(uint32_t page, uint32_t screen, uint32_t part)
     run_ms(800);
 }
 
+/* The second canvas is skipped. The third still must not clobber the
+ * first, and a full-size canvas must wait if it would overlap. */
+static void dma_reuse(void)
+{
+    cv_begin(60, 62, C_WHITE);
+    cv_submit(0, 0, 0, cv_h);
+    cv_begin(60, 62, C_BLACK);
+    cv_begin(240, 10, BR_DIM);
+    CHECK(host_lcd_count, "two small canvases unnecessarily waited for DMA");
+    cv_submit(0, 0, 0, cv_h);
+    cv_begin(240, 40, C_WHITE);
+    CHECK(!host_lcd_count, "full-size canvas reused active DMA memory");
+    CHECK(host_lcd_overlap, "no overlapped transfers");
+    cv_submit(0, 0, 0, 4);
+    cv_held = 1;
+    CHECK(!cv_idle_scratch(3584) && cv_held && host_lcd_count,
+          "storage borrowed a canvas with rows still to send");
+    cv_send_held(1);
+    CHECK(!cv_idle_scratch(sizeof cv_store + 1), "oversized loan");
+    uint8_t *bytes = cv_idle_scratch(3584);
+    CHECK(bytes && !host_lcd_count && !cv_dma_end, "storage reused active DMA bytes");
+    memset(bytes, 0x5a, 3584);
+    cv_begin(240, 40, C_WHITE);
+    for (unsigned i=0;i<240*40;i++)
+        CHECK(cv_px[i]==0xffff, "storage bytes leaked onto screen");
+}
+
+static void blank_art(void) {}
+#if BR_PRODUCT_FM1
+/* An event can land after the band was drawn, while its predecessor
+ * still owns the wire. The simulated transfer completes on poll three
+ * unless an event arrives or mode 4 simulates a stalled SPI. */
+static unsigned dma_mode, dma_polls;
+static unsigned draw_load_busy(void)
+{
+    if (!dma_mode || !host_lcd_count) return 0;
+    if (++dma_polls == 2u) {
+        if (dma_mode == 2u) host_note_pressed = 1u;
+        if (dma_mode == 3u) ++mq_w;
+    }
+    return dma_mode == 4u || dma_polls < 3u;
+}
+static void input_during_dma(void)
+{
+    for (unsigned mode = 1u; mode <= 4u; ++mode) {
+        uint32_t interrupt = mode == 2u || mode == 3u;
+        uint32_t rows = interrupt ? 62u : 10u;
+        cv_begin(60, 10, C_BLACK);
+        cv_submit(0, 0, 0, cv_h);
+        cv_begin(60, rows, C_WHITE);
+        ui_test_lcd_pixel_bytes = ui_test_lcd_blits = 0;
+        br_pass.on = br_pass.drawn = 1u;
+        br_pass.sent = 1200u; br_pass.more = 0u; br_pass.t0 = BR_DRAW_NOW();
+        dma_mode = mode; dma_polls = 0;
+        br_canvas_send(0, 10);
+        dma_mode = 0;
+        br_pass.on = 0u; br_pass.sent = 0u;
+        if (!interrupt) {
+            CHECK(dma_polls == (mode == 1u ? 3u : BR_LCD_POLL_LIMIT) && !cv_held && !br_pass.more,
+                  "DMA wait %u did not return to the driver", mode);
+        } else {
+            CHECK(dma_polls == 2u && br_pass.more && cv_held == rows &&
+                  !ui_test_lcd_blits, "DMA wait %u failed to yield", mode);
+            CHECK(!cv_idle_scratch(3584) && host_lcd_count == 600u, "held strip lent to storage");
+            CHECK(mode != 2u || host_note_pressed, "note consumed in renderer");
+            CHECK(mode != 3u || mq_w != mq_r, "MIDI consumed in renderer");
+            host_note_pressed = 0; mq_w = mq_r;
+            CHECK(br_draw_pass_with(blank_art) && cv_held == 2u &&
+                  ui_test_lcd_pixel_bytes == BR_PASS_BYTES, "held strip crossed pass limit");
+            CHECK(!br_draw_pass_with(blank_art) && !cv_held, "held rows did not drain");
+        }
+        lcd_sync();
+        CHECK(ui_test_lcd_pixel_bytes == rows * 120u && ui_test_lcd_blits == (interrupt ? 2u : 1u),
+              "lost or repeated transfer in mode %u", mode);
+        for (uint32_t y = 10u; y < 10u + rows; ++y)
+            CHECK(fb[y * 240u] == C_WHITE && fb[y * 240u + 59u] == C_WHITE, "lost row %u", y);
+    }
+}
+#endif
+
+/* Two consecutive animation updates must not restore the old checksum.
+ * The next full band with the old artwork has to overwrite the mark. */
+static void repeated_marks(void)
+{
+    br_anim_t a;
+    uint32_t crc[BR_CARD_BANDS] = {0};
+    void (*saved)(void) = br_art;
+    br_art = blank_art;
+    memset(&a, 0xff, sizeof a);
+    cv_begin(60, 10, C_WHITE);
+    br_crc_blit(60, 116, &crc[4]);
+    lcd_sync();
+    uint16_t base = fb[116u * 240u + 106u];
+    for (unsigned i = 0; i < 2; ++i) {
+        a.dirty[0][0] = 46; a.dirty[0][2] = 47;
+        a.dirty[0][1] = 42; a.dirty[0][3] = 43;
+        CHECK(br_anim_paint(&a, 60, 74, crc, BR_CARD_BANDS), "missing mark");
+    }
+    lcd_sync();
+    CHECK(fb[116u * 240u + 106u] != base, "mark did not change the artwork");
+    cv_begin(60, 10, C_WHITE);
+    br_crc_blit(60, 116, &crc[4]);
+    lcd_sync();
+    CHECK(fb[116u * 240u + 106u] == base, "even mark count left stale artwork");
+    br_art = saved;
+}
+
+#if BR_PRODUCT_FM1 && BR_PIXEL_ICONS
+/* The two-column shortcut must follow the pen's exact tie rule in both
+ * directions, including lines clipped at either edge of the canvas. */
+static void adjacent_columns(void)
+{
+    for (int32_t a = -1; a <= 30; ++a) for (int32_t b = -1; b <= 30; ++b) {
+        cv_begin(4, 60, C_BLACK);
+        pa_pen_begin(BR_ACC); pa_pen_line(0, a, 1, b); pa_pen_end();
+        memcpy(shot, cv_px, 240u * sizeof *shot);
+        cv_begin(4, 60, C_BLACK);
+        pa_line(0, 2 * a, 2, 2 * b, BR_ACC);
+        CHECK(!memcmp(shot, cv_px, 240u * sizeof *shot), "column join from %d to %d", a, b);
+    }
+}
+
+/* Returning to the same tempo at a different beat must not also paint a
+ * stale metronome mark on top of the six freshly drawn picture bands. */
+static void metronome_return(void)
+{
+    uint32_t old[2] = {0};
+    uint8_t next[2] = {0};
+    br_ui.part = 0;
+    for (uint32_t i = 0; i < 3u; ++i) {
+        br_ui.page = i == 1u ? BR_PAGE_HOME : BR_PAGE_MIX;
+        br_ui.screen[br_ui.page] = i == 1u ? 0u : 2u;
+        br_ui_accent = i == 1u ? br_track_color(0) : BR_GLOBAL_ACC;
+        br_control_t c = br_control(0);
+        memset(br_band_crc, 0, sizeof br_band_crc);
+        ui_test_lcd_pixel_bytes = 0;
+        br_draw_control(0, &c, br_control_widget(0, &c), "", i == 1u ? 0u : 1u + i * 4u,
+                        0, old, next, br_ui.page, 1u);
+        CHECK(ui_test_lcd_pixel_bytes == 7200u, "tempo return %u: %llu bytes", i,
+              (unsigned long long)ui_test_lcd_pixel_bytes);
+    }
+}
+
+/* A target can take the place of its matching HOME card. Sharing the
+ * still picture must cost no writes. A phase jump then repaints only
+ * marks, and must leave the same pixels as a fresh draw of the card. */
+static void moving_target(uint32_t k)
+{
+    uint32_t bars = k == 1u, page = bars ? BR_PAGE_ENV : BR_PAGE_LFO;
+    uint32_t kind = bars ? BR_WIDGET_HARMONICS : BR_WIDGET_COLOR;
+    uint32_t first = (BR_PARAM_STANDARD_BODY_Y + BR_PARAM_ICON_Y) * 240u + k * 60u;
+    uint32_t old[2] = {0};
+    uint8_t next[2] = {0};
+    br_ui.part = 0;
+    br_ui_accent = br_track_color(0);
+    br_ui.screen[BR_PAGE_HOME] = 0;
+    br_ui.screen[page] = bars ? 2u : 0u;
+    if (bars) br_part[0].mod.target = BR_TARGET_HARMONICS;
+    else br_part[0].mod.lfo[0].target = BR_TARGET_COLOR;
+    for (uint32_t q = 0; q < 128u; ++q) {
+        if (bars) br_part[0].sound.plaits_harmonics = q;
+        else br_part[0].sound.color = q;
+        br_ui.page = BR_PAGE_HOME;
+        br_control_t c = br_control(k);
+        CHECK(br_control_widget(k, &c) == kind, "HOME widget %u unavailable", k);
+        br_draw_control(k, &c, kind, "", 0, 0, old, next, 1000u + q, 1u);
+        br_ui.page = page;
+        c = br_control(k);
+        CHECK(br_control_widget(k, &c) == kind, "target %u unavailable", k);
+        for (uint32_t step = 0; step < 128u; ++step) {
+            uint32_t phase = (step * 37u) & 127u;
+            ui_test_lcd_pixel_bytes = 0;
+            br_draw_control(k, &c, kind, "", phase, 0, old, next, 2000u + q, 1u);
+            if (!step) CHECK(!ui_test_lcd_pixel_bytes, "%s redundant transfer at %u", c.label, q);
+            for (uint32_t y = 0; y < 60u; ++y)
+                memcpy(shot + y * 60u, fb + first + y * 240u, 60u * sizeof *shot);
+            /* The raw widget has no light. Check every foreground pixel,
+             * then compare the entire clipped draw to the complete art. */
+            cv_begin(60, 60, BR_BACKGROUND);
+            br_widget_draw(kind, 0, 0, 60, q, 0, 0, phase);
+            for (uint32_t i = 0; i < 3600u; ++i) {
+                if (cv_px[i] && shot[i] != swap16(cv_px[i])) {
+                    CHECK(0, "%s %u phase %u altered pixel %u", c.label, q, phase, i);
+                    return;
+                }
+            }
+            br_anim_t saved = br_anim[k];
+            uint32_t fresh[2] = {0};
+            uint8_t start[2] = {0};
+            uint32_t *crc = br_band_crc + k * BR_CARD_BANDS;
+            memset(crc, 0, BR_CARD_BANDS * sizeof *crc);
+            br_draw_control(k, &c, kind, "", phase, 0, fresh, start, 3000u + q, 1u);
+            br_anim[k] = saved;
+            for (uint32_t y = 0; y < 60u; ++y) {
+                if (memcmp(shot + y * 60u, fb + first + y * 240u, 60u * sizeof *shot)) {
+                    CHECK(0, "%s %u phase %u differs from full draw at row %u", c.label, q, phase, y);
+                    return;
+                }
+            }
+        }
+    }
+    lcd_sync();
+}
+
+/* The small marks in a control can occupy only one pixel of a cell.
+ * Leave all four pixels alone, even at the ends of a band. */
+static void protect_detail(void)
+{
+    static const unsigned offset[] = {0, 1, 60, 61};
+    for (uint32_t i = 0; i < 4; ++i) {
+        cv_begin(60, 10, C_BLACK);
+        cv_px[2] = cv_px[596] = swap16(C_WHITE);
+        cv_px[offset[i]] = cv_px[538 + offset[i]] = swap16(BR_DIM);
+        memcpy(shot, cv_px, 600u * sizeof *shot);
+        br_light_strips(0, 1);
+        for (uint32_t j = 0; j < 4; ++j) {
+            CHECK(shot[offset[j]] == cv_px[offset[j]], "left edge: %u/%u", i, j);
+            CHECK(shot[538 + offset[j]] == cv_px[538 + offset[j]], "right edge: %u/%u", i, j);
+        }
+        CHECK(cv_px[4], "missing light beside a highlight");
+    }
+}
+
+/* Exercise the regular card path outside HOME. A jump must restore the
+ * entire old mark, even in a different band. Compare with a clean draw. */
+static void control_light(void)
+{
+    static const uint8_t cases[][3] = {
+        {BR_PAGE_FX, BR_FX_DRIVE, 1}, {BR_PAGE_FX, BR_FX_MOD, 1},
+        {BR_PAGE_MIX, 2, 0}, {BR_PAGE_MIX, 3, 2}, {BR_PAGE_MIX, 6, 0},
+        {BR_PAGE_LFO, 0, 3}, {BR_PAGE_ROUTE, 0, 2}, {BR_PAGE_PATTERN, 0, 1}
+    };
+    br_ui.part = 0;
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        uint32_t page = cases[i][0], k = cases[i][2];
+        br_ui.page = page; br_ui.screen[page] = cases[i][1];
+        br_ui_accent = page == BR_PAGE_MIX ? BR_GLOBAL_ACC : br_track_color(0);
+        br_control_t c = br_control(k);
+        if (!c.label[0] || c.high <= c.low) {
+            CHECK(0, "missing control %u/%u/%u", page, cases[i][1], k);
+            continue;
+        }
+        c.value = c.low + (c.high - c.low) * 2 / 3;
+        uint32_t kind = br_control_widget(k, &c), first = 240u * (BR_PARAM_STANDARD_BODY_Y + BR_PARAM_ICON_Y) + 60u * k;
+        uint32_t q = (uint32_t)((c.value - c.low) * 127 / (c.high - c.low));
+        uint32_t variant = br_control_widget_variant(k, &c, kind), env[4] = {0};
+        br_param_env(k, &c, kind, env);
+        uint32_t old[2] = {0}, *crc = br_band_crc + k * BR_CARD_BANDS;
+        uint8_t next[2] = {0};
+        memset(crc, 0, BR_CARD_BANDS * sizeof *crc);
+        for (uint32_t step = 0; step < 16u; ++step) {
+            uint32_t phase = (step * 37u) & 127u, lit = 0, changed = 0;
+            br_draw_control(k, &c, kind, "", phase, 0, old, next, 4000u + i, 1u);
+            lcd_sync();
+            cv_begin(60, 60, BR_BACKGROUND);
+            br_widget_draw(kind, 0, 0, 60, q, variant, env, phase);
+            for (uint32_t j = 0; j < 3600u; ++j) {
+                shot[j] = fb[first + j / 60u * 240u + j % 60u];
+                if (cv_px[j]) changed += shot[j] != swap16(cv_px[j]);
+                else lit += shot[j] != C_BLACK;
+            }
+            CHECK(lit && !changed, "%s phase %u: %u altered, %u lit", c.label, phase, changed, lit);
+            br_anim_t saved = br_anim[k];
+            uint32_t fresh[2] = {0}, sums[BR_CARD_BANDS];
+            uint8_t start[2] = {0};
+            memcpy(sums, crc, sizeof sums); memset(crc, 0, sizeof sums);
+            br_draw_control(k, &c, kind, "", phase, 0, fresh, start, 5000u + i, 1u);
+            lcd_sync();
+            br_anim[k] = saved; memcpy(crc, sums, sizeof sums);
+            for (uint32_t y = 0; y < 60u; ++y)
+                CHECK(!memcmp(shot + y * 60u, fb + first + y * 240u, 60u * sizeof *shot),
+                      "%s phase %u differs from a complete draw in row %u", c.label, phase, y);
+        }
+    }
+}
+
+/* The split filter, envelope and compressor layouts bypass the
+ * regular control path. Look for the intended light in each icon area. */
+static void light_layouts(void)
+{
+    static const uint8_t cases[][7] = {
+        /* page, screen, left, top, width, height, palette */
+        {BR_PAGE_HOME, 1, 120, 86, 60, 60, 0},
+        {BR_PAGE_MIX, 1, 120, 86, 60, 60, BR_PARTS},
+        {BR_PAGE_MIX, 5, 180, 86, 60, 60, BR_PARTS},
+        {BR_PAGE_HOME, 1, 0, 86, 120, 62, 0},
+        {BR_PAGE_ENV, 0, 0, 86, 240, 62, 0},
+        {BR_PAGE_ENV, 1, 0, 86, 240, 62, 0},
+        {BR_PAGE_MIX, 1, 0, 86, 120, 62, BR_PARTS},
+        {BR_PAGE_MIX, 5, 0, 86, 180, 62, BR_PARTS}
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        const uint8_t *v = cases[i];
+        scene(v[0], v[1], 0);
+        lcd_sync();
+        uint32_t lit = 0;
+        for (uint32_t y = v[3]; y < v[3] + v[5]; ++y)
+            for (uint32_t x = v[2]; x < v[2] + v[4]; ++x)
+                lit += fb[240u * y + x] == br_card_hue[v[6]][1];
+        CHECK(lit >= 8u, "missing light on page %u screen %u", v[0], v[1]);
+    }
+    scene(BR_PAGE_HOME, 0, 0);
+}
+
+/* No light in the margins of the sequencer tiles, over the SOUNDS
+ * dial, or behind the header badges on a track-coloured surface. */
+static void clean_labels(void)
+{
+    unsigned dirty = 0;
+    scene(BR_PAGE_SEQ, 0, 0);
+    lcd_sync();
+    for (unsigned k = 0; k < 4; ++k)
+        for (unsigned y = 158; y < 190; ++y)
+            for (unsigned x = 0; x < 54; ++x)
+                if (x < 10 || x >= 44)
+                    dirty += fb[240 * y + 4 + 60 * k + x] != BR_BACKGROUND;
+    CHECK(!dirty, "light around sequencer tiles: %u pixels", dirty);
+
+    scene(BR_PAGE_SCALE, 0, 0);
+    lcd_sync();
+    dirty = 0;
+    for (unsigned y = 74; y < 90; ++y)
+        for (unsigned x = 4; x < 24; ++x)
+            for (unsigned j = 0; j < 3; ++j)
+                dirty += fb[240 * y + x] == br_card_hue[0][j];
+    CHECK(!dirty, "light behind SOUNDS dial: %u pixels", dirty);
+
+    for (unsigned p = 0; p < BR_PARTS; ++p) {
+        uint16_t bg = br_track_background(p);
+        cv_begin(68, 24, bg);
+        br_global_badge(6, 2);
+        br_draw_plaits_icon_at(BR_FIRST_PLAITS + 8 * (p % 3), 40, 2);
+        dirty = 0;
+        for (int y = 0; y < 24; ++y)
+            for (int x = 0; x < 68; ++x)
+                if (y < 2 || y >= 22 || x < 6 || (x >= 36 && x < 40) || x >= 60)
+                    dirty += hd_get(x, y) != bg;
+        CHECK(!dirty, "header %u: %u pixels outside badges", p, dirty);
+    }
+    scene(BR_PAGE_HOME, 0, 0);
+}
+
+/* A tempo tick repaints only the pendulum. Its box and the full 48-pixel
+ * header chunks must agree with a single draw on each track background. */
+static void header_crops(void)
+{
+    static const uint8_t spans[][2] = {
+        {0,48}, {48,48}, {96,48}, {144,48}, {192,48}, {196,16}, {198,11}
+    };
+    uint32_t phase = br_transport_phase, beat = br_global_beat;
+    for (unsigned p = 0; p < BR_PARTS; ++p) {
+        scene(p == 1 ? BR_PAGE_MIX : BR_PAGE_HOME, 0, p);
+        lcd_sync();
+        br_playing = 1;
+        for (unsigned i = 0; i < 32; ++i) {
+            br_transport_phase = (i & 15) * 8;
+            br_global_beat = i >> 4;
+            cv_begin(240, 24, br_track_background(p));
+            br_header_art();
+            memcpy(shot, cv_px, 240 * 24 * sizeof *shot);
+            for (unsigned j = 0; j < sizeof spans / sizeof *spans; ++j) {
+                unsigned x = spans[j][0], w = spans[j][1];
+                cv_begin(w, 24, br_track_background(p));
+                cv_ox = (int32_t)x;
+                br_header_art();
+                cv_ox = 0;
+                for (unsigned y = 0; y < 24; ++y)
+                    CHECK(!memcmp(cv_px + w * y, shot + 240 * y + x, w * sizeof *shot),
+                          "header %u phase %u changed in crop %u at row %u", p, i, x, y);
+            }
+        }
+        br_playing = 0;
+    }
+    br_transport_phase = phase; br_global_beat = beat;
+    scene(BR_PAGE_HOME, 0, 0);
+}
+
+/* Check the face independently of the ink. A raised rim, an inset
+ * highlight and a shaded base must all fit inside the original bounds. */
+static void raised_label(unsigned x, unsigned y, uint16_t face)
+{
+    unsigned dirty = 0;
+    for (unsigned j = 6; j < 24; ++j) {
+        const uint16_t *top = fb + 240 * y + x + j;
+        dirty += top[0] != hd_lighten(face, 120u) || top[240] != hd_lighten(face, 138u) ||
+                 top[19 * 240] != hd_darken(face, 120u);
+    }
+    CHECK(!dirty, "label rim at %u,%u: %u broken columns", x, y, dirty);
+}
+
+/* Compare against the strip itself, including the selected strip's gradient.
+ * All three sets of labels must leave the corners and margins intact. */
+static void strip_labels(void)
+{
+    for (unsigned drum = 0; drum < 2; ++drum) {
+        scene(drum ? BR_PAGE_ROUTE : BR_PAGE_MIX, drum ? 3 : 0, drum ? BR_DRUM_PART : 0);
+        lcd_sync();
+        for (unsigned k = 0; k < 4; ++k) {
+            cv_begin(54, 30, BR_BACKGROUND);
+            if (k == (drum ? br_ui.lane : br_ui.part)) hds_panel(0, 176);
+            raised_label(16 + 60 * k, 40, br_track_color(drum ? BR_DRUM_PART : k));
+            unsigned dirty = 0, ink = 0;
+            for (int y = 0; y < 30; ++y) {
+                for (int x = 0; x < 54; ++x) {
+                    uint16_t pixel = fb[(34 + y) * 240 + 4 + 60 * k + x];
+                    if (x < 12 || x >= 42 || y < 6 || y >= 26 ||
+                        ((x == 12 || x == 41) && (y <= 7 || y >= 24)))
+                        dirty += pixel != hd_get(x, y);
+                    else ink += pixel != hd_get(x, y);
+                }
+            }
+            CHECK(!dirty && ink > 400, "label %u/%u: %u stray pixels, %u ink", drum, k, dirty, ink);
+        }
+    }
+    scene(BR_PAGE_FX, BR_FX_SENDS, 0);
+    lcd_sync();
+    for (unsigned k = 0; k < 4; ++k) {
+        unsigned send = br_fx_send_of_knob(k);
+        cv_begin(54, 30, BR_BACKGROUND);
+        if (k == br_active_knob()) {
+            cv_oy = -146;
+            hds_panel(0, BR_FX_SEND_STRIP_H - 2);
+            cv_oy = 0;
+        }
+        uint16_t face = br_fx_send_global(send) ? BR_GLOBAL_ACC : br_track_color(0);
+        raised_label(16 + 60 * k, 188, face);
+        br_fx_icon(12, 6, send, face);
+        for (int y = 0; y < 30; ++y)
+            for (int x = 0; x < 54; ++x)
+                if (fb[(182 + y) * 240 + 4 + 60 * k + x] != hd_get(x, y)) {
+                    CHECK(0, "FX label %u changed at %d,%d", k, x, y);
+                    return;
+                }
+    }
+    scene(BR_PAGE_HOME, 0, 0);
+}
+
+/* A changing corner must update even at the end of a two-row tile.
+ * A fresh epoch must restore a whole column after a layout change. */
+static void curve_windows(void)
+{
+    const uint32_t edge[] = {0, 3, 4, 31, 55, 56, 59};
+    br_pass.epoch += 0x9e3779b9u;
+    for (uint32_t i = 0; i < 4; ++i) {
+        uint32_t start = 86u * 240u + i * 60u;
+        uint16_t pixels[60 * 62] = {0};
+        for (uint32_t step = 0; step <= 62u; ++step) {
+            if (step) pixels[(step - 1u) * 60u + edge[step % 7u]] = swap16(BR_GLOBAL_ACC);
+            cv_begin(60, 62, C_BLACK);
+            memcpy(cv_px, pixels, sizeof pixels);
+            ui_test_lcd_pixel_bytes = 0;
+            br_curve_blit(i);
+            lcd_sync();
+            CHECK(ui_test_lcd_pixel_bytes == (step ? (step > 60u ? 16u : 32u) : sizeof pixels),
+                  "curve %u step %u window %llu bytes", i, step, (unsigned long long)ui_test_lcd_pixel_bytes);
+            for (uint32_t y = 0; y < 62; ++y)
+                for (uint32_t x = 0; x < 60; ++x)
+                    if (fb[start + y * 240u + x] != swap16(pixels[y * 60u + x])) {
+                        CHECK(0, "curve %u step %u stale pixel at %u,%u", i, step, x, y);
+                        return;
+                    }
+        }
+        cv_begin(60, 62, C_BLACK);
+        memcpy(cv_px, pixels, sizeof pixels);
+        ui_test_lcd_pixel_bytes = 0;
+        br_curve_blit(i);
+        CHECK(!ui_test_lcd_pixel_bytes, "unchanged curve %u was resent", i);
+    }
+    br_pass.epoch += 0x9e3779b9u;
+}
+
+/* Compare the actual LCD bands with the original widget at every knob
+ * position. A lit band must never cost a write when the source held still. */
+static void sound_light(void)
+{
+    static uint16_t previous[60 * 60];
+    static uint8_t palette[65536];
+    const uint32_t y0 = BR_PARAM_STANDARD_BODY_Y + BR_PARAM_ICON_Y;
+    for (uint32_t p = 0; p <= BR_PARTS; ++p) {
+        memset(palette, 0, sizeof palette);
+        uint32_t tempo = p == BR_PARTS;
+        br_ui.part = tempo ? 0u : p;
+        br_ui.page = tempo ? BR_PAGE_MIX : BR_PAGE_HOME;
+        br_ui.screen[br_ui.page] = tempo ? 2u : 0u;
+        br_ui_accent = tempo ? BR_GLOBAL_ACC : br_track_color(p);
+        for (uint32_t k = 0; k < 4u; ++k) {
+            if (tempo && k != 1u) continue;
+            br_control_t c = br_control(k);
+            uint32_t kind = br_control_widget(k, &c), old[2] = {0};
+            uint8_t next[2] = {0};
+            memset(br_band_crc, 0, sizeof br_band_crc);
+            for (c.value = c.low; c.value <= c.high; ++c.value) {
+                uint32_t q = (uint32_t)((c.value - c.low) * 127 / (c.high - c.low));
+                uint32_t variant = br_control_widget_variant(k, &c, kind);
+                cv_begin(60, 134, BR_BACKGROUND);
+                br_widget_draw(kind, 0, BR_PARAM_ICON_Y, 60, q, variant, 0, 0);
+                memcpy(shot, cv_px + 60u * BR_PARAM_ICON_Y, sizeof previous);
+                uint32_t bytes = 0, changed = 0, light = 0;
+                for (uint32_t i = 0; i < 3600u; i += 600u)
+                    if (c.value == c.low || memcmp(previous + i, shot + i, 600u * sizeof *shot))
+                        bytes += 1200u;
+                memcpy(previous, shot, sizeof previous);
+                ui_test_lcd_pixel_bytes = 0;
+                br_draw_control(k, &c, kind, "", 0, 0, old, next, (uint32_t)c.value, 1u);
+                for (uint32_t i = 0; i < 3600u; ++i) {
+                    uint16_t pixel = fb[(y0 + i / 60u) * 240u + 60u * k + i % 60u];
+                    if (pixel) palette[pixel] |= shot[i] ? 1u : 2u;
+                    if (shot[i]) changed += pixel != swap16(shot[i]);
+                    else light += pixel != C_BLACK;
+                }
+                CHECK(!changed && light && ui_test_lcd_pixel_bytes == bytes,
+                      "%s %d: %u altered, %u lit, %llu bytes (expected %u)", c.label, c.value,
+                      changed, light, (unsigned long long)ui_test_lcd_pixel_bytes, bytes);
+            }
+        }
+        for (uint32_t i = 1; i < sizeof palette; ++i)
+            CHECK(palette[i] != 3, "palette %u: light matches an icon colour at %04x", p, i);
+    }
+    lcd_sync();
+}
+#endif
+
 int main(void)
 {
     uint64_t avg, worst;
     host_init_resources();
+    dma_reuse();
+#if BR_PRODUCT_FM1
+    input_during_dma();
+#endif
+    repeated_marks();
     br_app_init(); fm1_ms = 5000; br_intro_until = 0; br_ui.redraw = 1;
     run_ms(500);
     pass_worst = 0;
@@ -198,13 +728,36 @@ int main(void)
     scene(BR_PAGE_HOME, 0, 0);
     printf("worst pass so far: %llu B\n", (unsigned long long)pass_worst);
     CHECK(pass_worst <= BR_PASS_BYTES, "a pass sent %llu B (budget %u)", (unsigned long long)pass_worst, BR_PASS_BYTES);
+#if BR_PRODUCT_FM1 && BR_PIXEL_ICONS
+    curve_windows();
+    light_layouts();
+    clean_labels();
+    header_crops();
+    strip_labels();
+    adjacent_columns();
+    metronome_return();
+    protect_detail();
+    control_light();
+    sound_light();
+    moving_target(1);
+    moving_target(2);
+#endif
 
 #ifdef DINGHY_DEVICE_SAVE_TEST
     {   /* The SAVE screens (device build): nothing sent while idle, a detent costs its rows, sliced = full. */
         static const char *const what[4] = {"SAVE menu", "SAVE slot list", "SAVE name character", "SAVE name cursor"};
         static const uint8_t enc[4] = {2, 2, 2, 3};
-        static const uint32_t budget[4] = {30000u, 60000u, 12000u, 24000u};
+        static const uint32_t budget[4] = {24000u, 26000u, 4000u, 12000u};
         btn(9); run_ms(1500);
+#if BR_PRODUCT_FM1 && BR_PIXEL_ICONS
+        lcd_sync();
+        unsigned lit = 0;
+        for (unsigned y = 128; y < 202; ++y)
+            for (unsigned x = 8; x < 31; ++x)
+                for (unsigned j = 0; j < 3; ++j)
+                    lit += fb[y * 240u + x] == br_card_hue[BR_PARTS][j];
+        CHECK(!lit, "light behind SAVE icons: %u pixels", lit);
+#endif
         tot = 0; run_ms(2000);
         printf("SAVE menu, idle: %llu B in 2 s\n", (unsigned long long)tot);
         CHECK(tot == 0u, "SAVE menu, idle: %llu B sent (budget 0)", (unsigned long long)tot);
@@ -240,6 +793,23 @@ int main(void)
         run_ms(500);
     }
 #endif
+    /* Repeated Comp / Time switches used to leave the other page's cached
+     * body on screen. Exercise both graph types with tiny and large edits,
+     * including changes while a held strip is in flight. */
+    for (uint32_t k = 0u; k < 3u; ++k) {
+        for (uint32_t page = 0; page < 4u; ++page) {
+            br_ui.page = page < 2u ? BR_PAGE_MIX : BR_PAGE_ENV;
+            br_ui.screen[br_ui.page] = page < 2u ? 4u + page : page - 2u;
+            br_ui.redraw = 1u;
+            if (!settle_and_compare("graph switch")) break;
+            for (uint32_t i = 0; i < 16u; ++i) {
+                host_encoder[2u + (i & 3u)] += i & 4u ? -1 : 19;
+                tick();
+            }
+            if (!settle_and_compare("graph edits")) break;
+        }
+    }
+    scene(BR_PAGE_HOME, 0, 0);
     /* Moving pictures (the HOME cards' marks, the metronome) drawn a phase step at a time equal full redraws,
      * through hundreds of phases, at every HOME screen and on several tracks and knob settings; the step
      * strip's playhead on HOME, MIXER, SEQ and LFO; knob steps between, and the mixer's and drum mixer's

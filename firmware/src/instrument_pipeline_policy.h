@@ -17,18 +17,14 @@
 
 
 
-#ifndef FM1_TIMER5_RAM
-#define FM1_TIMER5_RAM 1
-#endif
-
 #ifndef FM1_INPUT_SCANNER_RAM
 #define FM1_INPUT_SCANNER_RAM 1
 #endif
 
 /* Timer5's 2 kHz work cadence is every fifth 10 kHz interrupt, starting on
- * the first call. Keep these tiny pure helpers shared with the focused test so
- * the opt-in phase counter can be checked against the legacy modulo sequence. */
-#if defined(FM1_DEVICE) && defined(FM1_TIMER5_RAM) && FM1_TIMER5_RAM
+ * the first call. Always inlined into fm1_timer5_irq on the units
+ * (tools/check_runtime_ram.py SCANNER_INLINE_LEAVES fails the build otherwise). */
+#if defined(FM1_DEVICE)
 #define FM1_TIMER5_POLICY_INLINE static inline __attribute__((always_inline))
 #else
 #define FM1_TIMER5_POLICY_INLINE static inline

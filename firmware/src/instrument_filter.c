@@ -16,8 +16,6 @@
 #ifndef BR_FILTER_CUBE_SPLIT
 #define BR_FILTER_CUBE_SPLIT 0 /* saturator cube from two 32-bit multiplies instead of one 64-bit (bit-exact) */
 #endif
-/* instrument_fx.c tests this; the ladder is no longer optional. */
-#define BR_FILTER_LADDER 1
 #ifndef BR_FILTER_LADDER_COMP
 #define BR_FILTER_LADDER_COMP 2048u /* Q12 bass compensation: input * (1 + comp*k) */
 #endif
@@ -486,20 +484,20 @@ static int32_t br_filter_process_controls(br_filter_t *f, int32_t input,
  * every field of the filter are bit-identical to calling br_filter_process / br_filter_process_controls on each
  * sample (tests/test_filter_equiv.c). Anything that is not a steady state -- the mix still fading, a restart from
  * dry, a low-pass or high-pass on its way out -- runs through the per-sample function until it settles; the
- * steady states run in tight loops with the filter's states in locals, split at the 16-sample coefficient
- * ticks. Runs from flash like the per-sample code. */
+ * steady states run in tight loops with the filter's states in locals, split at 16-sample ticks only while
+ * the coefficients can still change. Runs from flash like the per-sample code. */
 #define BR_FILTER_HAS_BLOCK 1
 
 /* One step toward zero: v -= 1 if v > 0, v += 1 if v < 0 (the zero-input walk), without branches. */
 BR_FILTER_INLINE int32_t br_filter_walk(int32_t v) { return v + ((v < 0) - (v > 0)); }
 
 /* br_filter_mul_q15(d, 32767) without the multiply: d*32767/32768 truncated toward zero is
- * d - sign(d) * ceil(|d| / 32768), exact for every int32 d. */
+ * d - sign(d) * ceil(|d| / 32768). Arithmetic shift rounds down for negative d.
+ * The ladder output is shifted by 11 and the input is clamped to +/-262144,
+ * so adding the positive rounding bias to their difference cannot overflow. */
 BR_FILTER_INLINE int32_t br_filter_blend_full(int32_t d)
 {
-    int32_t neg = d >> 31;
-    uint32_t mag = (uint32_t)((d ^ neg) - neg);
-    return d - (((int32_t)((mag + 32767u) >> 15) ^ neg) - neg);
+    return d - ((d + (d < 0 ? 0 : 32767)) >> 15);
 }
 
 /* `n` samples of the low-pass with its mix at 32767 and the coefficients as they are. */
@@ -540,8 +538,9 @@ static void br_filter_ladder_chunk(br_filter_t *f, int32_t *row, uint32_t n)
     f->low = y;
 }
 
-/* `n` samples of the high-pass with its mix at -32767 and the coefficients as they are. */
-static void br_filter_hp_chunk(br_filter_t *f, int32_t *row, uint32_t n)
+/* `n` samples of the high-pass with its mix at -32767 and the coefficients as they are.
+ * Keeping this loop out of line reduces register pressure on PI32. */
+static __attribute__((noinline)) void br_filter_hp_chunk(br_filter_t *f, int32_t *row, uint32_t n)
 {
     int32_t s[2], e[2], low, kinv = f->ladder_kinv, dinv = f->ladder_dinv, g = f->ladder_g, kinv2 = f->hp2_kinv, dinv2 = f->hp2_dinv;
     s[0] = f->ladder_s[0]; s[1] = f->ladder_s[1];
@@ -560,6 +559,26 @@ static void br_filter_hp_chunk(br_filter_t *f, int32_t *row, uint32_t n)
     }
     f->ladder_s[0] = s[0]; f->ladder_s[1] = s[1];
     f->extra_s[0] = e[0]; f->extra_s[1] = e[1];
+}
+
+/* Between ticks the coefficients stay fixed. On a tick the update also
+ * refreshes resonance. Once g reaches its target every subsequent update
+ * in this block is a no-op. Keep the tick in 1..16 even across long runs. */
+BR_FILTER_INLINE uint32_t br_filter_chunk_size(br_filter_t *f, uint32_t n, uint32_t control,
+                                                int32_t target_g, uint32_t resonance)
+{
+    uint32_t c;
+    if (f->ladder_tick == 1u) {
+        if (control < 63u) br_filter_ladder_update(f, target_g, resonance);
+        else br_filter_hp_update(f, target_g, resonance);
+        c = (f->ladder_g == target_g || n < 16u) ? n : 16u;
+        f->ladder_tick = (uint8_t)(1u + ((0u - c) & 15u));
+    } else {
+        c = (uint32_t)f->ladder_tick - 1u;
+        if (c > n) c = n;
+        f->ladder_tick = (uint8_t)(f->ladder_tick - c);
+    }
+    return c;
 }
 
 static __attribute__((noinline)) void br_filter_block_run(br_filter_t *f, int32_t *row, uint32_t n, uint32_t control,
@@ -595,18 +614,7 @@ static __attribute__((noinline)) void br_filter_block_run(br_filter_t *f, int32_
     }
     target_g = control < 63u ? br_filter_ladder_target(control, fine) : br_filter_hp_target(control - 65u, fine);
     while (n) {
-        uint32_t c;
-        if (f->ladder_tick == 1u) { /* this sample is a tick: update, then 15 more on the same coefficients */
-            f->ladder_tick = 16u;
-            if (control < 63u) br_filter_ladder_update(f, target_g, resonance);
-            else br_filter_hp_update(f, target_g, resonance);
-            c = n < 16u ? n : 16u;
-            f->ladder_tick = (uint8_t)(17u - c);
-        } else {
-            c = (uint32_t)f->ladder_tick - 1u;
-            if (c > n) c = n;
-            f->ladder_tick = (uint8_t)(f->ladder_tick - c);
-        }
+        uint32_t c = br_filter_chunk_size(f, n, control, target_g, resonance);
         if (control < 63u) br_filter_ladder_chunk(f, row, c);
         else br_filter_hp_chunk(f, row, c);
         row += c; n -= c;
@@ -624,18 +632,7 @@ static __attribute__((noinline)) void br_filter_block_silent(br_filter_t *f, uin
     int32_t target_g = control < 63u ? br_filter_ladder_target(control, fine) : br_filter_hp_target(control - 65u, fine);
     if (resonance > 127u) resonance = 127u;
     while (n) {
-        uint32_t c;
-        if (f->ladder_tick == 1u) {
-            f->ladder_tick = 16u;
-            if (control < 63u) br_filter_ladder_update(f, target_g, resonance);
-            else br_filter_hp_update(f, target_g, resonance);
-            c = n < 16u ? n : 16u;
-            f->ladder_tick = (uint8_t)(17u - c);
-        } else {
-            c = (uint32_t)f->ladder_tick - 1u;
-            if (c > n) c = n;
-            f->ladder_tick = (uint8_t)(f->ladder_tick - c);
-        }
+        uint32_t c = br_filter_chunk_size(f, n, control, target_g, resonance);
         n -= c;
     }
     if (control < 63u) f->low = 0;

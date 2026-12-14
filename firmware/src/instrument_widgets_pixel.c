@@ -109,10 +109,9 @@ static __attribute__((noinline)) void pa_blob(int32_t x, int32_t y, int32_t w, i
     pa_cells(a + 1, d, c - 1, d, pa_lit(color, 2u));
     pa_cells(c, b + 1, c, d - 1, pa_lit(color, 2u));
 }
-/* The pixel badge: the face of the FX tiles, of the track's name and of the page and route badges. Its corners
- * are cut in `cut` steps, its top row is lit over a paler one, its foot is in shade under a darker row and so is
- * its right edge. unit is the size of one of its pixels: 2 for the tiles and the track's name (cells), 1 for the
- * smaller badges. */
+/* The pixel badge on FX tiles and small page and route badges. Its corners
+ * are cut in `cut` steps. The top is lit and the bottom and right are in
+ * shade. Use 2 px cells on the tiles and single pixels on smaller badges. */
 static __attribute__((noinline)) void px_badge_tones(int32_t x, int32_t y, int32_t w, int32_t h, int32_t unit, int32_t cut,
                                                      const uint16_t tone[5])
 {
@@ -215,6 +214,19 @@ static __attribute__((noinline)) void pa_pen_line(int32_t cx0, int32_t cy0, int3
 /* Line between two pixels, one cell wide. */
 static __attribute__((noinline)) void pa_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t color)
 {
+#if BR_PRODUCT_FM1
+    /* TIMBRE joins adjacent columns. Bresenham steps sideways just once,
+     * rounding a tie towards the destination. No corner can be removed.
+     * Send the two spans through the usual mark recorder and clipper. */
+    int32_t x = x0 >> 1, a = y0 >> 1, b = y1 >> 1;
+    if ((x1 >> 1) == x + 1 && !pa_pen.lo) {
+        int32_t mid = (a + b + (a < b)) >> 1;
+        int32_t end = mid - (a < b) + (a > b);
+        pa_cells(x, a < end ? a : end, x, a > end ? a : end, color);
+        pa_cells(x + 1, b < mid ? b : mid, x + 1, b > mid ? b : mid, color);
+        return;
+    }
+#endif
     pa_pen_begin(color);
     pa_pen_line(x0 >> 1, y0 >> 1, x1 >> 1, y1 >> 1);
     pa_pen_end();
@@ -255,8 +267,42 @@ static __attribute__((noinline)) void pa_path(const int32_t *px, const int32_t *
     pa_pen_path(px, py, n);
     pa_pen_end();
 }
+#if BR_PRODUCT_FM1
+/* T1 to T4, then global and inactive controls. Shift the hue into shadow so the light
+ * never matches the darker shades of the original artwork. */
+static const uint16_t br_card_hue[BR_PARTS + 2u][3] = {
+    {RGB(8, 89, 90), RGB(0, 40, 49), RGB(0, 16, 24)},
+    {RGB(82, 36, 140), RGB(33, 16, 82), RGB(8, 4, 41)},
+    {RGB(33, 69, 156), RGB(8, 24, 82), RGB(8, 8, 41)},
+    {RGB(132, 28, 41), RGB(66, 8, 33), RGB(24, 4, 24)},
+    {RGB(132, 73, 16), RGB(74, 24, 8), RGB(24, 8, 8)},
+    {RGB(49, 65, 66), RGB(24, 28, 41), RGB(8, 12, 24)}
+};
+
+/* Large curves already record the top of each cell column for their fill.
+ * Tint three cells above that edge in the visible strip. Only the plain
+ * well can take light, leaving the grid, focus and curve pixels untouched.
+ * The graph's two-pixel grid is shared by every cropped LCD strip. */
+static __attribute__((noinline)) void br_curve_light(const int16_t *lo, int32_t x0, int32_t n)
+{
+    const uint16_t *ink = br_card_hue[BR_ACC == BR_GLOBAL_ACC ? BR_PARTS : br_ui.part];
+    int32_t left = (cv_ox >> 1) - x0, end = ((cv_ox + (int32_t)cv_w + 1) >> 1) - x0;
+    if (end > n) end = n;
+    for (int32_t i = left > 0 ? left : 0; i < end; ++i) {
+        int32_t x = (x0 + i) * 2, y = lo[i] * 2;
+        int32_t b[4] = {x, y - 6, x + 1, y - 1};
+        if (!hd__clip(b)) continue;
+        for (int32_t r = b[1]; r <= b[3]; ++r) {
+            uint16_t *p = hd__at(b[0], r);
+            uint16_t c = swap16(ink[(y - 1 - r) >> 1]);
+            for (int32_t a = b[0]; a <= b[2]; ++a, ++p)
+                if (*p == swap16(BR_WELL_BG)) *p = c;
+        }
+    }
+}
+#endif
 /* What lies on the shaded side of a curve whose x rises: the side toward the row of base (q8), where the HD
- * pictures show a wash. Two things, either or both:
+ * pictures show a wash. The flags may be combined.
  * PA_BANDS: the fill. Column by column it takes the cells between the curve's own cells and the base row, so
  *   the two always meet, and falls away from the curve in four bands of the curve's colour (each a quarter
  *   of the way to the base; where there is room, the two tones of a band's edge are dithered together by a
@@ -264,10 +310,12 @@ static __attribute__((noinline)) void pa_path(const int32_t *px, const int32_t *
  * PA_SOFT: the curve's soft edge. Every cell on that side that touches a cell of the curve by a side takes a
  *   half tone of the colour: the cell under each run, the cells beside a steep stretch, the inner corner of
  *   each stair. It thickens the bright line toward its shade and rounds its steps.
+ * PA_GLOW lights the clear side of large FM-1 curves.
  * PA_BELOW for base: a curve with nothing under it (its shaded side is simply below). */
 #define PA_GRAPH_COLS 116
 #define PA_BANDS 1u
 #define PA_SOFT 2u
+#define PA_GLOW 4u
 #define PA_BELOW 0x3fff0000
 static __attribute__((noinline)) void pa_under(const int32_t *px, const int32_t *py, uint32_t n, int32_t base,
                                                uint16_t color, uint32_t what)
@@ -283,6 +331,9 @@ static __attribute__((noinline)) void pa_under(const int32_t *px, const int32_t 
     pa_pen_path(px, py, n);
     pa_pen_end();
     pa_pen.lo = 0;
+#if BR_PRODUCT_FM1
+    if (what & PA_GLOW) br_curve_light(lo, col0, cols);
+#endif
     for (i = 0; i < 5; ++i) shade[i] = swap16(bw_tone(color, tone[i]));
     for (i = 0; i < cols; ++i) {
         int32_t c = col0 + i, from, count, dir, reach = 1, rows, b[4];
@@ -891,7 +942,7 @@ static void bw_adsr_graph(int32_t x, int32_t y, uint32_t w, uint32_t h, const ui
     }
     from[4] = n; vx[n] = bw_q8(right); vy[n++] = bw_q8(base);
     if (!expanded) pa_hline(left, right, base, BR_LINE);
-    pa_under(vx, vy, n, bw_q8(base), BR_ACC, PA_BANDS);
+    pa_under(vx, vy, n, bw_q8(base), BR_ACC, PA_BANDS | (expanded ? PA_GLOW : 0u));
     for (uint32_t pass = 0; pass < 4u; ++pass)      /* every stage's soft edge, then the stages: the lit one last, over its neighbours' ends */
         for (uint32_t i = 0; i < 4u; ++i) {
             uint32_t lit = expanded ? i == stage : (stage >= 4u || i == stage);
@@ -1662,6 +1713,35 @@ static void bw_blend(int32_t x, int32_t y, uint32_t s, uint32_t q, uint32_t vari
     bw_mix(x, y, s, q);
 }
 
+/* The miniature FX tile is part of the SEND control picture. The mixer
+ * draws its own label, independent of this two-pixel grid. */
+static void px_send_icon(int32_t x, int32_t y, uint32_t k, uint16_t color)
+{
+    int32_t cx = x >> 1, cy = y >> 1, px[13], py[13];
+    uint32_t i;
+    px_badge(x, y, 30, 20, color, 2, 1);
+    if (k == 0u) {                      /* drive: a band and a dart overlap into the bolt */
+        static const uint8_t bolt[8][2] = {{8, 3}, {7, 3}, {6, 3}, {5, 5}, {7, 2}, {6, 2}, {5, 2}, {5, 1}};
+        for (i = 0u; i < 8u; ++i) pa_cells(cx + bolt[i][0], cy + 1 + (int32_t)i, cx + bolt[i][0] + bolt[i][1] - 1, cy + 1 + (int32_t)i, C_BLACK);
+    } else if (k == 1u) {               /* delay: bars mirrored about the centre */
+        static const uint8_t height[5] = {3, 5, 7, 5, 3};
+        for (i = 0u; i < 5u; ++i) pa_cells(cx + 3 + 2 * (int32_t)i, cy + 9 - height[i], cx + 3 + 2 * (int32_t)i, cy + 8, C_BLACK);
+    } else if (k == 2u) {               /* modulation: one and a quarter sine cycles */
+        for (i = 0u; i <= 12u; ++i) {
+            px[i] = bw_q8(x + 4) + (int32_t)i * 22 * 256 / 12;
+            py[i] = bw_q8(y + 10) - bw_sine(i * 6827u) * 6 / 64;
+        }
+        pa_path(px, py, 12u, C_BLACK);  /* (its last cell left off: two cells clear of the badge's edge each side) */
+    } else {                            /* reverb: nested arches, a hall receding */
+        for (i = 0u; i < 3u; ++i) {
+            int32_t a = cx + 2 + 2 * (int32_t)i, b = cx + 12 - 2 * (int32_t)i, top = cy + 1 + 2 * (int32_t)i;
+            pa_cells(a + 1, top, b - 1, top, C_BLACK);
+            pa_cells(a, top + 1, a, cy + 8, C_BLACK);
+            pa_cells(b, top + 1, b, cy + 8, C_BLACK);
+        }
+    }
+}
+
 /* SEND: the track runs past, a branch peels off into the effect's own FX/SENDS tile. More send: a brighter,
  * then a doubled branch and a fuller tile. Zero: the branch dashed, tile and tap dim. */
 static void bw_send(int32_t x, int32_t y, uint32_t s, uint32_t q, uint32_t variant,
@@ -1671,7 +1751,7 @@ static void bw_send(int32_t x, int32_t y, uint32_t s, uint32_t q, uint32_t varia
     uint16_t col = variant == BR_SEND_REVERB || (BR_FX_GLOBAL_DELAY && variant == BR_SEND_DELAY) ? BR_GLOBAL_ACC : BR_ACC;
     uint16_t line = bw_tone(col, 70u + ((q * 187u) >> 7));
     (void)s; (void)env; (void)phase;
-    br_fx_icon(x + 24, y + 30, variant & 3u, hd_mix(BR_LINE, col, 64u + ((q * 193u) >> 7)));
+    px_send_icon(x + 24, y + 30, variant & 3u, hd_mix(BR_LINE, col, 64u + ((q * 193u) >> 7)));
     pa_hline(x + 6, x + 53, y + 14, BR_DIM);
     pgb_quad(px, py, x + 14, y + 16, x + 14, y + 40, x + 23, y + 40);
     if (q) {

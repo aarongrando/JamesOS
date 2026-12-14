@@ -114,11 +114,84 @@ static void run_block(unsigned n, int kind, uint32_t *ph)
     if (rv2_idle(&P.a) != ref2_idle(&P.b)) fail("idle differs", g_blocks);
 }
 
+/* The resampling passes reuse even output slots. Exercise every plan
+ * length, dirty output buffers, clipped input and preserved guard words. */
+static void resample_boundaries(void)
+{
+    static const int32_t edge[] = {INT32_MIN, -250001, -250000, -249999, -1, 0, 1,
+                                   249999, 250000, 250001, INT32_MAX};
+    int32_t in[2 * RV2_SUB], left[2 * RV2_SUB + 2], right[2 * RV2_SUB + 2];
+    int32_t ref_l[2 * RV2_SUB], ref_r[2 * RV2_SUB];
+    init_pair();
+    design_both(0, 64, 80, NULL);
+    for (unsigned pass = 0; pass < 16; ++pass) {
+        for (unsigned n = 2; n <= 2 * RV2_SUB; n += 2) {
+            for (unsigned k = 0; k < n; ++k) in[k] = edge[(k + pass) % (sizeof edge / sizeof *edge)];
+            for (unsigned k = 0; k < n + 2; ++k) { left[k] = INT32_MAX; right[k] = INT32_MIN; }
+            rv2_process(&P.a, in, left + 1, right + 1, n);
+            ref2_process(&P.b, in, ref_l, ref_r, n);
+            ++g_blocks; g_frames += n;
+            if (left[0] != INT32_MAX || left[n + 1] != INT32_MAX ||
+                right[0] != INT32_MIN || right[n + 1] != INT32_MIN) fail("resampling overrun", g_blocks);
+            if (memcmp(left + 1, ref_l, n * sizeof *left) || memcmp(right + 1, ref_r, n * sizeof *right) ||
+                !same_state()) fail("resampling differs", g_blocks);
+        }
+    }
+}
+
 static void random_overrides(rv2_overrides_t *o)
 {
     o->pre = rnd_n(3) ? RV2_DERIVE : rnd_n(128); o->tone = rnd_n(3) ? RV2_DERIVE : rnd_n(128);
     o->mod = rnd_n(3) ? RV2_DERIVE : rnd_n(128); o->lowcut = rnd_n(3) ? RV2_DERIVE : rnd_n(128);
     o->width = rnd_n(3) ? RV2_DERIVE : rnd_n(128);
+}
+
+/* Put a ring boundary at each position in the first group. Start the
+ * allpass reads at the nearest tap allowed by the design, with data on
+ * both sides of the wrap. Exercise every partial group length as well. */
+static void short_delay_wrap(void)
+{
+    uint32_t ph[3] = {0};
+    init_pair();
+    design_both(0, 0, 64, NULL);
+    for (unsigned i = 0; i < RV2_LINES; ++i) {
+        P.a.ln[i].wpos = P.b.ln[i].wpos = P.a.ln[i].blen - 1u - i;
+        P.a.base[i] = P.b.base[i] = P.a.target[i] = P.b.target[i] = 40 << 16;
+        P.a.ln[i].d = P.b.ln[i].d = (20 << 16) - 31;
+        for (unsigned j = 0; j < P.a.ln[i].blen; ++j) {
+            unsigned k = P.b.ln[i].off + j;
+            P.pa16[k] = P.pb16[k] = (int16_t)rnd();
+        }
+    }
+    run_block(64, 1, ph);
+    for (unsigned n = 2; n <= 256; n += 2) run_block(n, 4, ph);
+}
+
+/* Keep the allpass tap still, or change it by the smallest possible Q16
+ * step in either direction. Include reads at the first and last ring index,
+ * ramps crossing the integer tap at a tile edge, and partial final tiles. */
+static void tap_boundaries(void)
+{
+    static const int32_t starts[8] = {0, 1, 2, -1, -7, -8, -9, 90};
+    static const int32_t frac[] = {0, 1, 7, 8, 32768, 65527, 65528, 65534, 65535};
+    static const int32_t slope[] = {-2048, -1, 0, 1, 2048};
+    uint32_t ph[3] = {0};
+    init_pair();
+    design_both(0, 64, 64, NULL);
+    P.a.mod_depth_q8 = P.b.mod_depth_q8 = 0;
+    for (unsigned j = 0; j < RV2_POOL16_LEN; ++j) P.pa16[j] = P.pb16[j] = (int16_t)rnd();
+    for (unsigned f = 0; f < sizeof frac / sizeof frac[0]; ++f)
+        for (unsigned m = 0; m < sizeof slope / sizeof slope[0]; ++m)
+            for (unsigned n = 2; n <= 16; n += 2) {
+                int32_t d = (90 << 16) + 32768 + frac[f];
+                int32_t target = d + RV2_SUB * slope[m];
+                for (unsigned i = 0; i < RV2_LINES; ++i) {
+                    P.a.ln[i].d = P.b.ln[i].d = d;
+                    P.a.ln[i].wpos = P.b.ln[i].wpos = (uint16_t)(90 + starts[i]);
+                    P.a.target[i] = P.b.target[i] = P.a.base[i] = P.b.base[i] = target;
+                }
+                run_block(n, 1, ph);
+            }
 }
 
 static void scenario(uint32_t segments)
@@ -161,6 +234,9 @@ static void scenario(uint32_t segments)
 int main(int argc, char **argv)
 {
     uint32_t scale = argc > 1 ? (uint32_t)atoi(argv[1]) : 1u;
+    resample_boundaries();
+    short_delay_wrap();
+    tap_boundaries();
     g_rng = 0xC0FFEEu; scenario(60u * scale);
     g_rng = 0x1234ABCu; scenario(60u * scale);
     printf("reverb2 equivalence: %llu blocks (%llu frames), output and the whole state (struct and both pools) identical to the frozen reference\n",

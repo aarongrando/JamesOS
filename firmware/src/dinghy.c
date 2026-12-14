@@ -6,6 +6,13 @@
 #else
 #define APP_NAME "JAMESOS"
 #endif
+#ifndef BR_FROZEN_SAVE
+#if defined(FM1_DEVICE) && FM1_PATTERN_DEVICE && FM1_PATTERN_PROJECT_TARGET
+#define BR_FROZEN_SAVE 1
+#else
+#define BR_FROZEN_SAVE 0
+#endif
+#endif
 #include "platform.c"
 #include "instrument.h"
 #include "instrument_drums.h"
@@ -48,6 +55,10 @@ extern volatile uint32_t br_audio_source_worker_fault;
 static volatile uint32_t br_diagnostic_restore_in_progress;
 #if defined(FM1_DEVICE) && defined(FM1_PATTERN_TARGET) && FM1_PATTERN_TARGET
 #include "pattern_owner.h"
+#if BR_FROZEN_SAVE
+#include "pattern_frozen.h"
+static br_frozen_save br_frozen;
+#endif
 static br_pattern_snapshot br_ps_target_live, br_ps_target_stage;
 /* A loaded project can have 4096 bytes of inactive patterns. The audio
  * handoff must also reserve a worst-case 4335-byte outgoing pattern, even
@@ -375,6 +386,12 @@ static void br_ui_clock_service(void);
 #else
 #define BR_UI_CLOCK_SERVICE() ((void)0)
 #endif
+#if BR_FROZEN_SAVE
+/* The pending request is independent of es.mode. The header, screen reader
+ * and USB handlers need only its slot + 1, zero if none. */
+static uint8_t es_frozen_pending;
+static void es_menu_icon(int kind,int x,int y,uint16_t color);
+#endif
 #include "instrument_ui.c"
 void fm1_screen_restore(void)
 {
@@ -435,14 +452,12 @@ static uint32_t br_pattern_diag_key;
 #if BR_PRODUCT_SMK37 && defined(FM1_DEVICE)
 #include "smk37/smk37_panel.c"
 #endif
-#if BR_CAP_READER
 #include "instrument_reader.h"                  /* screen reader adapter: after the UI and SAVE menu */
 #ifndef BR_CAP_JCP
 #define BR_CAP_JCP 1                           /* JamesOS Control Protocol (test branch) */
 #endif
 #if BR_CAP_JCP
 #include "instrument_jcp.h"                     /* JamesOS Control Protocol: after the UI and SAVE menu */
-#endif
 #endif
 
 #if defined(FM1_DEVICE) && defined(FM1_PATTERN_TARGET) && FM1_PATTERN_TARGET
@@ -598,6 +613,8 @@ static int br_ps_target_revoke(void *ctx)
     if(br_ps_target_settings_lent) { br_ps_settings_scratch_release(); br_ps_target_settings_lent=0; }
     if(br_ps_target_session_lent) { br_pattern_session_loan_release(); br_ps_target_session_lent=0; }
     if(br_ps_target_workspace_lent) { br_ps_host_workspace_release(); br_ps_target_workspace_lent=0; }
+    br_ps_target_project_work.compressed=0;
+    br_ps_target_project_work.compressed_capacity=0;
     br_ps_target_worker_certified=0; br_ps_target_scratch_capacity=0;
     irq_restore(irq); return 0;
 }
@@ -693,6 +710,11 @@ int br_ps_target_project_begin(int loading, fm1_project_adapter **adapter, const
     br_pattern_snapshot *previous, *stage; uint8_t *scratch; size_t scratch_capacity, bytes;
     void *loaded, *pending, *session_scratch; size_t session_scratch_size;
     uint32_t token; int park_result;
+#if BR_FROZEN_SAVE
+    /* The snapshot occupies the synchronous project buffers until the
+     * matching save takes them back. Even a read would destroy its inputs. */
+    if(br_frozen.slot_plus_one && (!br_frozen.committing || loading)) return 0;
+#endif
     if(!adapter || !ops || !token_out || (loading!=0 && loading!=1 && loading!=2) || br_ps_target_project_token.active ||
        !flash_ok || br_playing || !br_engine_quiet() || !br_fx_quiet() || !br_quiescent_transaction_begin()) return 0;
     token=br_pattern_loan_claim(&br_ps_target_project_token);
@@ -725,7 +747,10 @@ int br_ps_target_project_begin(int loading, fm1_project_adapter **adapter, const
     br_ps_target_project_work.arena_capacity=sizeof br_ps_target_load_arena;
     br_ps_target_project_work.pattern=stage;
     br_ps_target_project_work.session=pending;
-    br_ps_target_project_work.compressed=0; br_ps_target_project_work.compressed_capacity=0;
+    /* No drawing runs inside a synchronous parked transaction. A pending
+     * strip takes priority, in which case use the bounded stream reader. */
+    br_ps_target_project_work.compressed=br_pass.on ? 0 : cv_idle_scratch(PPS_MAX_PAYLOAD);
+    br_ps_target_project_work.compressed_capacity=br_ps_target_project_work.compressed ? PPS_MAX_PAYLOAD : 0;
     br_ps_target_project_adapter.work=&br_ps_target_project_work;
     br_ps_target_project_adapter.sector=scratch;
     br_ps_target_project_adapter.arena=br_ps_target_load_arena;
@@ -733,6 +758,13 @@ int br_ps_target_project_begin(int loading, fm1_project_adapter **adapter, const
     br_ps_target_project_adapter.session=loaded; br_ps_target_project_adapter.previous=pending;
     br_ps_target_project_adapter.previous_live=previous;
     br_ps_target_project_adapter.live=loading?stage:previous;
+#if BR_FROZEN_SAVE
+    if(br_frozen.committing) {
+        uint8_t *lcd=br_pass.on ? 0 : cv_idle_scratch(PPS_MAX_PAYLOAD+sizeof br_ps_target_load_arena);
+        if(!lcd || !br_frozen_stage(&br_frozen,&br_ps_target_project_adapter,
+            lcd+PPS_MAX_PAYLOAD,sizeof br_ps_target_load_arena)) goto fail_parked;
+    }
+#endif
     if(!br_ps_project_watch_ok()) { (void)br_pattern_park_abort(&br_ps_target_park_io); return 0; }
     *adapter=&br_ps_target_project_adapter; *ops=&br_ps_target_project_ops; *token_out=token; return 1;
 fail_parked:
@@ -839,8 +871,8 @@ int br_pp_target_ready(void)
 { return br_ps_target_fixed_runtime.port && !br_ps_target_fixed_runtime.bridge.fault; }
 int br_pp_target_scan(unsigned slot,char name[13])
 { return fm1_fixed_runtime_scan(&br_ps_target_fixed_runtime,slot,name); }
-int br_pp_target_list(unsigned first,fm1_project_list_entry out[FM1_PROJECT_LIST_PAGE])
-{ return fm1_fixed_runtime_list(&br_ps_target_fixed_runtime,first,out); }
+int br_pp_target_preview(unsigned slot,fm1_project_list_entry *out)
+{ return fm1_fixed_runtime_preview(&br_ps_target_fixed_runtime,slot,out); }
 int br_pp_target_save(unsigned slot,const char *name)
 { return fm1_fixed_bridge_save(&br_ps_target_fixed_runtime.bridge,slot,name); }
 int br_pp_target_load(unsigned slot)
@@ -881,6 +913,51 @@ static volatile uint32_t br_diagnostic_muted;
 static volatile uint8_t br_cpu1_lost;
 #endif
 #include "instrument_diagnostic.c"
+#if BR_FROZEN_SAVE && defined(FM1_DEVICE)
+static int br_freeze_session(uint8_t *bytes,size_t n)
+{
+    return bytes==br_loaded.b && n==sizeof br_loaded &&
+           br_capture_prefix(bytes)==bytes+FM1_V8_SESSION_PREFIX;
+}
+void br_pp_target_cancel_frozen(void)
+{
+    br_frozen.slot_plus_one=br_frozen.committing=0;
+}
+int br_pp_target_freeze(unsigned slot,const char *name)
+{
+    int rc;
+    if(!br_ps_tick_claimed || !br_playing || !name || (int)slot!=es.current ||
+       br_import_state || br_export_nonce || br_diagnostic_upload_length ||
+       br_diagnostic_restore_in_progress || br_ps_target_project_token.active ||
+       br_pattern_loan_mask || br_save_pending || br_pattern_session_scratch_blocked() ||
+       br_engine_pipeline_uncontained_fault_get()) return FM1_PROJECT_BUSY;
+    rc=br_frozen_capture(&br_frozen,slot,&br_ps_target_project_adapter,
+        br_ps_target_load_arena,sizeof br_ps_target_load_arena,&br_ps_target_live,
+        br_loaded.b,br_pending_save.b,&fm1_audio_metrics.blocks,br_freeze_session);
+    if(br_engine_pipeline_uncontained_fault_get()) {
+        br_pp_target_cancel_frozen(); return FM1_PROJECT_BUSY;
+    }
+    return rc;
+}
+int br_pp_target_commit_frozen(unsigned slot,const char *name)
+{
+    fm1_fixed_runtime *r=&br_ps_target_fixed_runtime;
+    char expected[PS_NAME_BYTES]={0};
+    if(slot>=ES_SLOTS || (int)slot!=es.current || !name ||
+       br_frozen.slot_plus_one!=slot+1u || br_frozen.committing ||
+       br_playing || br_count_in || br_midi_clock_enabled || !br_engine_quiet() ||
+       !br_fx_quiet() || br_engine_pipeline_uncontained_fault_get()) return FM1_PROJECT_BUSY;
+    br_text_copy(expected,name,sizeof expected);
+    br_frozen.committing=1;
+    r->frozen_name=expected;
+    int rc=fm1_fixed_bridge_save(&r->bridge,slot,expected);
+    r->frozen_name=0;
+    if(rc==PFS_OK || rc==FM1_PROJECT_WORKING_FAILED)
+        memcpy(br_saved_sound,br_loaded.b,sizeof br_saved_sound);
+    br_pp_target_cancel_frozen();
+    return rc;
+}
+#endif
 #else
 #define br_half_timing_mark_failed(unconfirmed) ((void)(unconfirmed))
 #define br_half_timing_mark_late_drop() ((void)0)
@@ -1312,12 +1389,19 @@ static void br_app_init(void)
         br_module_defaults(&mod, &fx);
         br_part[p].mod = mod; br_part[p].fx = fx;
 #if BR_ENABLE_PLAITS
-        /* The factory snapshot for INIT is taken below, before loading the
-         * working project. Use complete bank patches, including modulation. */
+        /* Capture the starting sounds for INIT before loading the working
+         * project. Keep the FM-1's Analog VCF patch separate from SEL slot 1. */
         if (p < BR_SYNTH_PARTS) {
-            static const uint8_t default_sound[BR_SYNTH_PARTS] = {0u, 23u, 12u};
+            static const br_bank_t *const default_sound[BR_SYNTH_PARTS] = {
+#if BR_PRODUCT_FM1
+                &br_init_analog_vcf,
+#else
+                &br_bank[0],
+#endif
+                &br_bank[23], &br_bank[12]
+            };
             br_bank_state_t state;
-            br_bank_state(&br_bank[default_sound[p]], &state);
+            br_bank_state(default_sound[p], &state);
             br_bank_put(&state, &br_part[p].sound, &br_part[p].mod);
         } else {
             br_kit_bank_apply(&br_kit_bank[BR_KIT_BANK_90S], &br_part[p].sound);
@@ -1336,7 +1420,27 @@ static void br_app_init(void)
         }
         br_step_pos[p] = 0;
     }
+#if BR_ENABLE_PLAITS && BR_PRODUCT_FM1
+    /* The shared delay lives on track 1. Capture its settings and the
+     * master return with the patch so INIT also restores the wet sound. */
+    br_part[0].fx.delay_engine = BR_DELAY_TAPE;
+    br_part[0].fx.delay_time = 68u;
+    br_part[0].fx.delay_feedback = 55u;
+    br_part_pending[0].delay_tone = 87u;
+    br_part[0].fx.mod_rate = 29u;
+    br_part[0].fx.mod_depth = 34u;
+    br_part_pending[0].mod_feedback = 108u;
+    br_master.fx.filter = 66u;
+    br_master.reverb_engine = BR_REVERB_SPACE;
+    br_master.reverb_size = 31u;
+    br_master.reverb_decay = 4u;
+    br_master.reverb_extra[BR_REVERB_X_PREDELAY] = 1u;
+    br_master.reverb_manual = 32u; /* tempo-synced pre-delay */
+#endif
 #if (defined(FM1_DEVICE) || defined(DINGHY_DEVICE_SAVE_TEST)) && !defined(DINGHY_EMULATOR_SAVE)
+#if BR_FROZEN_SAVE
+    if (es_frozen_pending) es_frozen_cancel();
+#endif
     memset(&es,0,sizeof es);es.current=-1;
     memset(es_directory,0,sizeof es_directory);
     br_step_metadata_clear();
@@ -1452,7 +1556,7 @@ static int br_ps_tick_service(void)
 #define br_ps_tick_transport() ((void)0)
 #endif
 
-#if defined(FM1_DEVICE) && BR_CAP_DIN_MIDI
+#if defined(FM1_DEVICE)          /* both products: the SMK-37 sets it after an update session (platform.c) */
 #define BR_MIDI_IN_OVERFLOW() midi_in_overflow
 #define BR_MIDI_IN_OVERFLOW_CLEAR() (midi_in_overflow = 0u)
 #else
@@ -1474,7 +1578,8 @@ static void br_app_tick_inner(void)
     if (br_engine_pipeline_uncontained_fault_get() ||
         br_diagnostic_restore_in_progress) return;
 #if defined(FM1_DEVICE)
-    if (BR_MIDI_IN_OVERFLOW() || midi_in_stalled) {   /* stalled: platform_poll dropped what waited (midi_in_stall.h) */
+    if (BR_MIDI_IN_OVERFLOW() || midi_in_stalled) {   /* the jack's input overflowed, an update session dropped
+                                                       * input, or platform_poll dropped what waited (midi_in_stall.h) */
         uint32_t irq_state;
         if (!br_foreground_mutation_begin(&irq_state)) return;
         mi_r = mi_w; BR_MIDI_IN_OVERFLOW_CLEAR(); midi_in_stalled = 0u;
@@ -1848,8 +1953,11 @@ static void br_app_tick_inner(void)
         } else if (cue_active && fm1_ms-br_ui.last_draw>=32u) {
             br_draw_more=(uint8_t)br_draw_pass_with(es_draw_cue);br_ui.last_draw=fm1_ms;
         }
-        /* Show the page before doing storage work, then scan between draws. */
-        if (!br_ui.redraw && !br_draw_more) es_scan_tick();
+        /* Pause background checks during a turn or a run of button presses.
+         * Get a missing slot preview promptly. SAVE and LOAD still require
+         * full validation and can request it immediately in es_confirm. */
+        if (!br_ui.redraw && !br_draw_more && (fm1_ms-es_input_time>=120u ||
+            (es.mode==3 && (unsigned)es.slot<ES_SLOTS && !es_directory[es.slot].state))) es_scan_tick();
 #endif
         return;
     }
@@ -2150,9 +2258,16 @@ static void br_app_tick(void)
     /* Also releases on every early return from the input path. */
     br_ps_tick_release();
     br_ps_tick_service();
-#if BR_CAP_READER
-    br_reader_tick();
+#if BR_FROZEN_SAVE
+    /* The transport and input have run and the pattern claim is released. */
+    if (es_frozen_pending) es_frozen_tick();
+#if defined(FM1_DEVICE)
+    _Static_assert(BR_V17_PATTERN_BLOCK_COUNT == FM1_PROJECT_PATTERN_BLOCKS, "session blocks");
+    if (es_frozen_pending)
+        (void)br_frozen_prepare(&br_frozen, br_loaded.b, br_pending_save.b);
 #endif
+#endif
+    br_reader_tick();
 }
 
 #if defined(FM1_DEVICE) && defined(FM1_PATTERN_PROJECT_TARGET) && FM1_PATTERN_PROJECT_TARGET

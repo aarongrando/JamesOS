@@ -67,6 +67,23 @@ int main(int argc, char **argv)
             HD_CHECK(!memcmp(ref, fb, sizeof ref), "part %u: COMP KNOBS -> GLO screen %u equals a clean draw", part, destinations[k]);
         }
     }
+    /* The two compressor pages share the meter and have different controls.
+     * Returning to either one, even midway through a sliced draw of its
+     * neighbour, must restore all controls before the frame finishes. */
+    for (uint32_t screen = 4u; screen <= 5u; ++screen) {
+        br_app_init(); host_after_intro(); clean(); show(0u, BR_PAGE_MIX, screen);
+        memcpy(ref, fb, sizeof ref);
+        for (uint32_t cut = 1u; cut <= 32u; ++cut) {
+            br_ui.screen[BR_PAGE_MIX] = 9u - screen; br_ui.redraw = 1u;
+            for (uint32_t i = 0; i < cut && (br_ui.redraw || br_draw_more); ++i)
+                br_draw_more = br_draw_pass_with(br_draw);
+            br_ui.screen[BR_PAGE_MIX] = screen; br_ui.redraw = 1u;
+            for (uint32_t i = 0; i < 80u && (br_ui.redraw || br_draw_more); ++i)
+                br_draw_more = br_draw_pass_with(br_draw);
+            HD_CHECK(!br_ui.redraw && !br_draw_more && !memcmp(ref, fb, sizeof ref),
+                     "COMP screen %u restored after %u passes on its neighbour", screen, cut);
+        }
+    }
     /* Faders, HD: every value redraws without leftovers (a draw at level L after another level
      * equals a clean draw at L), and the cap (a neutral bevel) sits inside its strip and climbs
      * monotonically with the level, over most of the track. Global mixer (T1) and kit mixer (lane 1). */

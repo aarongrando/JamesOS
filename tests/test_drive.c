@@ -73,8 +73,50 @@ static double alias_share(uint32_t mode, uint32_t gain, int bin, double amp)
     return tot > 0.0 ? alias / tot : 0.0;
 }
 
+/* Compare the direct branch tests with the original piece-count rule.
+ * Test both directions at each clipping point and at the tiny-step cutoff. */
+static void shaper_boundaries(void)
+{
+    static const float cuts[][4] = {{-1.0f, 1.0f}, {-4.0f, -0.3f, 0.3f, 4.0f}, {-0.45f, 0.7f}};
+    for (uint32_t mode = 0; mode < 3; ++mode) {
+        unsigned count = mode == 1u ? 4u : 2u;
+        float points[4 * 5];
+        for (unsigned i = 0; i < count; ++i) {
+            float x = cuts[mode][i];
+            points[5*i] = x - BR_ADAA_EPS;
+            points[5*i+1] = nextafterf(x, -INFINITY);
+            points[5*i+2] = x;
+            points[5*i+3] = nextafterf(x, INFINITY);
+            points[5*i+4] = x + BR_ADAA_EPS;
+        }
+        for (unsigned i = 0; i < 5 * count; ++i) for (unsigned j = 0; j < 5 * count; ++j) {
+            float a = points[i], b = points[j], d = b - a, mid = (a + b) * 0.5f, want;
+            unsigned ia = 0, ib = 0;
+            for (unsigned k = 0; k < count; ++k) {
+                ia += a > cuts[mode][k];
+                ib += b > cuts[mode][k];
+            }
+            int tiny = d > -BR_ADAA_EPS && d < BR_ADAA_EPS;
+            if (mode == 0u) {
+                if (a >= -1.0f && a <= 1.0f && b >= -1.0f && b <= 1.0f)
+                    want = (a + b) * (0.5f - (a * a + b * b) * (1.0f / 12.0f));
+                else if ((a >= 1.0f && b >= 1.0f) || (a <= -1.0f && b <= -1.0f))
+                    want = br_adaa_od_f(b);
+                else want = tiny ? br_adaa_od_f(mid) : (br_adaa_od_F(b) - br_adaa_od_F(a)) / d;
+            } else if (mode == 1u) {
+                assert(ia == br_adaa_dist_piece(a) && ib == br_adaa_dist_piece(b));
+                want = ia == ib || tiny ? br_adaa_dist_f(mid) : (br_adaa_dist_F(b) - br_adaa_dist_F(a)) / d;
+            } else {
+                want = ia == ib || tiny ? br_adaa_fuzz_f(mid) : (br_adaa_fuzz_F(b) - br_adaa_fuzz_F(a)) / d;
+            }
+            assert(br_adaa_step(mode, a, b, ia, ib) == want);
+        }
+    }
+}
+
 int main(void)
 {
+    shaper_boundaries();
     br_app_init();
     /* Anti-aliasing: the shapers are band-limited by first-order ADAA, so folded-back energy stays small
      * (without it distortion measures about 0.6 % and fuzz about 5 % on these tones; with it, 0.02 % and 0.26 %). */
@@ -222,6 +264,13 @@ int main(void)
         for (int pass = 0; pass < 2; ++pass) {
             br_app_init(); fm1_ms = 1000u;
             br_part[0].revision++; br_part[0].sound.drive = pass ? 127u : 0u;
+            /* Compare the dry path after the drive fade. Tape and Space would
+             * keep replaying the driven samples well beyond the fade. */
+            br_part[0].sound.delay = br_part[0].sound.reverb = 0u;
+            br_master.revision++;
+            br_master.fx.filter = 64u;
+            ++br_master.fx.filter_snap_generation;
+            RING_PUBLISH(); br_master.revision++;
             br_part[0].fx.drive_mode = 2u; br_part[0].fx.drive_gain = 110u; br_part[0].fx.drive_tone = 100u;
             RING_PUBLISH(); br_part[0].revision++;
             br_engine_note_on(0u, 60u, 100u);
@@ -267,7 +316,7 @@ int main(void)
             double difference = 0;
             for (int i = 0; i < 8192; ++i) {
                 int32_t x = i < 512 ? (int32_t)(10000.0 * sin(2.0 * M_PI * 5000.0 * i / 22050.0)) : 0;
-                int32_t y = br_fx_delay_loop(&br_fx_track[0], 0, x, &controls);
+                int32_t y = br_fx_delay_loop(&br_fx_track[0], BR_POLY_DELAY_LINE(0), x, &controls);
                 if (!pass) reference[i] = y; else difference += fabs((double)y - reference[i]);
             }
             if (pass) assert(difference > 10000);
@@ -354,7 +403,7 @@ int main(void)
         br_control_turn(3u, 40); assert(br_part_pending[1].mod_feedback == 40u);
         br_ui.screen[BR_PAGE_FX] = BR_FX_REVERB;
         assert(!strcmp(br_control(3u).label, "PRE DELAY"));
-        br_control_turn(3u, 11); assert(br_master.reverb_extra[0] == 11u && (br_master.reverb_manual & 32u));
+        br_control_turn(3u, 11 - br_master.reverb_extra[0]); assert(br_master.reverb_extra[0] == 11u && (br_master.reverb_manual & 32u));
         assert(!strcmp(br_control(3u).text, "1/8"));
         br_ui.screen[BR_PAGE_FX] = BR_FX_DRIVE;
         for (uint32_t mode = 0u; mode < 3u; ++mode) {

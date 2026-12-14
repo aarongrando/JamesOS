@@ -41,6 +41,7 @@ static int32_t br_mod_clamp_q15(int32_t x)
 /* MOD DEPTHS: 0..127 maps -100%..+100% around unity at 64. */
 BR_COLD_SIZE static int32_t br_mod_attenuate(int32_t amount_q8, uint32_t value)
 {
+    if (!amount_q8 || value == 64u) return amount_q8;
     if (value > 127u) value = 127u;
     if (value <= 64u) return (int32_t)((int64_t)amount_q8 * value / 64);
     return amount_q8 + (int32_t)((int64_t)amount_q8 * (value - 64u) / 63);
@@ -148,15 +149,23 @@ static uint32_t br_env_level(uint32_t pos)
     return x * (x + 1u) >> 17;
 }
 
+/* Exact floor(sqrt(level << 17)) in Q31 position units. Normalize by
+ * powers of four so the true root x is between 32768 and 65535.
+ * The linear estimate differs by at most 2048. A Newton step from y
+ * overshoots by (y-x)^2/(2y) before truncation, under 61 then under 1.
+ * The last integer estimate is therefore exact or one high. Even the
+ * maximum radicand 0xfffe0000 lies below 65535 squared. */
 static __attribute__((noinline)) uint32_t br_env_pos(uint32_t level)
 {
-    uint32_t v = level << 17, root = 0u, bit = 1u << 30;
-    while (bit) {
-        if (v >= root + bit) { v -= root + bit; root = (root >> 1) + bit; }
-        else root >>= 1;
-        bit >>= 2;
-    }
-    return root << 15;
+    uint32_t v = level << 17;
+    if (!v) return 0u;
+    uint32_t shift = __builtin_clz(v) & ~1u;
+    v <<= shift;
+    uint32_t root = 24576u + (v >> 17) + (v >> 19);
+    root = (root + v / root) >> 1;
+    root = (root + v / root) >> 1;
+    root -= root * root > v;
+    return (root >> (shift >> 1)) << 15;
 }
 
 BR_COLD_SIZE static void br_mod_note_on(br_mod_state_t *s, const br_mod_config_t *c,
@@ -206,24 +215,33 @@ static void br_mod_advance(br_mod_state_t *s, const br_mod_config_t *c, uint32_t
      * empty n-iteration loop while leaving the independent LFO/RNG advance
      * below untouched. This also avoids duration setup when n is zero. */
     if (n && s->stage != BR_MOD_ENV_OFF && s->stage != BR_MOD_ENV_SUSTAIN) {
-        uint32_t sustain = br_mod_clamp_u7(c->sustain) * 32767u / 127u;
-        uint32_t target = br_env_pos(sustain);
-        uint32_t attack = br_time_samples(c->attack, 0u);
-        uint32_t decay = br_time_samples(c->decay, 1u);
-        uint32_t release = br_time_samples(c->release, 1u);
-        uint32_t left = n;
+        /* Compute steps only for stages we reach. A short looping envelope
+         * can revisit attack and decay several times in a single block. */
+        uint32_t left = n, attack_step = 0u, decay_step = 0u;
+        uint32_t sustain = 0u, target = 0u;
         /* Whole segments per block, sample-exact with the per-sample rule:
          * each sample adds/subtracts one fractional step, and the sample that
          * reaches or passes a segment end lands on it exactly. */
         while (left) {
             uint32_t distance, step;
             if (s->stage == BR_MOD_ENV_ATTACK) {
+                if (!attack_step) {
+                    uint32_t attack = br_time_samples(c->attack, 0u);
+                    attack_step = ((32767u << 16) + attack - 1u) / attack;
+                }
                 distance = (32767u << 16) - s->env_pos;
-                step = ((32767u << 16) + attack - 1u) / attack;
+                step = attack_step;
             } else if (s->stage == BR_MOD_ENV_DECAY) {
+                if (!decay_step) {
+                    uint32_t decay = br_time_samples(c->decay, 1u);
+                    sustain = br_mod_clamp_u7(c->sustain) * 32767u / 127u;
+                    target = br_env_pos(sustain);
+                    decay_step = (BR_ENV_POS_TOP - target + decay - 1u) / decay;
+                }
                 distance = s->env_pos > target ? s->env_pos - target : 0u;
-                step = (BR_ENV_POS_TOP - target + decay - 1u) / decay;
+                step = decay_step;
             } else {
+                uint32_t release = br_time_samples(c->release, 1u);
                 distance = s->env_pos;
                 step = (br_env_pos(s->release_start) + release - 1u) / release;
             }
@@ -331,6 +349,12 @@ BR_COLD_SIZE static void br_mod_add(int32_t amount[BR_TARGET_COUNT], uint32_t ta
     if (br_mod_target_active(target)) amount[target] += value;
 }
 
+static inline int32_t br_mod_limit_q8(int32_t amount)
+{
+    return amount < -BR_MOD_Q8_FULL ? -BR_MOD_Q8_FULL :
+           amount > BR_MOD_Q8_FULL ? BR_MOD_Q8_FULL : amount;
+}
+
 /* Apply a Q8 sum to a 0..127 control, rounded to the nearest step. */
 BR_COLD_SIZE static void br_mod_u7_range(uint32_t *value, int32_t delta_q8, int32_t low, int32_t high)
 {
@@ -391,9 +415,10 @@ BR_COLD_SIZE static void br_mod_effective(br_mod_state_t *state, const br_mod_co
         base->harmonics_mod ? base->harmonics_mod - 1u : 64u);
     if (br_is_plaits(base->preset))
         amount[BR_TARGET_COLOR] = br_mod_attenuate(amount[BR_TARGET_COLOR], base->morph_mod);
-    for (target = 1; target < BR_TARGET_COUNT; ++target)
-        amount[target] = amount[target] < -BR_MOD_Q8_FULL ? -BR_MOD_Q8_FULL :
-                         amount[target] > BR_MOD_Q8_FULL ? BR_MOD_Q8_FULL : amount[target];
+    /* The u7 and fine writers saturate the sum to 0..127. A delta beyond
+     * +/-127 already reaches that endpoint from any valid base. Keep the
+     * explicit limit for pitch, model, rate and gate (OPEN is 128). */
+    amount[BR_TARGET_PITCH] = br_mod_limit_q8(amount[BR_TARGET_PITCH]);
     state->fine[BR_FINE_TIMBRE] = br_mod_u7_fine(&sound->timbre, amount[BR_TARGET_TIMBRE]);
     state->fine[BR_FINE_COLOR] = br_mod_u7_fine(&sound->color, amount[BR_TARGET_COLOR]);
     /* The filter control is bipolar (0..62 low-pass, 63/64 open, 65..127 high-pass). Modulation sweeps through
@@ -410,7 +435,7 @@ BR_COLD_SIZE static void br_mod_effective(br_mod_state_t *state, const br_mod_co
     if (br_is_plaits(base->preset)) {
         /* Full-scale modulation spans all model indices around the base;
          * keep the actual sound settings and saved preset unchanged. */
-        int32_t q = amount[BR_TARGET_MODEL] * (int32_t)(BR_PLAITS_MODEL_COUNT - 1u);
+        int32_t q = br_mod_limit_q8(amount[BR_TARGET_MODEL]) * (int32_t)(BR_PLAITS_MODEL_COUNT - 1u);
         int32_t delta = q < 0 ? -((-q + BR_MOD_Q8_FULL / 2) / BR_MOD_Q8_FULL) :
                                 (q + BR_MOD_Q8_FULL / 2) / BR_MOD_Q8_FULL;
         int32_t model = (int32_t)(base->preset - BR_FIRST_PLAITS) + delta;
@@ -424,7 +449,7 @@ BR_COLD_SIZE static void br_mod_effective(br_mod_state_t *state, const br_mod_co
      * sessions. 128 is OPEN and must remain distinct from the 0..127 range. */
     if (br_is_kit(base->preset)) {
         int32_t gate = (int32_t)(base->gate > BR_GATE_OPEN ? BR_GATE_OPEN : base->gate) +
-                       ((amount[BR_TARGET_KIT_GATE] + 128) >> 8);
+                       ((br_mod_limit_q8(amount[BR_TARGET_KIT_GATE]) + 128) >> 8);
         sound->gate = (uint32_t)(gate < 0 ? 0 : gate > (int32_t)BR_GATE_OPEN ? BR_GATE_OPEN : gate);
     }
     br_mod_u7(&sound->delay, amount[BR_TARGET_DELAY]);
@@ -432,7 +457,8 @@ BR_COLD_SIZE static void br_mod_effective(br_mod_state_t *state, const br_mod_co
     br_mod_u7(&fx->mod_mix, amount[BR_TARGET_MOD]);
     state->fine[BR_FINE_HARMONICS] = br_mod_u7_fine(&sound->plaits_harmonics, amount[BR_TARGET_HARMONICS]);
     br_mod_u7(&sound->plaits_aux, amount[BR_TARGET_OUTPUT]);
-    for (i = 0; i < BR_LFOS; ++i) state->lfo_rate_mod[i] = amount[BR_TARGET_LFO1_RATE + i];
+    for (i = 0; i < BR_LFOS; ++i)
+        state->lfo_rate_mod[i] = br_mod_limit_q8(amount[BR_TARGET_LFO1_RATE + i]);
     /* 127 units = 24 st, so Q8 units * 12/127 = Q7 semitones (0.78 cent). */
     *pitch_mod_q7 = (amount[BR_TARGET_PITCH] * 12 +
                      (amount[BR_TARGET_PITCH] < 0 ? -63 : 63)) / 127;

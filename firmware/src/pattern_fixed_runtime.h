@@ -38,6 +38,9 @@ typedef struct {
     unsigned initializing, active;
 } fm1_fixed_runtime_cert;
 typedef struct fm1_fixed_runtime {
+    /* Non-null only during a synchronous, pre-staged QuickSave.
+     * The port supplies the frozen adapter inputs before preparation. */
+    const char *frozen_name;
     fm1_fixed_bridge bridge;
     fm1_fixed_bridge_ops bridge_ops;
     const fm1_fixed_runtime_port *port;
@@ -51,6 +54,7 @@ typedef struct fm1_fixed_runtime {
     pps_owner_lease lease[2];
     fm1_fixed_runtime_cert cert[2];
     uint8_t factory_arena[1];
+    uint8_t compact_writes; /* Explicit, volatile preference. Zero means v7. */
     fm1_fixed_stage stage;
     fm1_pair_bridge pair;
     br_pattern_bank staged_bank, old_bank;
@@ -58,6 +62,10 @@ typedef struct fm1_fixed_runtime {
 } fm1_fixed_runtime;
 /* Zero initialize once; no binding performs I/O. */
 int fm1_fixed_runtime_bind(fm1_fixed_runtime *, const fm1_fixed_runtime_port *);
+/* A host can opt into compact SAVE and working copies for this binding.
+ * Device builds refuse the opt-in unless explicitly enabled at compile time.
+ * Importing a compact backup requires the same opt-in. */
+int fm1_fixed_runtime_set_write_version(fm1_fixed_runtime *, unsigned version);
 /* Full read-only scan; empty only when both whole sectors are erased. The
  * caller supplies private output disjoint from live engine state, all loaned
  * buffers, callback contexts and configurations. */
@@ -72,6 +80,8 @@ typedef struct {
 } fm1_project_list_entry;
 int fm1_fixed_runtime_list(fm1_fixed_runtime *, uint32_t first,
                            fm1_project_list_entry out[FM1_PROJECT_LIST_PAGE]);
+/* Same provisional checks, limited to one visible slot per UI tick. */
+int fm1_fixed_runtime_preview(fm1_fixed_runtime *, uint32_t slot, fm1_project_list_entry *out);
 /* Explicit NEW: commit W00 first, then adopt Pattern 1; caller owns immutable
  * validated factory input disjoint from all runtime/loan/live buffers,
  * configurations and opaque callback contexts for the whole call. */

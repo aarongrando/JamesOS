@@ -311,6 +311,53 @@ def test_info_lists_all():
     assert code == 3 and 'not found' in err
 
 
+def test_identity_selection():
+    """--identity PREFIX picks the unit by its answer, whatever its port is called"""
+    for order in ((0, 1, 2), (2, 1, 0), (1, 2, 0)):
+        a = Device('FM-1_9261111', FM1_LDR, 'FM-1')            # the port "FM-1" is a different unit each time
+        c = Device('FM-1_9262222', FM1_LDR, 'FM-1 2nd')
+        k = smk()
+        devs = [a, c, k]
+        # install on each by prefix; the others are never written, and the restart check finds the written unit
+        for want, target in (('FM-1_92622', c), ('FM-1_9261111', a), ('fm-1_92611', a)):
+            for d in devs:
+                d.written, d.upgrades, d.mode = None, [], 'app'
+            a.app, c.app = 'FM-1_9261111', 'FM-1_9262222'
+            code, out, err = install(Backend(*[devs[i] for i in order]), FM1, FM1_LDR, '--identity', want)
+            assert code == 0 and target.written == FM1, (order, want, code, err)
+            assert all(untouched(d) for d in devs if d is not target), (order, want)
+        a.app, c.app = 'FM-1_9261111', 'FM-1_9262222'
+        for d in devs:
+            d.written, d.upgrades, d.mode = None, [], 'app'
+        b = Backend(*[devs[i] for i in order])
+        # no match: exit 3, the identities seen are listed, nothing written
+        code, out, err = install(b, FM1, FM1_LDR, '--identity', 'FM-1_999')
+        assert code == 3 and 'FM-1_9261111' in err and 'FM-1_9262222' in err and 'SMK-37 Pro_9260001' in err, err
+        assert all(untouched(d) for d in devs)
+        # several match: exit 2, listed, nothing written
+        code, out, err = install(b, FM1, FM1_LDR, '--identity', 'FM-1_926')
+        assert code == 2 and 'FM-1_9261111' in err and 'FM-1_9262222' in err and 'several' in err, err
+        assert all(untouched(d) for d in devs)
+        # --port together with --identity: only that port, identity still checked
+        code, out, err = install(Backend(*[devs[i] for i in order]), FM1, FM1_LDR, '--port', 'FM-1 2nd', '--identity', 'FM-1_9261')
+        assert code == 3 and all(untouched(d) for d in devs), err
+        code, out, err = install(Backend(*[devs[i] for i in order]), FM1, FM1_LDR, '--port', 'FM-1 2nd', '--identity', 'FM-1_9262')
+        assert code == 0 and c.written == FM1 and untouched(a) and untouched(k), err
+        c.written, c.upgrades, c.mode, c.app = None, [], 'app', 'FM-1_9262222'
+        # a match of the other model than the package is refused, nothing written
+        code, out, err = install(Backend(*[devs[i] for i in order]), FM1, FM1_LDR, '--identity', 'SMK-37 Pro_965')
+        assert code == 3 and all(untouched(d) for d in devs), err
+        code, out, err = install(Backend(*[devs[i] for i in order]), FM1, FM1_LDR, '--identity', 'SMK-37')
+        assert code == 6 and all(untouched(d) for d in devs), err
+        # --info
+        code, out, err = info(Backend(*[devs[i] for i in order]), '--identity', 'FM-1_92622')
+        assert code == 0 and out.strip().splitlines() == ['FM-1_9262222  [running]  port: FM-1 2nd'], out
+        code, out, err = info(Backend(*[devs[i] for i in order]), '--identity', 'nothing')
+        assert code == 3 and 'FM-1_9261111' in err, err
+        code, out, err = info(Backend(*[devs[i] for i in order]), '--identity', 'FM-1_926')
+        assert code == 2, err
+
+
 def test_single_device_paths():
     d = fm1()
     code, out, err = install(Backend(d), FM1, FM1_LDR)

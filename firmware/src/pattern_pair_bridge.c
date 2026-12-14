@@ -49,6 +49,7 @@ static int setup(fm1_pair_bridge *b, uint32_t slot, pops_certify_fn cert, void *
     if (!allowed(g))
         return 0;
     *wrapped = *b->store;
+    wrapped->inspection = fm1_pair_inspection(b->stage);
     wrapped->ctx = g;
     wrapped->read = rd;
     wrapped->program = pg;
@@ -88,8 +89,8 @@ static int same_initial(fm1_pair_bridge *b, const pps_reader *r, const char *nam
             if (b->scratch[n] != 255u)
                 return PS_CORRUPT;
     }
-    rc = fm1_codec_source_encode(fm1_project_source_read, source, source->total, b->encoded,
-                                 PPS_MAX_PAYLOAD, &length);
+    rc = fm1_codec_source_fit(fm1_project_source_read, source, source->total, b->encoded,
+                               PPS_MAX_PAYLOAD, &length);
     if (rc == FM1_CODEC_FULL)
         return FM1_FIXED_FULL;
     if (rc != FM1_CODEC_OK)

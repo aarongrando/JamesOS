@@ -503,6 +503,10 @@ static int fm1_app_command(uint32_t cmd, const uint8_t *body, uint32_t n,
     if (br_import_state!=0u && (uint32_t)(fm1_ms-br_import_last_ms)>=120000u) { br_import_state=0; br_import_nonce=0; br_import_length=0; memset(br_diagnostic_chunks,0,sizeof br_diagnostic_chunks); }
     if (br_export_nonce && (uint32_t)(fm1_ms-br_export_last_ms)>=120000u) { br_export_nonce=0; br_export_length=0; }
     if (br_diagnostic_upload_length && (uint32_t)(fm1_ms-br_diagnostic_upload_ms)>=120000u) br_diagnostic_upload_length=0;   /* it blocked exports and the delete review until a restart */
+#if BR_FROZEN_SAVE
+    if (br_frozen.slot_plus_one && ((cmd>=0xd6u && cmd<=0xe5u) ||
+        cmd==0x64u || cmd==0x65u)) return 0;
+#endif
     /* Project list v1: six status/name entries per bounded page. PRESENT
      * means CRC-checked, not semantically validated or guaranteed loadable. */
 #if defined(FM1_PATTERN_DELETE_PROTOCOL) && FM1_PATTERN_DELETE_PROTOCOL

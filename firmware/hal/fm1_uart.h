@@ -56,13 +56,10 @@ FM1_INLINE void fm1_uart1_midi_init(volatile uint8_t *ring, uint32_t len)
     FM1_UT1_CON0 |= 1u;                                /* UTEN last */
 }
 
-/* Host tests replace these four accesses, not the drain policy or MIDI parser. */
-#ifndef FM1_UART1_CON_READ
 #define FM1_UART1_CON_READ() (FM1_UT1_CON0)
 #define FM1_UART1_CON_WRITE(v) (FM1_UT1_CON0 = (uint16_t)(v))
 #define FM1_UART1_COUNT_READ() (FM1_UT1_HRXCNT)
 #define FM1_UART1_SYNC() __asm__ volatile("csync" ::: "memory")
-#endif
 
 FM1_INLINE uint32_t fm1_uart1_rx_take(void)
 {

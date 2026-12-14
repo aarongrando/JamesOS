@@ -27,6 +27,10 @@ typedef struct {
     uint8_t role[16];
     pps_validate validate;
     void *validate_ctx;
+    /* Optional disposable PPS_MAX_PAYLOAD bytes, disjoint from the
+     * store, all inputs, outputs, callbacks, and page scratch. Valid
+     * only for the duration of this single fenced inspection. */
+    uint8_t *inspection;
 } pps_store;
 /* scratch is one 256-byte buffer, disjoint from store, callback state, source,
  * descriptor, info, length and outputs. The validator supplies its own bounded
@@ -37,6 +41,9 @@ typedef struct {
     uint32_t slot, copy, length;
     uint8_t header[256];
 } pps_reader;
+/* Read-only preflight. A write requires an intact pair or a wholly
+ * empty sibling. This result never authorizes a physical erase. */
+int pps_pair_state(const pps_store *, uint32_t slot, void *scratch, int writing);
 int pps_reader_open(const pps_store *, uint32_t slot, pps_reader *, void *scratch);
 /* Returns the canonical name, generation and copy cached by a successful
  * open; it does not reread flash. The descriptor and writer fence must remain

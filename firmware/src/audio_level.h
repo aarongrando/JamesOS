@@ -50,6 +50,22 @@ static inline void fm1_scale_q12_clip_block(int32_t *samples, uint32_t count,
         }
         return;
     }
+    if (gain < 4096u) {
+        /* Last input magnitude whose rounded Q12 result is at most 32767.
+         * A step smaller than 4096 cannot skip that output, so clamping
+         * here is equivalent to clipping afterwards. Even the product
+         * plus rounding bias now fits in one signed word. */
+        const int32_t cap = (int32_t)((32767u * 4096u + 2047u) / gain);
+#if defined(__clang__)
+#pragma clang loop unroll_count(2)
+#endif
+        for (i = 0u; i < count; ++i) {
+            int32_t x = samples[i];
+            x = x > cap ? cap : x < -cap ? -cap : x;
+            samples[i] = (x * (int32_t)gain + 2048 + (x >> 31)) >> 12;
+        }
+        return;
+    }
     for (i = 0u; i < count; ++i) {
         int32_t value = fm1_scale_q12(samples[i], gain);
         samples[i] = value > 32767 ? 32767 : value < -32767 ? -32767 : value;

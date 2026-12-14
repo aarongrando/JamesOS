@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only
- * Differential stream for the WOW range remainder quotient and full master state. */
+ * Differential stream of the master output and full master state, ladder skip off and on. */
 #define DINGHY_HOST 1
 #define BR_FX_MASTER_SKIP_CENTER_LADDER_TEST 1
 #define main host_unused_main
@@ -26,27 +26,6 @@ static void capture(const int32_t *stereo, uint32_t n) {
 int main(void) {
     int32_t audio[512];
     static const uint32_t sizes[] = {1, 16, 32, 63, 127, 256};
-#if BR_MASTER_WOW_RANGE_REMAINDER_ACTIVE
-    /* Complete normalized domain, with a six-unit step across every triangle
-     * point, both signs, endpoint crossings and every WOW control value. */
-    for (uint32_t wow = 0; wow <= 127u; ++wow) {
-        for (int32_t tri = -32767; tri <= 32767; ++tri) {
-            br_master_wow_range_cache_t cache = {0};
-            const int32_t previous = tri >= -32761 ? tri - 6 : tri;
-            const int32_t a = br_master_wow_range_delta(&cache, previous, wow);
-            const int32_t b = br_master_wow_range_delta(&cache, tri, wow);
-            assert(a == previous * (int32_t)wow / 1016);
-            assert(b == tri * (int32_t)wow / 1016);
-            /* A large discontinuity and an amount change must both reseed. */
-            if ((tri & 255) == 0) {
-                const uint32_t next_wow = (wow + 19u) & 127u;
-                assert(br_master_wow_range_delta(&cache, -tri, next_wow) ==
-                       (-tri * (int32_t)next_wow) / 1016);
-            }
-        }
-    }
-    br_master_wow_remainder_hits = 0u;
-#endif
     br_app_init(); fm1_ms = 1000u;
     memset(&br_gf, 0, sizeof br_gf);
     br_master.fx.env_depth = 0;
@@ -95,9 +74,6 @@ int main(void) {
             }
         } else capture(audio, n);
     }
-#if BR_MASTER_WOW_RANGE_REMAINDER_ACTIVE
-    assert(br_master_wow_remainder_hits > 100u);
-#endif
 #if BR_FX_MASTER_SKIP_CENTER_LADDER
     assert(br_master_skip_center_ladder_hits > 100u);
 #endif

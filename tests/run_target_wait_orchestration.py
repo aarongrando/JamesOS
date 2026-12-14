@@ -67,8 +67,9 @@ assert bool(poly_redefinition) == bool(known["BR_POLY_SUPPORT"]), \
     f"late-owner redefinition {'missing' if known['BR_POLY_SUPPORT'] else 'unexpected'} (BR_POLY_SUPPORT={known['BR_POLY_SUPPORT']})"
 assert "BR_POLY_STANDARD_GRAPH" in poly_redefinition or not known["BR_CAP_POLY"]
 seal_start = source.index("if (br_audio_source_queue.fixed_plan_active &&", position)
-seal_end = source.index("#endif", seal_start)
-seal = "#if BR_AUDIO_FUSION_FIXED_PLAN\n" + source[seal_start:seal_end] + "#endif"
+seal_end = source.index("fixed_complete = br_audio_fixed_plan_seal_completed();", seal_start)
+seal_end = source.index("\n", seal_end) + 1
+seal = source[seal_start:seal_end]
 start = source.index("if (br_audio_source_publication_enabled) {", seal_end)
 end = source.index("if (!br_audio_source_publication_enabled &&\n                c1_extended", start)
 classification = source[start:end]
@@ -83,7 +84,7 @@ for prefix in ("if (!br_audio_source_publication_enabled &&\n                c1_
                "if (cpu0_ok == BR_AUDIO_QUEUE_COMPLETE_LATE)"):
     selected, position = block(prefix, position)
     classifiers.append(selected)
-start = source.index("if (\n#if BR_AUDIO_FUSION_FIXED_PLAN", position)
+start = source.index("if (\n                !fixed_complete ||", position)
 brace = source.index("{", start)
 fault_condition = source[start:brace] + "{ ++fault_path; }"
 

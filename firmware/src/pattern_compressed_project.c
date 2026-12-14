@@ -90,7 +90,7 @@ int fm1_compressed_project_decode(const uint8_t *data, size_t length,
     if (!data || length < 12 || length > 3584u || memcmp(data, "PSC\3", 4))
         return FM1_PROJECT_INVALID;
     n = get32(data + 4);
-    if (n > FM1_PROJECT_MAX || n < FM1_PROJECT_HEADER_BYTES + FM1_PROJECT_SESSION ||
+    if (n > FM1_PROJECT_MAX || n < FM1_PROJECT_HEADER_BYTES + FM1_PROJECT_MIN_SESSION ||
         fm1_pattern_codec_validate(data, length, n) != FM1_CODEC_OK)
         return FM1_PROJECT_INVALID;
     memset(&s, 0, sizeof s);

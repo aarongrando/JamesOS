@@ -1,5 +1,5 @@
 /* Shared project workflow and display for device and emulator. */
-static uint32_t es_knob_active = 4u, es_knob_time, es_knob_mode;
+static uint32_t es_knob_active = 4u, es_knob_time, es_knob_mode, es_input_time;
 static void es_menu_icon(int kind,int x,int y,uint16_t color) {
     { /* Disk (shutter, label, clipped corner), folder with a raised tab, or a note with a plus: fine strokes. */
         static const int8_t seg[24][4]={
@@ -34,7 +34,9 @@ static void es_button_cue(int x,int y,int w,int h) {
 static void es_selected_row(int y) {
     hds_bar(y,BR_GLOBAL_ACC);
 }
-static void es_knob_icon(int x,int y,uint16_t color) { br_knob_icon(x,y,color); }
+static void es_knob_icon(int x,int y,uint16_t color) {
+    br_knob_icon(x,y,color);
+}
 static void es_slot_string(char *out, int slot, const char *suffix, uint32_t cap) {
     if(cap<4u)return;
     out[0]=(char)('0'+(slot+1)/10);out[1]=(char)('0'+(slot+1)%10);out[2]=0;
@@ -43,10 +45,33 @@ static void es_slot_string(char *out, int slot, const char *suffix, uint32_t cap
 static void es_draw_cue(void) {   /* the cue bar alone: its slides while a message shows */
     br_draw_cue_bar(es.mode==1?2u:es.mode==3?10u:es.mode==4?9u:es.mode==5?5u:es.mode>=4?4u:3u,0u);
 }
+/* An edit often changes a single character. Keep six checksums per five-line
+ * strip and send the span of changed cells in one LCD window. Pack before the
+ * blit, so deferred rows still go through the normal sliced drawing path. */
+static void es_send_strip(uint32_t band) {
+    static uint32_t crc[37][6];
+    uint32_t left=240u, right=0u;
+    for(uint32_t c=0;c<6u;c++){
+        uint32_t h=br_pass.epoch;
+        for(uint32_t y=0;y<cv_h;y++){
+            const uint16_t *p=cv_px+y*240u+c*40u;
+            for(uint32_t i=0;i<40u;i++)h=(h^p[i])*16777619u;
+        }
+        if(h!=crc[band][c]){
+            crc[band][c]=h;
+            if(left==240u)left=c*40u;
+            right=c*40u+40u;
+        }
+    }
+    if(right){
+        br_canvas_crop(left,0u,right-left,cv_h);
+        cv_blit(left,32u+5u*band);
+    }
+}
 static void es_draw(void) {
     static const char *actions[]={"QUICKSAVE","SAVE AS","LOAD","INIT"};
     static const char *choices[]={"SAVE","DISCARD","CANCEL"};
-    char text[40],number[16],slot_labels[5][20];es_record r;uint32_t p=br_ui.part;
+    char text[40],number[16],slot_labels[5][20];es_record r;
     int first_slot=br_clip(es.slot-2,0,ES_SLOTS-5);
     if(es.mode==3)for(int i=0;i<5;i++){
         int slot=first_slot+i;
@@ -56,65 +81,72 @@ static void es_draw(void) {
     const char *name=es.mode==1?"SAVE":es.mode==2?"SAVE FIRST?":
         es.mode==3?"CHOOSE SLOT":es.mode==4?"SAVE AS":
         es.mode==5?"OVERWRITE":"CONFIRM";
-    /* Drawn only when something it shows changed (h), in 10-row bands of which only those whose pixels
-     * changed go out (br_crc_blit), a pass's worth at a time (br_band). The header and strip are as on the
-     * main screen; entering from it is a new epoch, leaving it a layout change. */
-    static uint32_t es_old; static uint8_t es_next;
-    uint32_t h=((((((uint32_t)es.mode*8u+(uint32_t)es.action)*8u+(uint32_t)es.choice)*16u+(uint32_t)es.slot)*4u+
-        (uint32_t)es.slot_purpose)*16u+(uint32_t)es.cursor)*8u+es_knob_active*2u+(es_knob_mode==(uint32_t)es.mode);
-    h=h*31u+br_hash_text(es.name)+br_hash_text(name)*7u;
-    if(es.mode==3)for(int i=0;i<5;i++)h=h*31u+br_hash_text(slot_labels[i]);
+    int top=es.mode==3?65:113, bottom=es.mode==3?195:es.mode==1?209:201;
+    int rows=es.mode==3?5:es.mode==1?4:3, step=es.mode==3?22:es.mode==1?19:23;
+    int selected=es.mode==3?es.slot-first_slot:es.mode==1?es.action:es.choice;
+    uint32_t active=es_knob_mode==(uint32_t)es.mode?es_knob_active:4u;
+    uint32_t field=br_hash_text(es.name)*17u+es.slot;
     if(br_draw_layout_old!=0xffffffffu){br_draw_layout_old=0xffffffffu;br_pass.epoch+=0x9e3779b9u;}
     /* Keep the cue bar intact while the body is refreshed. The last body
      * strip stops at row 215; clearing through row 239 caused visible flashes
      * before the separate cue-bar blit restored it. */
-    /* The header and strip as on the main screen, drawn by it (br_draw_top: a playing pattern moves only
-     * the metronome's arm and the playhead); the body below them in bands from h. */
+    /* A playing pattern moves only the metronome arm and the playhead here. */
     br_top.name=name;br_top.battery=fm1_battery_level();br_top.save=1u;
     br_draw_top(0u);
-    for(int y=32;y<216;y=y<40?40:y+10){   /* rows 32..39, then 10-row bands from row 40 */
-        uint32_t rows=y<40?8u:(uint32_t)(216-y);if(rows>10u)rows=10u;
-        if(!br_band(&es_old,&es_next,h,(uint32_t)(y-30)/10u,0u))continue;
-        cv_begin(240,rows,BR_BACKGROUND);cv_oy=-y;
-        /* The shared header and sequence strip stay fixed; move the menu body. */
-        cv_oy=-y-8;
-        if(es.mode==1 || es.mode==2 || es.mode==3){
-            int top=es.mode==3?65:113, bottom=es.mode==3?195:es.mode==1?209:201;
-            uint32_t active=es_knob_active==0u && es_knob_mode==(uint32_t)es.mode;
-            hds_chip(3,top,C_WHITE,BR_GLOBAL_ACC,active);
+    /* Start with the choices on entry. Give each strip its own key so a
+     * moving knob does not keep restarting the picture at the top. */
+    for(int i=0;i<37 && !(br_pass.on && br_pass.more);i++){
+        int band=(i+(es.mode<=2?14:es.mode==3?5:0))%37;
+        int y=40+5*band;   /* content coordinates include the 8 px menu offset */
+        uint32_t h=0u;
+        int first=0,last=0;
+        if(es.mode<=3){
+            if(y+5>top && y<top+20){
+                h=active;
+                if(es.mode==3)h=h*32u+es.slot*2u+es.slot_purpose;
+            }
+            /* Include the bar's rounded edges and both neighbours on a shared row. */
+            while(first<rows && top+23+step*first+19<=y)++first;
+            last=first;
+            while(last<rows && top+23+step*last-4<y+5){
+                if(es.mode==3)h=h*31u+br_hash_text(slot_labels[last]);
+                h=h*2u+(last==selected);
+                ++last;
+            }
+        }else if(es.mode==4){
+            if(y>=65 && y<85)h=active==1u;
+            if(y>=85 && y<110)h=field*17u+es.cursor;
+            if(y>=105 && y<130)h=h*37u+es.cursor*2u+(active==0u);
+        }else if(y<120)h=field;
+        if(!br_region(&br_band_crc[band],h*7u+(uint32_t)es.mode,0u))continue;
+        cv_begin(240,band==36?4u:5u,BR_BACKGROUND);cv_oy=-y;
+        if(es.mode<=3){
+            if(y+5>top && y<top+20){
+                hds_chip(3,top,C_WHITE,BR_GLOBAL_ACC,active==0u);
+                es_knob_icon(8,top+3,!active?C_BLACK:C_WHITE);
+                br_widget_text(24,top+5,BR_PANEL_KNOB1,!active?C_BLACK:C_WHITE);
+                if(es.mode==2)br_widget_text(92,117,"SAVE CURRENT?",BR_DIM);
+                if(es.mode==3){
+                    br_widget_text(92,69,es.slot_purpose==1?"LOAD SLOT":"SAVE SLOT",BR_DIM);
+                    es_slot_string(text,es.slot,"/12",sizeof text);
+                    br_widget_text(br_widget_text_reright(195,text,1),69,text,BR_DIM);
+                }
+            }
             hds_rule(top+20,bottom);
-            es_knob_icon(8,top+3,active?C_BLACK:C_WHITE);
-            br_widget_text(24,top+5,BR_PANEL_KNOB1,active?C_BLACK:C_WHITE);
-        }
-        if(es.mode==1){
-            for(int i=0;i<4;i++){
-                int selected=i==es.action, row=136+i*19;
-                if(selected)es_selected_row(row);
-                es_menu_icon(i<2?0:i-1,12,row,selected?C_BLACK:C_WHITE);
-                br_widget_text_2x(36,row,actions[i],selected?C_BLACK:C_WHITE);
+            for(int j=first;j<last;j++){
+                int row=top+23+j*step;
+                uint16_t color=j==selected?C_BLACK:C_WHITE;
+                if(j==selected)es_selected_row(row);
+                if(es.mode==1)es_menu_icon(j<2?0:j-1,12,row,color);
+                br_widget_text_2x(es.mode==1?36:12,row,
+                    es.mode==1?actions[j]:es.mode==2?choices[j]:slot_labels[j],color);
             }
-        } else if(es.mode==2){
-            br_widget_text(92,117,"SAVE CURRENT?",BR_DIM);
-            for(int i=0;i<3;i++){
-                int selected=i==es.choice, row=136+i*23;
-                if(selected)es_selected_row(row);
-                br_widget_text_2x(12,row,choices[i],selected?C_BLACK:C_WHITE);
-            }
-        } else if(es.mode==3){
-            br_widget_text(92,69,es.slot_purpose==1?"LOAD SLOT":"SAVE SLOT",BR_DIM);
-            es_slot_string(text,es.slot,"/12",sizeof text);
-            br_widget_text(br_widget_text_reright(195,text,1),69,text,BR_DIM);   /* right edge where the pixel font ends */
-            for(int i=0;i<5;i++){
-                int selected=first_slot+i==es.slot, row=88+i*22;
-                if(selected)es_selected_row(row);
-                br_widget_text_2x(12,row,slot_labels[i],selected?C_BLACK:C_WHITE);
-            }
-        } else if(es.mode==4){
+        } else if(es.mode==4 && y<132){
             int cell_x=8+es.cursor*14, center=cell_x+7;
             int tab_x=cell_x;
             br_widget_text_2x(8,47,"NAME",C_WHITE);
-            uint32_t active1=es_knob_active==1u && es_knob_mode==4u;
-            uint32_t active2=es_knob_active==0u && es_knob_mode==4u;
+            uint32_t active1=active==1u;
+            uint32_t active2=active==0u;
             /* KNOB2 tab on the field's rail; a quiet cell per character, the cursor's cell raised in gold. */
             hd_line(8,84,176,84,RGB(96,104,108));
             hds_chip(8,68,C_WHITE,BR_GLOBAL_ACC,active1);
@@ -138,7 +170,7 @@ static void es_draw(void) {
             br_widget_text_2x(8,47,"SAVE?",C_WHITE);br_text_copy(text,"SLOT ",sizeof text);es_slot_string(number,es.slot,"",sizeof number);br_text_append(text,number,sizeof text);br_widget_text(8,80,text,BR_DIM);
             br_widget_text_2x(8,99,es.name,C_WHITE);
         }
-        cv_oy=0;br_crc_blit(0,(uint32_t)y,&br_band_crc[(y-30)/10]);
+        cv_oy=0;es_send_strip((uint32_t)band);
     }
     if((int32_t)(br_ui.message_until-fm1_ms)<=0)es_draw_cue();   /* while a message shows, its 32 ms slides own the cue */
 }
@@ -210,7 +242,12 @@ static int es_input(uint32_t *buttons,uint32_t *released,uint32_t keys) {
         es.rec_used=1;*buttons&=~(1u<<BTN_SAVE);
         if(!es.mode)es_quick_save();
     } else if(down&(1u<<BTN_SAVE)) {
-        *buttons&=~(1u<<BTN_SAVE);if(!es.mode)es_open();else if(es.mode==4)es.mode=6;else es_confirm();
+        *buttons&=~(1u<<BTN_SAVE);
+#if BR_FROZEN_SAVE
+        if(es_frozen_pending)br_message("REC+" BR_PANEL_SAVE " TO CANCEL");
+        else
+#endif
+        if(!es.mode)es_open();else if(es.mode==4)es.mode=6;else es_confirm();
     }
     if(up&(1u<<BTN_REC)){
         *released&=~(1u<<BTN_REC);
@@ -240,7 +277,7 @@ static int es_input(uint32_t *buttons,uint32_t *released,uint32_t keys) {
         es_knob_active=(b && es.mode==4)?1u:0u;
         es_knob_mode=(uint32_t)es.mode;es_knob_time=fm1_ms;
     }
-    if(a||b||down||up)br_ui.redraw=1;
+    if(a||b||down||up){br_ui.redraw=1;es_input_time=fm1_ms;}
     if(a||b||(down&((1u<<BTN_OCT_DOWN)|(1u<<BTN_OCT_UP))))es.notice[0]=0;
     (void)fm1_enc_take(ENC_KNOB3);(void)fm1_enc_take(ENC_KNOB4);(void)fm1_enc_take(ENC_SELECT);(void)fm1_enc_take(ENC_ALGORITHM);(void)fm1_enc_take(ENC_PRESETS);
 #if BR_PRODUCT_SMK37

@@ -187,6 +187,35 @@ int br_ps_host_export(br_pattern_bank *view, br_pattern_snapshot *active, fm1_pa
     *view=bank; *song=br_ps_state; song->queued=FM1_PATTERN_NONE;
     song->song_enabled=0; song->song_position=0; song->bars_elapsed=0; song->pass=0; song->pre=0; return 1;
 }
+int br_ps_freeze_bank(br_pattern_bank *view, fm1_pattern_song *song, uint8_t *out, size_t capacity)
+{
+    if(!initialized || workspace_lent || !view || !song || !out ||
+       bank.size>bank.capacity || bank.used!=br_ps_state.used || bank.active!=br_ps_state.active ||
+       overlaps(out,capacity,bank.arena,bank.capacity)) return BR_BANK_INVALID;
+#if defined(BR_SPLIT_AUDIO) && defined(FM1_PATTERN_AUDIO_IRQ) && FM1_PATTERN_AUDIO_IRQ
+    /* A queued but unconsumed handoff leaves the current pattern authoritative. */
+    if(runtime_fault || runtime_state>1u || br_pattern_irq_error() ||
+       br_pattern_irq_edits_blocked()) return BR_BANK_INVALID;
+#endif
+    /* Strip only the optional clipboard. A single move retains shared
+     * offsets even when the logical record lengths exceed the load arena. */
+    size_t drop=bank.clip_length, off=drop ? bank.clip_offset : bank.size;
+    if(off>bank.size || drop>bank.size-off) return BR_BANK_INVALID;
+    if(bank.size-drop>capacity) return BR_BANK_FULL;
+    *view=bank;
+    view->arena=out; view->capacity=capacity; view->size-=drop;
+    view->reserved=view->reserved_target=0;
+    view->clip_offset=view->clip_length=0;
+    memcpy(out,bank.arena,off);
+    if(drop) {
+        memcpy(out+off,bank.arena+off+drop,view->size-off);
+        for(unsigned i=0;i<FM1_PATTERN_COUNT;++i)
+            if(view->length[i] && view->offset[i]>off) view->offset[i]-=drop;
+    }
+    *song=br_ps_state; song->queued=FM1_PATTERN_NONE;
+    song->song_enabled=0; song->song_position=0; song->bars_elapsed=0; song->pass=0; song->pre=0;
+    return BR_BANK_OK;
+}
 int br_ps_select(uint32_t target)
 {
     if(!ready() || RUNTIME_BUSY() || workspace_lent || target>=FM1_PATTERN_COUNT || br_pattern_snapshot_capture(editable)) return 0;

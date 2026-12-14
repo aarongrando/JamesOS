@@ -184,10 +184,7 @@ static BR_FX_RAM_AUDIO int32_t br_comp_abs(int32_t x) { return x < 0 ? -x : x; }
 static __attribute__((always_inline)) inline int32_t
 br_comp_div4_toward_zero(int32_t value)
 {
-    uint32_t bits = (uint32_t)value;
-    uint32_t magnitude = value < 0 ? 0u - bits : bits;
-    int32_t quotient = (int32_t)(magnitude >> 2);
-    return value < 0 ? -quotient : quotient;
+    return (value + (value < 0 ? 3 : 0)) >> 2;
 }
 
 /* Exact signed /8 with C truncation toward zero for the bounded rate-8
@@ -195,16 +192,12 @@ br_comp_div4_toward_zero(int32_t value)
 static __attribute__((always_inline)) inline int32_t
 br_comp_div8_toward_zero(int32_t value)
 {
-    uint32_t bits = (uint32_t)value;
-    uint32_t magnitude = value < 0 ? 0u - bits : bits;
-    int32_t quotient = (int32_t)(magnitude >> 3);
-    return value < 0 ? -quotient : quotient;
+    return (value + (value < 0 ? 7 : 0)) >> 3;
 }
 
 /* Exact reciprocal quotient for /96. ceil(2^38 / 96) is exact for every
  * uint32 magnitude; the wide product maps to a native 32x32->64 multiply and
- * avoids signed overflow and implementation-defined shifts. Division by 127
- * reuses br_fx_div127 from instrument_fx_div127.h. */
+ * avoids signed overflow and implementation-defined shifts. */
 static __attribute__((always_inline)) inline uint32_t
 br_comp_div96_magnitude(uint32_t magnitude)
 {
@@ -273,9 +266,9 @@ static BR_FX_RAM_AUDIO int32_t br_comp_mul_q15(int32_t x, uint32_t q)
         return product >> 15;
     }
     int64_t product = (int64_t)x * q;
-    if (product < 0)
-        return -(int32_t)(((uint64_t)(-product)) >> 15);
-    return (int32_t)(((uint64_t)product) >> 15);
+    /* The wide path truncates toward zero. Bias before the arithmetic
+     * shift, using the sample sign since q is unsigned (also exact at q=0). */
+    return (int32_t)((product + (x < 0 ? 32767 : 0)) >> 15);
 }
 
 static void br_comp_init(void)
@@ -428,8 +421,9 @@ static BR_FX_RAM_AUDIO uint32_t br_comp_mix_gain(uint32_t compressed_q15, uint32
     /* At the fully-wet endpoint, (wet - unity) * 127 / 127 is exact and
      * returns wet directly. The selected mix is stable until the next block. */
     if (mix == 127u) return wet_q15;
-    return (uint32_t)(32768 + br_fx_div127(
-        ((int32_t)wet_q15 - 32768) * (int32_t)mix));
+    /* PI32 LLVM lowers signed /127 here to a multiply-high and shifts.
+     * Keep the difference signed so attenuation truncates toward unity. */
+    return (uint32_t)(32768 + (((int32_t)wet_q15 - 32768) * (int32_t)mix) / 127);
 }
 
 /* Tracks contain post-FX/post-pan samples. Keys are pre-mixer mono taps;
@@ -584,7 +578,8 @@ static inline __attribute__((always_inline)) uint32_t br_comp_local_next(
             l->release, l->release_recip_q16);
     }
     gain_q15 = br_comp_local_target(l, (uint32_t)l->envelope);
-    l->gain_q15 = (uint32_t)br_comp_gain_slew96((int32_t)l->gain_q15, (int32_t)gain_q15);
+    if (gain_q15 != l->gain_q15)
+        l->gain_q15 = (uint32_t)br_comp_gain_slew96((int32_t)l->gain_q15, (int32_t)gain_q15);
     combined_q = br_comp_mix_gain(l->gain_q15, l->makeup, l->mix);
     l->reduction_q15 = 32768u - l->gain_q15;
     return combined_q;

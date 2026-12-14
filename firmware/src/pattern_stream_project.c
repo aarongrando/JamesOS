@@ -1,4 +1,5 @@
 #include "pattern_stream_project.h"
+#include "pattern_crc.h"
 #include <string.h>
 typedef struct {
     fm1_stream_read_fn read;
@@ -8,13 +9,6 @@ typedef struct {
 } stream;
 static uint32_t get32(const uint8_t *p) {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
-}
-static uint32_t crc_byte(uint32_t c, uint8_t b) {
-    unsigned i;
-    c ^= b;
-    for (i = 0; i < 8; i++)
-        c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
-    return c;
 }
 static int byte(stream *s, uint8_t *out) {
     uint32_t n;
@@ -105,7 +99,8 @@ int fm1_stream_project_decode(fm1_stream_read_fn read, void *ctx, uint32_t lengt
     s.length = length;
     s.decoded = get32(h + 4);
     s.at = 12;
-    if (s.decoded < FM1_PROJECT_HEADER_BYTES + FM1_PROJECT_SESSION || s.decoded > FM1_PROJECT_MAX) {
+    if (s.decoded < FM1_PROJECT_HEADER_BYTES + FM1_PROJECT_MIN_SESSION ||
+        s.decoded > FM1_PROJECT_MAX) {
         uint8_t m[6]; /* an older, shorter envelope is an old project */
         if (s.decoded >= 6u && s.decoded <= FM1_PROJECT_MAX && !decoded_read(&s, 0, m, 6) &&
             !memcmp(m, "FMP1", 4) && m[4] < FM1_PROJECT_ENVELOPE_VERSION && !m[5])
@@ -115,7 +110,7 @@ int fm1_stream_project_decode(fm1_stream_read_fn read, void *ctx, uint32_t lengt
     for (i = 0; i < s.decoded; i++) {
         if (next(&s, &b))
             return FM1_PROJECT_INVALID;
-        crc = crc_byte(crc, b);
+        crc = fm1_crc_byte(crc, b);
     }
     if (s.left || s.at != length || ~crc != get32(h + 8))
         return FM1_PROJECT_INVALID;

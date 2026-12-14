@@ -204,7 +204,12 @@ static volatile uint32_t mi_w, mi_r, mo_w, mo_r;
 /* 1: the foreground has stopped emptying the ring (midi_in_stall.h). Notes and clock from USB are dropped
  * here until its tick runs again; SysEx (JCP, the update request) is never held up by them. */
 static volatile uint32_t midi_in_stalled;
-#define MIDI_IN_RING_OPEN() (!midi_in_stalled)
+/* 1 while the running firmware's update session runs (platform.c ota_session_closed). Nothing empties the
+ * ring then, so notes and clock from USB are dropped here: a program sending clock or notes would otherwise
+ * fill the ring, and ep1_take would hold back the updater's SysEx replies with them. SysEx never waits in
+ * the ring. */
+static volatile uint8_t midi_in_closed;
+#define MIDI_IN_RING_OPEN() (!midi_in_stalled && !midi_in_closed)
 #else
 #define MIDI_IN_RING_OPEN() 1
 #endif

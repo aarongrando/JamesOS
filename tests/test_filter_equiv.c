@@ -173,6 +173,37 @@ static void test_block(uint64_t samples, int controls_variant)
     }
 }
 
+/* A resonance change during a settled run still takes effect at the next
+ * tick. Exercise every starting phase with silent and nonzero long rows. */
+static void test_block_ticks(void)
+{
+    for (int32_t d = -1310720; d <= 1310720; ++d)
+        if (br_filter_blend_full(d) != (int32_t)((int64_t)d * 32767 / 32768))
+            fail("full blend differs", "ladder", g_checked);
+    static const uint32_t sizes[] = { 512, 1, 15, 16, 17, 257, 511, 31, 33 };
+    for (unsigned hp = 0; hp < 2; ++hp)
+        for (unsigned silent = 0; silent < 2; ++silent)
+            for (unsigned phase = 0; phase < 16; ++phase) {
+                br_filter_t a; ref_filter_t b;
+                int32_t row[528], in[528];
+                init_pair(&a, &b);
+                for (unsigned k = 0; k < sizeof sizes / sizeof sizes[0]; ++k) {
+                    uint32_t n = sizes[k] + (k ? 0 : phase);
+                    uint32_t res = k % 2 ? 113 : 9;
+                    uint32_t control = (hp ? 87 : 35) + (k == 7 ? 3 : 0);
+                    for (uint32_t i = 0; i < n; ++i)
+                        row[i] = in[i] = silent ? 0 : (int32_t)(i * 1793u % 65536u) - 32768;
+                    br_filter_block(&a, row, n, control, res);
+                    for (uint32_t i = 0; i < n; ++i) {
+                        ++g_checked;
+                        if (row[i] != ref_filter_run(&b, in[i], control, res))
+                            fail("output differs", "tick", g_checked);
+                    }
+                    same_state(&a, &b, "tick");
+                }
+            }
+}
+
 /* Settle into a steady state first (so the block kernels really run), then switch states. */
 static void test_block_steady(void)
 {
@@ -442,6 +473,7 @@ int main(int argc, char **argv)
     test_block(1500000u * scale, 0);
     test_block(1500000u * scale, 1);
     test_block_steady();
+    test_block_ticks();
     test_zero_skip();
 #endif
     test_poly_site(1000000u * scale);

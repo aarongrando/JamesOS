@@ -125,7 +125,7 @@ int main(void)
     br_retrig[0].setting = 2u; br_retrig[0].step = 0u;
     br_retrig[0].count = 1u; br_retrig[0].remaining = BR_BLOCK * 10u;
     submit(1); force_internal_bar();
-    for (unsigned i = 0; i < BR_SEQ_EVENT_SLOTS; ++i) assert(!br_micro_event[1][i].active);
+    assert(!br_micro_active[1]);
     assert(!br_retrig[0].count);
     assert(br_pattern_host_snapshot == &staged && br_pattern_host_bars == 1u);
     assert(!br_pattern_irq_audio_reset(&pub));

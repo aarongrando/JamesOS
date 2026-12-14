@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare all master state, WOW line and stereo output for WOW quotient/remainder cache.
+"""Compare all master state, WOW line and stereo output with master stream coalescing (BR_FX_STREAM_COALESCE_READY) off and on.
 
 Uses existing host DSP objects via --reuse-dsp when they are compatible. No
 firmware build or device access. Run in the single host-build stream.

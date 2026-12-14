@@ -268,33 +268,21 @@ static __attribute__((noinline)) void pa_path(const int32_t *px, const int32_t *
     pa_pen_end();
 }
 #if BR_PRODUCT_FM1
-/* T1 to T4, then global and inactive controls. Shift the hue into shadow so the light
- * never matches the darker shades of the original artwork. */
-static const uint16_t br_card_hue[BR_PARTS + 2u][3] = {
-    {RGB(8, 89, 90), RGB(0, 40, 49), RGB(0, 16, 24)},
-    {RGB(82, 36, 140), RGB(33, 16, 82), RGB(8, 4, 41)},
-    {RGB(33, 69, 156), RGB(8, 24, 82), RGB(8, 8, 41)},
-    {RGB(132, 28, 41), RGB(66, 8, 33), RGB(24, 4, 24)},
-    {RGB(132, 73, 16), RGB(74, 24, 8), RGB(24, 8, 8)},
-    {RGB(49, 65, 66), RGB(24, 28, 41), RGB(8, 12, 24)}
-};
-
-/* Large curves already record the top of each cell column for their fill.
- * Tint three cells above that edge in the visible strip. Only the plain
- * well can take light, leaving the grid, focus and curve pixels untouched.
- * The graph's two-pixel grid is shared by every cropped LCD strip. */
+/* The well is already above black. Add two faint rows of the curve's
+ * colour only to the plain well, preserving the grid and focus marks. */
 static __attribute__((noinline)) void br_curve_light(const int16_t *lo, int32_t x0, int32_t n)
 {
-    const uint16_t *ink = br_card_hue[BR_ACC == BR_GLOBAL_ACC ? BR_PARTS : br_ui.part];
+    const uint16_t ink[2] = {swap16(BR_WELL_BG + ((BR_ACC >> 3) & 0x18e3u)),
+                             swap16(BR_WELL_BG + ((BR_ACC >> 4) & 0x0861u))};
     int32_t left = (cv_ox >> 1) - x0, end = ((cv_ox + (int32_t)cv_w + 1) >> 1) - x0;
     if (end > n) end = n;
     for (int32_t i = left > 0 ? left : 0; i < end; ++i) {
         int32_t x = (x0 + i) * 2, y = lo[i] * 2;
-        int32_t b[4] = {x, y - 6, x + 1, y - 1};
+        int32_t b[4] = {x, y - 2, x + 1, y - 1};
         if (!hd__clip(b)) continue;
         for (int32_t r = b[1]; r <= b[3]; ++r) {
             uint16_t *p = hd__at(b[0], r);
-            uint16_t c = swap16(ink[(y - 1 - r) >> 1]);
+            uint16_t c = ink[y - 1 - r];
             for (int32_t a = b[0]; a <= b[2]; ++a, ++p)
                 if (*p == swap16(BR_WELL_BG)) *p = c;
         }

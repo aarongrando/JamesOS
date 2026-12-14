@@ -6,6 +6,10 @@
 #ifndef CV_MAX
 #define CV_MAX (240u * 40u)       /* 19,200 B; fits every instrument canvas */
 #endif
+#if BR_PRODUCT_FM1
+/* The icon renderer reads pairs. cv_begin also aligns the far end. */
+__attribute__((aligned(4)))
+#endif
 #if defined(DINGHY_HOST) || defined(DINGHY_WEB)
 static uint16_t cv_store[CV_MAX];                /* Native/browser emulation does not place device RAM sections */
 #else

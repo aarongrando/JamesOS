@@ -12,23 +12,29 @@ A [Gjelly](https://gjelly.com/JamesOS) project by Aaron Grando, a.k.a. James Os.
 
 ## Public Test Realm
 
-This is the `ptr` branch: the source of the JamesOS Public Test Realm, where changes reach JamesOS first while they are still moving. The stable release, JamesOS 1.0.1, is on [`main`](https://github.com/aarongrando/JamesOS/tree/main).
+The `ptr` branch holds the source for the JamesOS Public Test Realm. This is where you can play the newest features on your FM-1. The stable release, JamesOS 1.0.1, is on [`main`](https://github.com/aarongrando/JamesOS/tree/main).
 
-**1.1 PTR · Build 3935**
+**1.1 PTR · Build 3940**
 
 | Product | Device | Firmware identity |
 | --- | --- | --- |
-| JamesOS | M-VAVE FM-1 | `FM-1_9673935` |
+| JamesOS | M-VAVE FM-1 | `FM-1_9673940` |
 
 **Back up your projects before installing.** What you save on the Public Test Realm may not open on JamesOS 1.0.1.
 
-[What's in it](https://gjelly.com/JamesOS/ptr) · [Firmware and source downloads](https://github.com/aarongrando/JamesOS/releases/tag/v1.1-ptr-3935)
+[What's in it](https://gjelly.com/JamesOS/ptr) · [Firmware and source downloads](https://github.com/aarongrando/JamesOS/releases/tag/v1.1-ptr-3940)
 
-## New in build 3935
+## Light and colour on the FM-1
+
+On HOME, look at the black gaps between the peaks of **TIMBRE**. A thin edge of light follows the wave, even as the white glint moves. Turn **DRIVE TONE**, switch the **HEAT** type or shorten **DELAY TIME**. The steps, small numbers and spaces inside each shape are easier to read.
+
+- **Colour follows the icon.** Assign an LFO to an FX send. A gold send keeps a gold glow, even on a green track.
+- **Finer curves.** The light sits closer to the envelope and compressor curves. The mixer labels keep their raised lettering.
+
+## Playing the 1.1 PTR
 
 **QuickSave while the loop plays.** Start with a project saved in a slot and use the FM-1’s internal clock. Hold REC and press SAVE. When you see **SAVE ON STOP**, try a new bass line or turn a few knobs. The queued save keeps the version you heard when you pressed SAVE. Press REC + SAVE again to cancel. Otherwise stop, let the sound fade and wait for **SAVED** before switching off. If you follow MIDI clock, stop before saving.
 
-- **Pixel bloom.** Switch tracks on HOME to see the controls glow in the track colour. Turn ATTACK on ENV to watch the light follow the curve. The mixer and FX sends have smooth, raised labels.
 - **Faster screen updates.** The FM-1 redraws smaller areas as you edit a graph or change pages. The SAVE browser reads the highlighted slot first.
 - **A new starting sound.** INIT opens with a polyphonic ANALOG VCF patch on track 1, tape delay and Space reverb. Saved projects keep their own sounds.
 - **More room for voices.** Plaits and the effects use less processing time. Two synth tracks can start in the same audio block after silence when the engines and available processing time allow it. The six-operator FM engines decode factory patches on demand.
@@ -94,7 +100,7 @@ See the [release notes](docs/RELEASE-1.0.md) for details.
 3. Connect your instrument with a USB data cable and follow the installer. It chooses the right package for your instrument.
 4. Keep it switched on and connected until the installer reports that it is done.
 
-The application update works over JamesOS 1.0, 1.0.1 and PTR builds 3606 and 3610. The installer offers the package with m-bootloader 3.0 for a released 1.0b build or M-VAVE V15.
+The application update works over JamesOS 1.0, 1.0.1 and PTR builds 3606, 3610 and 3935. The installer offers the package with m-bootloader 3.0 for a released 1.0b build or M-VAVE V15.
 
 ### Existing projects
 
@@ -112,7 +118,7 @@ To [report a problem](https://github.com/aarongrando/JamesOS/issues), put PTR an
 
 ## Build from source
 
-See [Build instructions](docs/BUILD.md) for the build commands for 3935. Both products are built with the open pi32v2 LLVM compiler and the pinned AC79 SDK. The Plaits engines are a Git submodule. Run `git submodule update --init firmware/plaits` after cloning.
+See [Build instructions](docs/BUILD.md) for the build commands for 3940. Both products are built with the open pi32v2 LLVM compiler and the pinned AC79 SDK. The Plaits engines are a Git submodule. Run `git submodule update --init firmware/plaits` after cloning.
 
 | Directory | Contents |
 | --- | --- |

@@ -328,16 +328,114 @@ static void protect_detail(void)
     static const unsigned offset[] = {0, 1, 60, 61};
     for (uint32_t i = 0; i < 4; ++i) {
         cv_begin(60, 10, C_BLACK);
-        cv_px[2] = cv_px[596] = swap16(C_WHITE);
+        for (uint32_t j = 0; j < 4; ++j)
+            cv_px[2 + offset[j]] = cv_px[536 + offset[j]] = swap16(C_WHITE);
         cv_px[offset[i]] = cv_px[538 + offset[i]] = swap16(BR_DIM);
         memcpy(shot, cv_px, 600u * sizeof *shot);
-        br_light_strips(0, 1);
+        br_light_strips(BR_WIDGET_POT, 1);
         for (uint32_t j = 0; j < 4; ++j) {
             CHECK(shot[offset[j]] == cv_px[offset[j]], "left edge: %u/%u", i, j);
             CHECK(shot[538 + offset[j]] == cv_px[538 + offset[j]], "right edge: %u/%u", i, j);
         }
         CHECK(cv_px[4], "missing light beside a highlight");
     }
+}
+
+/* The two-pixel artwork stays put. Only the immediately adjacent
+ * display pixels take light, and a corner is dimmer than a side. */
+static void bloom_edges(void)
+{
+    static const unsigned offsets[] = {0, 1, 60, 61};
+    uint16_t accent = br_ui_accent;
+    uint32_t part = br_ui.part;
+    for (uint32_t p = 0; p <= BR_PARTS; ++p) {
+        uint16_t colour = br_palette_color(p, 0);
+        cv_begin(60, 10, C_BLACK);
+        for (uint32_t i = 0; i < 4; ++i) cv_px[268 + offsets[i]] = swap16(colour);
+        br_light_strips(BR_WIDGET_TONE, 1);
+        for (int y = 0; y < 10; ++y) {
+            for (int x = 0; x < 60; ++x) {
+                int dx = x < 28 ? 28 - x : x > 29 ? x - 29 : 0;
+                int dy = y < 4 ? 4 - y : y > 5 ? y - 5 : 0;
+                uint16_t wanted = dx > 1 || dy > 1 ? C_BLACK : dx || dy ?
+                    br_card_hue[p][dx && dy] : colour;
+                CHECK(swap16(cv_px[y * 60 + x]) == wanted, "bloom %u at %d,%d", p, x, y);
+            }
+        }
+        uint16_t edge = br_card_hue[p][0], corner = br_card_hue[p][1];
+        unsigned brighter = 0;
+        for (int i = 0; i < 3; ++i) {
+            int shift = i == 0 ? 11 : i == 1 ? 5 : 0, mask = i == 1 ? 63 : 31;
+            int key = (colour >> shift) & mask, side = (edge >> shift) & mask;
+            int dim = (corner >> shift) & mask;
+            CHECK(side <= (mask + 1) / 5 && dim <= side &&
+                  abs(5 * side - key) <= (mask + 1) / 6, "bloom %u channel %d", p, i);
+            brighter |= side > dim;
+        }
+        CHECK(brighter, "flat bloom %u", p);
+    }
+    /* A grey rail and white type are not blocks of emitting ink. */
+    cv_begin(60, 10, C_BLACK);
+    for (uint32_t i = 0; i < 4; ++i) cv_px[268 + offsets[i]] = swap16(BR_DIM);
+    cv_px[8] = cv_px[9] = swap16(C_WHITE);
+    memcpy(shot, cv_px, 600u * sizeof *shot);
+    br_light_strips(BR_WIDGET_DELAY, 1);
+    CHECK(!memcmp(shot, cv_px, 600u * sizeof *shot), "halo on text or guide");
+
+    /* Exercise the artwork used for LFO targets. The reverb send is
+     * gold even on a track page. A local effect keeps its track tint. */
+    for (uint32_t p = 0; p < BR_PARTS; ++p) {
+        br_ui.part = p;
+        br_ui_accent = br_track_color(p);
+        for (uint32_t v = BR_SEND_DRIVE; v <= BR_SEND_REVERB; ++v) {
+            uint32_t hue = v == BR_SEND_REVERB || (BR_FX_GLOBAL_DELAY && v == BR_SEND_DELAY) ? BR_PARTS : p;
+            cv_begin(60, 60, C_BLACK);
+            br_widget_draw(BR_WIDGET_SEND, 0, 0, 60, 127, v, 0, 0);
+            memcpy(shot, cv_px, 3600u * sizeof *shot);
+            br_light_strips(BR_WIDGET_SEND, 6);
+            uint32_t wrong = 0, lit = 0;
+            for (uint32_t i = 0; i < 3600u; ++i) {
+                uint16_t c = swap16(cv_px[i]);
+                if (shot[i]) wrong += cv_px[i] != shot[i];
+                else if (c && c != br_card_hue[BR_LIGHT_WHITE][0] && c != br_card_hue[BR_LIGHT_WHITE][1]) {
+                    wrong += c != br_card_hue[hue][0] && c != br_card_hue[hue][1] && c != br_card_hue[hue][2];
+                    ++lit;
+                }
+            }
+            CHECK(lit && !wrong, "track %u send %u: %u lit, %u wrong", p, v, lit, wrong);
+        }
+    }
+    br_ui_accent = accent;
+    br_ui.part = part;
+}
+
+/* The TIMBRE glint is a single cell over a coloured crest. A phase
+ * step only sends that cell, so its light must be the same as before. */
+static void crest_light(void)
+{
+    uint16_t accent = br_ui_accent;
+    uint32_t part = br_ui.part, page = br_ui.page;
+    for (uint32_t p = 0; p <= BR_PARTS; ++p) {
+        br_ui.page = p == BR_PARTS ? BR_PAGE_MIX : BR_PAGE_LFO;
+        br_ui.part = p == BR_PARTS ? 0u : p;
+        br_ui_accent = br_palette_color(p, 0);
+        for (uint32_t q = 0; q < 128; q += 7) {
+            for (uint32_t phase = 0; phase < 128; ++phase) {
+                cv_begin(60, 60, C_BLACK);
+                br_widget_draw(BR_WIDGET_TIMBRE, 0, 0, 60, q, 0, 0, phase);
+                br_light_strips(BR_WIDGET_TIMBRE, 6);
+                if (!phase) memcpy(shot, cv_px, 3600u * sizeof *shot);
+                for (uint32_t i = 0; i < 3600; ++i) {
+                    if (cv_px[i] == shot[i] || cv_px[i] == swap16(C_WHITE)) continue;
+                    CHECK(0, "TIMBRE background changed on track %u q %u phase %u at %u", p, q, phase, i);
+                    break;
+                }
+            }
+        }
+    }
+    br_ui_accent = accent;
+    br_ui.part = part;
+    br_ui.page = page;
 }
 
 /* Exercise the regular card path outside HOME. A jump must restore the
@@ -408,16 +506,23 @@ static void light_layouts(void)
         {BR_PAGE_MIX, 1, 0, 86, 120, 62, BR_PARTS},
         {BR_PAGE_MIX, 5, 0, 86, 180, 62, BR_PARTS}
     };
+    int32_t track_depth = br_part[0].sound.filter_env_depth, global_depth = br_master.fx.env_depth;
+    br_part[0].sound.filter_env_depth = 91;
+    br_master.fx.env_depth = 91;
     for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
         const uint8_t *v = cases[i];
         scene(v[0], v[1], 0);
         lcd_sync();
         uint32_t lit = 0;
+        uint16_t wanted = v[4] > 60u ?
+            BR_WELL_BG + ((br_palette_color(v[6], 0) >> 3) & 0x18e3u) : br_card_hue[v[6]][1];
         for (uint32_t y = v[3]; y < v[3] + v[5]; ++y)
             for (uint32_t x = v[2]; x < v[2] + v[4]; ++x)
-                lit += fb[240u * y + x] == br_card_hue[v[6]][1];
+                lit += fb[240u * y + x] == wanted;
         CHECK(lit >= 8u, "missing light on page %u screen %u", v[0], v[1]);
     }
+    br_part[0].sound.filter_env_depth = track_depth;
+    br_master.fx.env_depth = global_depth;
     scene(BR_PAGE_HOME, 0, 0);
 }
 
@@ -737,6 +842,8 @@ int main(void)
     adjacent_columns();
     metronome_return();
     protect_detail();
+    bloom_edges();
+    crest_light();
     control_light();
     sound_light();
     moving_target(1);

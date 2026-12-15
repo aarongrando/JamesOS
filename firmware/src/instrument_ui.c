@@ -785,15 +785,45 @@ static void br_canvas_blit(uint32_t x, uint32_t y)
 }
 #define cv_blit(x, y) br_canvas_blit((x), (y))
 
+/* Hash consecutive LCD pixels in the same order as the scalar loop.
+ * An all-black run only multiplies the hash. Test six aligned words at
+ * once: twelve pixels divide the 48, 60 and 240 pixel strip widths. */
+static inline uint32_t br_pixel_hash(uint32_t v, const uint16_t *p, uint32_t n)
+{
+#if BR_PRODUCT_FM1
+    if (!((uintptr_t)p & 3u)) {
+        for (; n >= 12u; p += 12, n -= 12u) {
+            uint32_t any = 0;
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#endif
+            for (uint32_t i = 0; i < 12u; i += 2u) {
+                uint32_t word;
+                __builtin_memcpy(&word, __builtin_assume_aligned(p + i, 4), 4);
+                any |= word;
+            }
+            if (!any) {
+                v *= 0xd38c7031u;  /* 16777619^12 modulo 2^32 */
+                continue;
+            }
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#endif
+            for (uint32_t i = 0; i < 12u; ++i) v = (v ^ p[i]) * 16777619u;
+        }
+    }
+#endif
+    for (uint32_t i = 0; i < n; ++i) v = (v ^ p[i]) * 16777619u;
+    return v;
+}
+
 /* Bands whose pixels may well be what the screen already shows (a moving picture's still rows, a list's
  * unchanged rows): *crc holds the checksum of what was last sent there, mixed with the draw epoch, and an
- * equal band is not sent. One table serves the screen on show: the four HOME cards (8 bands each), the SEL
- * list or the SAVE screens (never on screen together; a change between them is a new epoch). */
-static uint32_t br_band_crc[40];
+ * equal band is not sent. The four control cards share the table with the SEL list and SAVE screens
+ * (never on screen together; a change between them is a new epoch). */
 static void br_crc_blit(uint32_t x, uint32_t y, uint32_t *crc)
 {
-    uint32_t v = br_pass.epoch, n = cv_w * cv_h;
-    for (uint32_t i = 0; i < n; ++i) v = (v ^ cv_px[i]) * 16777619u;
+    uint32_t v = br_pixel_hash(br_pass.epoch, cv_px, cv_w * cv_h);
     /* Zero is invalid. A real zero hash must always be sent. */
     if (v && v == *crc) return;
     *crc = v;
@@ -5670,11 +5700,17 @@ static void br_draw_empty_param(int32_t x, int32_t y, int32_t size)
 #endif
 }
 
-/* A card goes out in ten bands: knob badge, the picture in six of 10 rows, then value, label and route badges in three.
- * A band whose pixels are what the screen already shows there is not sent (br_crc_blit), so a moving
- * picture costs only the rows it changes and a new value text only its own rows. */
-#define BR_CARD_BANDS 10u
-static const uint8_t br_card_band[BR_CARD_BANDS + 1u] = {0, 12, 22, 32, 42, 52, 62, 72, 86, 103, 134};
+/* The knob badge, the picture, then the value, label and route badges.
+ * Short bands at each end of the FM-1 picture keep a change in the
+ * outermost glow from sending ten full rows over the LCD link. */
+#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+static const uint8_t br_card_band[] = {0, 12, 18, 23, 33, 42, 52, 62, 68, 72, 86, 103, 134};
+#else
+static const uint8_t br_card_band[] = {0, 12, 22, 32, 42, 52, 62, 72, 86, 103, 134};
+#endif
+#define BR_CARD_BANDS ((uint32_t)(sizeof br_card_band / sizeof br_card_band[0]) - 1u)
+#define BR_PICTURE_BANDS (BR_CARD_BANDS - 4u)
+static uint32_t br_band_crc[4u * BR_CARD_BANDS];
 /* Moving pictures (the evolving card pictures, the metronome, the playhead): a region keeps its hash
  * without the phase, the phase, the boxes (x0, y0, x1, y1 in the region, inclusive; x0 == 0xff: none) of
  * its marks (BW_MARK) at that phase and the boxes still owed a redraw at that phase. The screen shows the
@@ -5715,13 +5751,13 @@ static void br_anim_marks(uint8_t box[HD_MARKS][4], int32_t w, int32_t h)
         int32_t *m = hd_mark.b[i];
         box[i][0] = 0xffu;
 #if BR_PIXEL_ICONS && BR_PRODUCT_FM1
-        /* The moving edge lights one real pixel beyond its old and new
-         * positions. Limit both rectangles to the 60 x 60 picture. */
+        /* Restore the four LCD pixels beyond both positions of the
+         * moving edge. Keep the box inside the 60 x 60 picture. */
         if (br_art == br_card_marks && m[0] <= m[2] && m[1] <= m[3]) {
-            m[0] = m[0] > 0 ? m[0] - 1 : 0;
-            m[1] = m[1] > BR_PARAM_ICON_Y ? m[1] - 1 : BR_PARAM_ICON_Y;
-            m[2] = m[2] < 59 ? m[2] + 1 : 59;
-            m[3] = m[3] < BR_PARAM_ICON_Y + 59 ? m[3] + 1 : BR_PARAM_ICON_Y + 59;
+            m[0] = br_clip(m[0] - BR_BLOOM_RADIUS, 0, 59);
+            m[1] = br_clip(m[1] - BR_BLOOM_RADIUS, BR_PARAM_ICON_Y, BR_PARAM_ICON_Y + 59);
+            m[2] = br_clip(m[2] + BR_BLOOM_RADIUS, 0, 59);
+            m[3] = br_clip(m[3] + BR_BLOOM_RADIUS, BR_PARAM_ICON_Y, BR_PARAM_ICON_Y + 59);
         }
 #endif
         if (m[0] >= 0 && m[1] >= 0 && m[2] < w && m[3] < h && m[0] <= m[2] && m[1] <= m[3])
@@ -5930,18 +5966,18 @@ static void br_card_labels(void)
     br_draw_route_badges(30 + (badge_y + (int32_t)br_badge_count(route_badges) * 10 > 126 ? (br_cc.k == 1u ? -8 : br_cc.k == 2u ? 8 : 0) : 0), badge_y, route_badges, br_ui.part, BR_BACKGROUND);
 }
 #if BR_PIXEL_ICONS && BR_PRODUCT_FM1
-/* Tints of the five key colours, white highlights and the cyan monitor.
- * RGB565 has few steps near black, so reserve the brighter shade for
- * direct contact. Use the next shade down at diagonals and on dim ink. */
+/* Four physical pixels of light. Dim artwork starts one shade
+ * lower and still needs all four steps. Keep the three outer
+ * levels in the channel ranges used by the overlap masks below. */
 enum { BR_LIGHT_WHITE = BR_PARTS + 1u, BR_LIGHT_CYAN };
-static const uint16_t br_card_hue[BR_LIGHT_CYAN + 1u][3] = {
-    {RGB(0, 36, 24), RGB(0, 20, 16), RGB(0, 8, 8)},
-    {RGB(32, 16, 40), RGB(16, 12, 24), RGB(8, 8, 16)},
-    {RGB(8, 28, 48), RGB(8, 12, 24), RGB(0, 4, 16)},
-    {RGB(48, 16, 8), RGB(24, 8, 8), RGB(16, 8, 0)},
-    {RGB(48, 32, 0), RGB(24, 16, 0), RGB(16, 12, 0)},
-    {RGB(16, 16, 16), RGB(8, 8, 8), C_BLACK},
-    {RGB(0, 36, 40), RGB(0, 20, 24), RGB(0, 8, 8)}
+static const uint16_t br_card_hue[BR_LIGHT_CYAN + 1u][BR_BLOOM_RADIUS + 1u] = {
+    {RGB(0, 92, 56), RGB(0, 64, 40), RGB(0, 36, 24), RGB(0, 20, 16), RGB(0, 8, 8)},
+    {RGB(80, 40, 112), RGB(48, 24, 64), RGB(32, 16, 40), RGB(16, 12, 24), RGB(8, 4, 8)},
+    {RGB(16, 64, 128), RGB(8, 44, 72), RGB(8, 24, 40), RGB(8, 12, 24), RGB(0, 4, 8)},
+    {RGB(112, 36, 24), RGB(64, 20, 16), RGB(40, 12, 8), RGB(16, 8, 8), RGB(8, 0, 0)},
+    {RGB(96, 72, 8), RGB(64, 48, 8), RGB(40, 28, 8), RGB(24, 16, 8), RGB(8, 8, 0)},
+    {RGB(72, 72, 72), RGB(64, 64, 64), RGB(40, 40, 40), RGB(24, 24, 24), RGB(8, 8, 8)},
+    {RGB(0, 92, 96), RGB(0, 60, 64), RGB(0, 36, 40), RGB(0, 20, 24), RGB(0, 8, 8)}
 };
 #endif
 static void br_card_art(void)
@@ -5949,10 +5985,11 @@ static void br_card_art(void)
     if (!br_cc.c->label[0]) { br_draw_empty_param(10, 22, 40); return; }
 #if BR_PIXEL_ICONS && BR_PRODUCT_FM1
     if (br_cc.kind == BR_WIDGET_HARMONICS && cv_h) {
-        /* Keep the air between the breathing partials black. Their
-         * reflection lands only one cell below the active bars. */
-        int32_t end = 4 + 2 * (int32_t)(11u * br_cc.q / 127u);
-        pa_cells(3, 31, end, 31, br_card_hue[br_ui.part][1]);
+        /* Keep black gaps between the partials. Light the floor only,
+         * before the bars draw their own moving reflections over it. */
+        int32_t end = 9 + 4 * (int32_t)(11u * br_cc.q / 127u);
+        for (int32_t i = 0; i < BR_BLOOM_RADIUS; ++i)
+            px_rect(6, 62 + i, end, 62 + i, br_card_hue[br_ui.part][i]);
     }
 #endif
     uint32_t target = br_target_control_id(br_cc.k);
@@ -6006,7 +6043,7 @@ static void br_card_dots(uint32_t k)
 /* Use the emitting pixel, not the selected track. An LFO target can
  * show a gold send, a blue pan control and a red rate head on track 1.
  * Compare all three channels in the same six-bit range. */
-static inline const uint16_t *br_glow(uint32_t c, uint32_t kind)
+static inline const uint16_t *br_glow(uint32_t c, uint32_t kind, uint32_t *dim)
 {
     /* A passing white glint keeps the tint of the edge beneath it. */
     if (c == C_WHITE) {
@@ -6024,66 +6061,105 @@ static inline const uint16_t *br_glow(uint32_t c, uint32_t kind)
     else if (hi == g) hue = 0u;
     else if (hi == b) hue = r > g ? 1u : 2u;
     else hue = g * 2u > r + b ? BR_PARTS : BR_DRUM_PART;
-    return br_card_hue[hue] + (hi < 38u);
+    *dim = hi < 38u;
+    return br_card_hue[hue] + *dim;
 }
 
-/* One physical pixel around the bright 2 x 2 cells. Keep a copy of
- * the original empty cells before lighting: dark detail, 1-pixel text
- * and reflections cannot be overwritten, even by a neighbouring cell.
- * Zero guard bits at both ends and empty guard rows clip to this band. */
-static __attribute__((noinline)) void br_light_strips(uint32_t kind, uint32_t count)
+/* The nearest full-strength tap always wins. For other taps a
+ * channel reaching 64, 32 or 16 protects the brighter tint. The
+ * original empty-cell mask keeps every write off the artwork. */
+static inline __attribute__((always_inline)) void br_light_pair(
+    uint16_t *p, int across, uint16_t keep, uint16_t colour)
+{
+    if (!(*p & keep)) *p = colour;
+    if (!(p[across] & keep)) p[across] = colour;
+}
+
+static inline __attribute__((always_inline)) void br_light_side(
+    uint16_t *p, int step, int across, uint32_t beyond, uint16_t keep,
+    uint16_t near, uint16_t mid, uint16_t far, uint16_t edge)
+{
+    br_light_pair(p, across, keep, near);
+    br_light_pair(p + step, across, swap16(0xc618u), mid);
+    if (beyond) {
+        br_light_pair(p + 2 * step, across, swap16(0xe71cu), far);
+        br_light_pair(p + 3 * step, across, swap16(0xf79eu), edge);
+    }
+}
+
+/* The corner cell covers distances sqrt(2) through sqrt(8). In
+ * the next cells only (3,1), (3,2) and their reflections fit
+ * inside the four-pixel radius. Leave (3,3) black. */
+static inline __attribute__((always_inline)) void br_light_corner(
+    uint16_t *p, int dx, int dy, uint32_t beyond_x, uint32_t beyond_y,
+    uint16_t mid, uint16_t far, uint16_t edge)
+{
+    if (!(*p & swap16(0xc618u))) *p = mid;
+    if (!(p[dx] & swap16(0xe71cu))) p[dx] = far;
+    br_light_pair(p + dy, dx, swap16(0xe71cu), far);
+    if (beyond_x) br_light_pair(p + 2 * dx, dy, swap16(0xf79eu), edge);
+    if (beyond_y) br_light_pair(p + 2 * dy, dx, swap16(0xf79eu), edge);
+}
+
+/* Read the original 2 x 2 cells before lighting the tile. One bit
+ * per cell keeps dark detail and type intact. Zero guard bits and two
+ * clear guard rows on each end clip the outer taps to the picture. */
+static __attribute__((noinline)) void br_light_icon(uint32_t kind)
 {
     /* The MORPH glints travel on the rays. Only light the prism. */
     uint32_t mask = kind == BR_WIDGET_COLOR ? 0x7f800u : 0x7ffffffeu;
     uint16_t *px = cv_px;
-    for (; count; --count, px += 600u) {
-        uint32_t empty[7] = {0}, source[5];
-        for (uint32_t i = 0; i < 5; ++i) {
-            const uint16_t *src = px + 120u * i;
-            uint32_t bits = 0, used = 0;
-            /* A row is 30 cells. Each word holds one horizontal pair.
-             * cv_store is word aligned, as are all 60-pixel band offsets.
-             * Use memcpy so a word read never aliases the pixel type. */
+    uint32_t n = cv_h < 60u ? cv_h / 2u : 30u;
+    uint32_t empty[34], source[30];
+    empty[0] = empty[1] = empty[n + 2] = empty[n + 3] = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint16_t *src = px + 120u * i;
+        uint32_t bits = 0, used = 0;
+        /* A row is 30 cells. Each word holds one horizontal pair.
+         * cv_store is word aligned, as are all 60-pixel band offsets.
+         * Use memcpy so a word read never aliases the pixel type. */
 #if defined(__clang__)
 #pragma clang loop unroll_count(6)
 #endif
-            for (uint32_t j = 1; j <= 30; ++j, src += 2) {
-                uint32_t first, second;
-                __builtin_memcpy(&first, __builtin_assume_aligned(src, 4), 4);
-                __builtin_memcpy(&second, __builtin_assume_aligned(src + 60, 4), 4);
-                if (!(first | second)) continue;
-                uint32_t bit = 1u << j;
-                used |= bit;
-                if (first & swap16(0xc618u)) bits |= bit;
-            }
-            empty[i + 1] = mask & ~used;
-            source[i] = bits & mask;
+        for (uint32_t j = 1; j <= 30; ++j, src += 2) {
+            uint32_t first, second;
+            __builtin_memcpy(&first, __builtin_assume_aligned(src, 4), 4);
+            __builtin_memcpy(&second, __builtin_assume_aligned(src + 60, 4), 4);
+            if (!(first | second)) continue;
+            uint32_t bit = 1u << j;
+            used |= bit;
+            if (first & swap16(0xc618u)) bits |= bit;
         }
-        for (uint32_t i = 1; i <= 5; ++i) {
-            uint16_t *out = px + (i - 1u) * 120u;
-            uint32_t t = empty[i - 1], b = empty[i + 1], side = empty[i];
-            uint32_t space = t | side | b;
-            uint32_t bits = source[i - 1] & (t | b | (space << 1) | (space >> 1));
-            while (bits) {
-                uint32_t x = (uint32_t)__builtin_ctz(bits);
-                uint16_t *p = out + (x - 1u) * 2u;
-                bits &= bits - 1u;
-                /* Only solid cells emit. The small type on DELAY TIME
-                 * and the L/R marks on PAN stay sharp. */
-                if (p[1] != *p || p[60] != *p || p[61] != *p) continue;
-                const uint16_t *c = br_glow(swap16(*p), kind);
-                if (!c) continue;
-                uint16_t near = swap16(c[0]), far = swap16(c[1]);
-                uint32_t m = 1u << x, l = m >> 1, r = m << 1;
-                if (t & m) p[-60] = p[-59] = near;
-                if (b & m) p[120] = p[121] = near;
-                if (side & l) p[-1] = p[59] = near;
-                if (side & r) p[2] = p[62] = near;
-                if ((t & l) && !p[-61]) p[-61] = far;
-                if ((t & r) && !p[-58]) p[-58] = far;
-                if ((b & l) && !p[119]) p[119] = far;
-                if ((b & r) && !p[122]) p[122] = far;
-            }
+        empty[i + 2] = mask & ~used;
+        source[i] = bits & mask;
+    }
+    for (uint32_t i = 2; i < n + 2; ++i) {
+        uint16_t *out = px + (i - 2u) * 120u;
+        uint32_t t = empty[i - 1], b = empty[i + 1], side = empty[i];
+        uint32_t space = t | side | b;
+        uint32_t bits = source[i - 2] & (t | b | (space << 1) | (space >> 1));
+        while (bits) {
+            uint32_t x = (uint32_t)__builtin_ctz(bits);
+            uint16_t *p = out + (x - 1u) * 2u;
+            bits &= bits - 1u;
+            /* Only solid cells emit. The small type on DELAY TIME
+             * and the L/R marks on PAN stay sharp. */
+            if (p[1] != *p || p[60] != *p || p[61] != *p) continue;
+            uint32_t dim = 0;
+            const uint16_t *c = br_glow(swap16(*p), kind, &dim);
+            if (!c) continue;
+            uint16_t keep = dim ? swap16(0xc618u) : 0;
+            uint16_t near = swap16(c[0]), mid = swap16(c[1]), far = swap16(c[2]), edge = swap16(c[3]);
+            uint32_t m = 1u << x, l = m >> 1, r = m << 1;
+            uint32_t tt = empty[i - 2], bb = empty[i + 2], ll = l >> 1, rr = r << 1;
+            if (t & m) br_light_side(p - 60, -60, 1, tt & m, keep, near, mid, far, edge);
+            if (b & m) br_light_side(p + 120, 60, 1, bb & m, keep, near, mid, far, edge);
+            if (side & l) br_light_side(p - 1, -1, 60, side & ll, keep, near, mid, far, edge);
+            if (side & r) br_light_side(p + 2, 1, 60, side & rr, keep, near, mid, far, edge);
+            if (t & l) br_light_corner(p - 61, -1, -60, t & ll, tt & l, mid, far, edge);
+            if (t & r) br_light_corner(p - 58, 1, -60, t & rr, tt & r, mid, far, edge);
+            if (b & l) br_light_corner(p + 119, -1, 60, b & ll, bb & l, mid, far, edge);
+            if (b & r) br_light_corner(p + 122, 1, 60, b & rr, bb & r, mid, far, edge);
         }
     }
 }
@@ -6097,20 +6173,22 @@ static inline uint32_t br_fixed_light(uint32_t kind)
         kind == BR_WIDGET_HARMONICS;
 }
 
-/* Reconstruct the original bands behind an animated mark, then send
- * only its box. No frame history or second tile is needed. */
+/* Include whole source cells within reach of the dirty box, even
+ * across a band boundary. Only send the box to the LCD. */
 static void br_card_marks(void)
 {
     if (!cv_h) { br_card_art(); return; }
     uint32_t left = (uint32_t)cv_ox, top = (uint32_t)(-cv_oy - BR_PARAM_ICON_Y);
     uint32_t w = cv_w, h = cv_h;
-    uint32_t skip = top % 10u, count = (skip + h + 9u) / 10u;
-    cv_begin(60, count * 10u, BR_BACKGROUND);
+    uint32_t first = top > BR_BLOOM_RADIUS ? (top - BR_BLOOM_RADIUS) & ~1u : 0;
+    uint32_t end = (top + h + BR_BLOOM_RADIUS + 1u) & ~1u;
+    if (end > 60u) end = 60u;
+    cv_begin(60, end - first, BR_BACKGROUND);
     cv_ox = 0;
-    cv_oy = -(int32_t)(top - skip + BR_PARAM_ICON_Y);
+    cv_oy = -(int32_t)(first + BR_PARAM_ICON_Y);
     br_card_art();
-    br_light_strips(br_cc.kind, count);
-    uint16_t *src = cv_px + skip * 60u + left;
+    br_light_icon(br_cc.kind);
+    uint16_t *src = cv_px + (top - first) * 60u + left;
     for (uint32_t i = 0; i < h; ++i)
         memmove(cv_px + i * w, src + i * 60u, w * 2u);
     cv_w = w; cv_h = h;
@@ -6196,13 +6274,12 @@ static uint32_t br_draw_control(uint32_t k, const br_control_t *c, uint32_t kind
         marked = 0u;
     }
 bands:
-    /* Two parts with their own band rounds (old[which], next[which]): 0 the badge, value, label and route
-     * badges (bands 7, 8, 9, 0: the value's rows a band of their own), 1 the picture (bands 1..6; a moving picture's boxes after them). br_draw_body draws
-     * part 0 of every card before any part 1, so a page's values show first. */
+    /* The text and the picture have separate band rounds. Send the
+     * value and labels of every card before starting the pictures. */
     if (which == 0u || !marked || br_anim_update(&br_anim[k], h, phase, 60, 134)) {
-        uint32_t band, n = which ? 6u : 4u;
+        uint32_t band, n = which ? BR_PICTURE_BANDS : 4u;
         while ((band = br_roll(old + which, next + which, h, n)) < n) {
-            band = which ? band + 1u : band == 3u ? 0u : band + 7u;
+            band = which ? band + 1u : band == 3u ? 0u : band + BR_PICTURE_BANDS + 1u;
             offset = br_card_band[band];
             uint32_t *crc = &br_band_crc[k * BR_CARD_BANDS + band];
 #if BR_PIXEL_ICONS && BR_PRODUCT_FM1
@@ -6215,11 +6292,12 @@ bands:
                     cv_oy = -BR_PARAM_ICON_Y;
                     br_card_art();
                     cv_oy = 0;
+                    if (c->label[0] && kind != BR_WIDGET_HARMONICS &&
+                        !(kind == BR_WIDGET_COMP_SOURCE && variant >= BR_COMP_TRACK_1))
+                        br_light_icon(kind);
                 }
                 cv_px = tile + (offset - BR_PARAM_ICON_Y) * 60u;
-                cv_h = 10u;
-                if (c->label[0] && kind != BR_WIDGET_HARMONICS && !(kind == BR_WIDGET_COMP_SOURCE && variant >= BR_COMP_TRACK_1))
-                    br_light_strips(kind, 1u);
+                cv_h = br_card_band[band + 1u] - offset;
                 br_crc_blit(k * 60u, BR_PARAM_STANDARD_BODY_Y + offset, crc);
                 continue;
             }
@@ -6231,18 +6309,18 @@ bands:
 #else
             br_card_art();
 #endif
-            if (band == 9u) br_card_dots(k);
+            if (band == BR_CARD_BANDS - 1u) br_card_dots(k);
             cv_oy = 0;
             br_crc_blit(k * 60u, BR_PARAM_STANDARD_BODY_Y + offset, crc);
         }
-        if (which && marked && (next[1] & 15u) >= 6u)
+        if (which && marked && (next[1] & 15u) >= BR_PICTURE_BANDS)
             br_anim_paint(&br_anim[k], k * 60u, BR_PARAM_STANDARD_BODY_Y, &br_band_crc[k * BR_CARD_BANDS], BR_CARD_BANDS);
     }
     br_ui_accent = previous_accent;
     {   /* bit 0: this part is all out; bit 1: the other part was, as of its last round, and has no box owed */
         uint32_t other = 1u - which, done = 0u;
-        if ((next[which] & 15u) >= (which ? 6u : 4u) && !br_pass.more) done = 1u;
-        if (old[other] == (h ^ br_pass.epoch) && (next[other] & 15u) >= (other ? 6u : 4u)) {
+        if ((next[which] & 15u) >= (which ? BR_PICTURE_BANDS : 4u) && !br_pass.more) done = 1u;
+        if (old[other] == (h ^ br_pass.epoch) && (next[other] & 15u) >= (other ? BR_PICTURE_BANDS : 4u)) {
             done |= 2u;
             if (other && marked) {                 /* (and the picture's phase is the one shown, no box owed) */
                 if (br_anim[k].hash != (h ^ br_pass.epoch) || br_anim[k].phase != (uint8_t)phase) done &= 1u;
@@ -6970,7 +7048,7 @@ static void br_curve_art(const struct br_env_view *v, uint32_t comp, uint32_t k)
         br_widget_draw(BR_WIDGET_MIX, 180, 46, 60, v->env[3], BR_BLEND_OSC, 0, 0u);
 #if BR_PIXEL_ICONS && BR_PRODUCT_FM1
         /* The last two rows are below the icon. */
-        br_light_strips(BR_WIDGET_MIX, 6u);
+        br_light_icon(BR_WIDGET_MIX);
 #endif
     } else {
         uint32_t a = 12u + v->env[0], hold = 8u + v->env[1], release = 20u + v->env[2];
@@ -7217,7 +7295,7 @@ static __attribute__((noinline)) void br_perform_art(const struct br_perform_vie
             br_widget_draw(v->kind[icon], x, BR_PARAM_ICON_Y, 60, v->q[icon], v->variant[icon],
                            v->env[icon], 0u);
 #if BR_PIXEL_ICONS && BR_PRODUCT_FM1
-            br_light_strips(v->kind[icon], 3u);
+            br_light_icon(v->kind[icon]);
 #endif
         } else br_draw_empty_param(x + 10, BR_PARAM_ICON_Y + 10, 40);
         return;
@@ -7288,13 +7366,24 @@ static void br_draw_perform(uint32_t force)
             band+=first[part];
             uint32_t y = band_y[band], end = band_y[band + 1u];
 #if BR_PIXEL_ICONS && BR_PRODUCT_FM1
-            /* The icons start on complete cells, the chart keeps its 31-row halves. */
+            /* Use two overlapping cell rows across the icon split.
+             * The filter chart keeps its original 31-row halves. */
             if (k >= 2u && band == 1u) --end;
             if (k >= 2u && band == 2u) --y;
-#endif
+            uint32_t skip = k >= 2u && band == 2u ? BR_BLOOM_RADIUS : 0u;
+            uint32_t pad = k >= 2u && band == 1u ? BR_BLOOM_RADIUS : skip;
+            cv_begin(60, end - y + pad, BR_BACKGROUND);
+            cv_oy = -(int32_t)(y - skip);
+#else
             cv_begin(60, end - y, BR_BACKGROUND);
-            cv_oy = -(int32_t)y; cv_ox = (int32_t)(k * 60u);
+            cv_oy = -(int32_t)y;
+#endif
+            cv_ox = (int32_t)(k * 60u);
             br_perform_art(&v, k, band);
+#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+            cv_px += 60u * skip;
+            cv_h = end - y;
+#endif
             cv_oy = cv_ox = 0;
             br_crc_blit(k * 60u, BR_PARAM_STANDARD_BODY_Y + y, &br_band_crc[k * 5u + band]);
         }

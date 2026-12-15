@@ -268,17 +268,22 @@ static __attribute__((noinline)) void pa_path(const int32_t *px, const int32_t *
     pa_pen_end();
 }
 #if BR_PRODUCT_FM1
-/* The well is already above black. Add two faint rows of the curve's
- * colour only to the plain well, preserving the grid and focus marks. */
+enum { BR_BLOOM_RADIUS = 4 };
+/* Add about 6/16, 4/16, 2/16 and 1/16 of the accent to the plain well.
+ * Mask each shift to keep the RGB565 channels separate. */
 static __attribute__((noinline)) void br_curve_light(const int16_t *lo, int32_t x0, int32_t n)
 {
-    const uint16_t ink[2] = {swap16(BR_WELL_BG + ((BR_ACC >> 3) & 0x18e3u)),
-                             swap16(BR_WELL_BG + ((BR_ACC >> 4) & 0x0861u))};
+    uint32_t accent = BR_ACC;
+    uint32_t quarter = (accent >> 2) & 0x39e7u, eighth = (accent >> 3) & 0x18e3u;
+    const uint16_t ink[BR_BLOOM_RADIUS] = {
+        swap16(BR_WELL_BG + quarter + eighth), swap16(BR_WELL_BG + quarter),
+        swap16(BR_WELL_BG + eighth), swap16(BR_WELL_BG + ((accent >> 4) & 0x0861u))
+    };
     int32_t left = (cv_ox >> 1) - x0, end = ((cv_ox + (int32_t)cv_w + 1) >> 1) - x0;
     if (end > n) end = n;
     for (int32_t i = left > 0 ? left : 0; i < end; ++i) {
         int32_t x = (x0 + i) * 2, y = lo[i] * 2;
-        int32_t b[4] = {x, y - 2, x + 1, y - 1};
+        int32_t b[4] = {x, y - BR_BLOOM_RADIUS, x + 1, y - 1};
         if (!hd__clip(b)) continue;
         for (int32_t r = b[1]; r <= b[3]; ++r) {
             uint16_t *p = hd__at(b[0], r);

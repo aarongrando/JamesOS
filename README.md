@@ -14,22 +14,22 @@ A [Gjelly](https://gjelly.com/JamesOS) project by Aaron Grando, a.k.a. James Os.
 
 The `ptr` branch holds the source for the JamesOS Public Test Realm. This is where you can play the newest features on your FM-1. The stable release, JamesOS 1.0.1, is on [`main`](https://github.com/aarongrando/JamesOS/tree/main).
 
-**1.1 PTR · Build 3940**
+**1.1 PTR · Build 3963**
 
 | Product | Device | Firmware identity |
 | --- | --- | --- |
-| JamesOS | M-VAVE FM-1 | `FM-1_9673940` |
+| JamesOS | M-VAVE FM-1 | `FM-1_9673963` |
 
 **Back up your projects before installing.** What you save on the Public Test Realm may not open on JamesOS 1.0.1.
 
-[What's in it](https://gjelly.com/JamesOS/ptr) · [Firmware and source downloads](https://github.com/aarongrando/JamesOS/releases/tag/v1.1-ptr-3940)
+[What's in it](https://gjelly.com/JamesOS/ptr) · [Firmware and source downloads](https://github.com/aarongrando/JamesOS/releases/tag/v1.1-ptr-3963)
 
 ## Light and colour on the FM-1
 
-On HOME, look at the black gaps between the peaks of **TIMBRE**. A thin edge of light follows the wave, even as the white glint moves. Turn **DRIVE TONE**, switch the **HEAT** type or shorten **DELAY TIME**. The steps, small numbers and spaces inside each shape are easier to read.
+On HOME, look at the black gaps between the peaks of **TIMBRE**. Light fades over four pixels around the wave, even as the white glint moves. Turn **DRIVE TONE**, switch the **HEAT** type or shorten **DELAY TIME**. The steps, small numbers and spaces inside each shape are easier to read.
 
 - **Colour follows the icon.** Assign an LFO to an FX send. A gold send keeps a gold glow, even on a green track.
-- **Finer curves.** The light sits closer to the envelope and compressor curves. The mixer labels keep their raised lettering.
+- **Curves.** The same soft light follows the envelope, filter and compressor curves. The mixer labels keep their raised lettering.
 
 ## Playing the 1.1 PTR
 
@@ -100,11 +100,11 @@ See the [release notes](docs/RELEASE-1.0.md) for details.
 3. Connect your instrument with a USB data cable and follow the installer. It chooses the right package for your instrument.
 4. Keep it switched on and connected until the installer reports that it is done.
 
-The application update works over JamesOS 1.0, 1.0.1 and PTR builds 3606, 3610 and 3935. The installer offers the package with m-bootloader 3.0 for a released 1.0b build or M-VAVE V15.
+The application update works over JamesOS 1.0, 1.0.1 and earlier PTR builds. The installer also supports M-VAVE V15, JamesOS 1.0a and 1.0b, and Felucca 1.8.2 through 1.8.5. It guides you through an extra step on early 1.0a builds.
 
 ### Existing projects
 
-The update keeps saved projects in place. From M-VAVE V16, install [JamesOS 1.0.1](https://gjelly.com/JamesOS/install) first. From 1.0a, return to M-VAVE V15 first. The [stable installer](https://gjelly.com/JamesOS/install) also takes an FM-1 back to JamesOS 1.0.1.
+The PTR update leaves saved projects in place. From M-VAVE V16, install [JamesOS 1.0.1](https://gjelly.com/JamesOS/install) first. That step clears the V16 project slots. The [stable installer](https://gjelly.com/JamesOS/install) also takes an FM-1 back to JamesOS 1.0.1.
 
 ## Accessibility
 
@@ -118,7 +118,7 @@ To [report a problem](https://github.com/aarongrando/JamesOS/issues), put PTR an
 
 ## Build from source
 
-See [Build instructions](docs/BUILD.md) for the build commands for 3940. Both products are built with the open pi32v2 LLVM compiler and the pinned AC79 SDK. The Plaits engines are a Git submodule. Run `git submodule update --init firmware/plaits` after cloning.
+See [Build instructions](docs/BUILD.md) for the build commands for 3963. Both products are built with the open pi32v2 LLVM compiler and the pinned AC79 SDK. The Plaits engines are a Git submodule. Run `git submodule update --init firmware/plaits` after cloning.
 
 | Directory | Contents |
 | --- | --- |

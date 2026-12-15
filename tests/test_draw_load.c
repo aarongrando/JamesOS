@@ -197,17 +197,38 @@ static void input_during_dma(void)
 }
 #endif
 
+/* Include blank runs, a single lit pixel at each position, dense
+ * strips, an unaligned start and every possible tail length. */
+static void strip_hash(void)
+{
+    _Alignas(4) uint16_t pixels[241];
+    for (unsigned pattern = 0; pattern <= 13u; ++pattern) {
+        for (unsigned i = 0; i < 241; ++i)
+            pixels[i] = pattern == 13u || i % 12u == pattern ? (uint16_t)(i * 157u + 31u) : 0u;
+        for (unsigned offset = 0; offset <= 1; ++offset) {
+            uint32_t seed = 0x9e3779b9u * pattern + offset, want = seed;
+            for (unsigned n = 0; n <= 240; ++n) {
+                if (n) want = (want ^ pixels[offset + n - 1u]) * 16777619u;
+                CHECK(br_pixel_hash(seed, pixels + offset, n) == want,
+                      "strip hash pattern %u offset %u length %u", pattern, offset, n);
+            }
+        }
+    }
+}
+
 /* Two consecutive animation updates must not restore the old checksum.
  * The next full band with the old artwork has to overwrite the mark. */
 static void repeated_marks(void)
 {
     br_anim_t a;
+    unsigned band = 1;
+    while (br_card_band[band + 1] <= 42) ++band;
     uint32_t crc[BR_CARD_BANDS] = {0};
     void (*saved)(void) = br_art;
     br_art = blank_art;
     memset(&a, 0xff, sizeof a);
     cv_begin(60, 10, C_WHITE);
-    br_crc_blit(60, 116, &crc[4]);
+    br_crc_blit(60, 116, &crc[band]);
     lcd_sync();
     uint16_t base = fb[116u * 240u + 106u];
     for (unsigned i = 0; i < 2; ++i) {
@@ -218,7 +239,7 @@ static void repeated_marks(void)
     lcd_sync();
     CHECK(fb[116u * 240u + 106u] != base, "mark did not change the artwork");
     cv_begin(60, 10, C_WHITE);
-    br_crc_blit(60, 116, &crc[4]);
+    br_crc_blit(60, 116, &crc[band]);
     lcd_sync();
     CHECK(fb[116u * 240u + 106u] == base, "even mark count left stale artwork");
     br_art = saved;
@@ -240,7 +261,7 @@ static void adjacent_columns(void)
 }
 
 /* Returning to the same tempo at a different beat must not also paint a
- * stale metronome mark on top of the six freshly drawn picture bands. */
+ * stale metronome mark on top of the freshly drawn picture bands. */
 static void metronome_return(void)
 {
     uint32_t old[2] = {0};
@@ -332,7 +353,7 @@ static void protect_detail(void)
             cv_px[2 + offset[j]] = cv_px[536 + offset[j]] = swap16(C_WHITE);
         cv_px[offset[i]] = cv_px[538 + offset[i]] = swap16(BR_DIM);
         memcpy(shot, cv_px, 600u * sizeof *shot);
-        br_light_strips(BR_WIDGET_POT, 1);
+        br_light_icon(BR_WIDGET_POT);
         for (uint32_t j = 0; j < 4; ++j) {
             CHECK(shot[offset[j]] == cv_px[offset[j]], "left edge: %u/%u", i, j);
             CHECK(shot[538 + offset[j]] == cv_px[538 + offset[j]], "right edge: %u/%u", i, j);
@@ -341,45 +362,134 @@ static void protect_detail(void)
     }
 }
 
-/* The two-pixel artwork stays put. Only the immediately adjacent
- * display pixels take light, and a corner is dimmer than a side. */
+static uint16_t curve_tint(uint16_t colour, int distance)
+{
+    uint16_t tint = BR_WELL_BG;
+    for (int i = 0; i < 3; ++i) {
+        int shift = i == 0 ? 11 : i == 1 ? 5 : 0, mask = i == 1 ? 63 : 31;
+        int key = (colour >> shift) & mask;
+        int add = distance == 1 ? key / 4 + key / 8 : key / (1 << distance);
+        tint += add << shift;
+    }
+    return tint;
+}
+
+/* Move a single emitting cell across every row boundary, right up to
+ * the corners. Measure distance to its closest physical pixel, not the
+ * cell centre. This also catches row wrapping at the left and right. */
+static void bloom_cell(uint16_t colour, uint32_t hue, unsigned first)
+{
+    static const int columns[] = {0, 2, 28, 56, 58};
+    for (unsigned k = 0; k < sizeof columns / sizeof *columns; ++k) {
+        int left = columns[k];
+        for (int top = 0; top < 60; top += 2) {
+            cv_begin(60, 60, C_BLACK);
+            pa_cell(left / 2, top / 2, colour);
+            br_light_icon(BR_WIDGET_TONE);
+            for (int y = 0; y < 60; ++y) {
+                for (int x = 0; x < 60; ++x) {
+                    int dx = x < left ? left - x : x > left + 1 ? x - left - 1 : 0;
+                    int dy = y < top ? top - y : y > top + 1 ? y - top - 1 : 0;
+                    int d2 = dx * dx + dy * dy;
+                    uint16_t wanted = !d2 ? colour : d2 > 16 ? C_BLACK :
+                        br_card_hue[hue][first + (d2 == 1 ? 0 : d2 <= 4 ? 1 : d2 <= 9 ? 2 : 3)];
+                    if (swap16(cv_px[y * 60 + x]) != wanted) {
+                        CHECK(0, "bloom %u from %d,%d at %d,%d", hue, left, top, x, y);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* A narrow gap can receive light from both sides. Preserve the
+ * stronger tint regardless of which edge was visited first. */
+static void bloom_overlap(void)
+{
+    for (unsigned gap = 2; gap <= 10; gap += 2) {
+        cv_begin(60, 10, C_BLACK);
+        pa_cell(10, 2, br_track_color(0));
+        pa_cell(11 + gap / 2, 2, BR_GLOBAL_ACC);
+        br_light_icon(BR_WIDGET_SEND);
+        for (unsigned i = 0; i < gap; ++i) {
+            unsigned near_left = i < gap / 2, d = near_left ? i : gap - i - 1;
+            uint16_t want = d >= 4 ? C_BLACK : br_card_hue[near_left ? 0 : BR_PARTS][d];
+            CHECK(swap16(cv_px[4 * 60 + 22 + i]) == want, "overlap gap %u offset %u", gap, i);
+        }
+    }
+}
+
+static int bloom_tint(uint32_t hue, uint16_t c)
+{
+    for (unsigned i = 0; i <= BR_BLOOM_RADIUS; ++i)
+        if (br_card_hue[hue][i] == c) return 1;
+    return 0;
+}
+
 static void bloom_edges(void)
 {
     static const unsigned offsets[] = {0, 1, 60, 61};
     uint16_t accent = br_ui_accent;
     uint32_t part = br_ui.part;
-    for (uint32_t p = 0; p <= BR_PARTS; ++p) {
-        uint16_t colour = br_palette_color(p, 0);
-        cv_begin(60, 10, C_BLACK);
-        for (uint32_t i = 0; i < 4; ++i) cv_px[268 + offsets[i]] = swap16(colour);
-        br_light_strips(BR_WIDGET_TONE, 1);
-        for (int y = 0; y < 10; ++y) {
-            for (int x = 0; x < 60; ++x) {
-                int dx = x < 28 ? 28 - x : x > 29 ? x - 29 : 0;
-                int dy = y < 4 ? 4 - y : y > 5 ? y - 5 : 0;
-                uint16_t wanted = dx > 1 || dy > 1 ? C_BLACK : dx || dy ?
-                    br_card_hue[p][dx && dy] : colour;
-                CHECK(swap16(cv_px[y * 60 + x]) == wanted, "bloom %u at %d,%d", p, x, y);
+    bloom_overlap();
+    bloom_cell(C_WHITE, BR_LIGHT_WHITE, 0);
+    bloom_cell(RGB(0, 196, 200), BR_LIGHT_CYAN, 0);
+    /* The inactive MOD FX SEND target on T3 starts one step down.
+     * Its fourth pixel still carries light, including at the corners. */
+    bloom_cell(RGB(40, 72, 96), 2, 1);
+    for (unsigned p = 0; p <= BR_LIGHT_CYAN; ++p) {
+        /* The outer taps rely on distinct brightness ranges. Check
+         * them independently in RGB space, after RGB565 rounding. */
+        for (unsigned i = 0; i <= BR_BLOOM_RADIUS; ++i) {
+            uint16_t c = br_card_hue[p][i];
+            unsigned r = (c >> 11) * 8, g = ((c >> 5) & 63) * 4, b = (c & 31) * 8;
+            unsigned peak = r > g ? r : g;
+            if (b > peak) peak = b;
+            unsigned floor = i ? 128u >> i : 72u;
+            CHECK(peak >= floor && peak < (i ? 256u >> i : 144u), "bloom %u step %u peak %u", p, i, peak);
+            if (i) {
+                uint16_t prior = br_card_hue[p][i - 1];
+                CHECK(c != prior && r <= (prior >> 11) * 8u && g <= ((prior >> 5) & 63) * 4u &&
+                      b <= (prior & 31) * 8u, "bloom %u step %u must fade", p, i);
             }
         }
-        uint16_t edge = br_card_hue[p][0], corner = br_card_hue[p][1];
-        unsigned brighter = 0;
+    }
+    for (uint32_t p = 0; p <= BR_PARTS; ++p) {
+        uint16_t colour = br_palette_color(p, 0);
+        bloom_cell(colour, p, 0);
+        const uint16_t *ramp = br_card_hue[p];
         for (int i = 0; i < 3; ++i) {
             int shift = i == 0 ? 11 : i == 1 ? 5 : 0, mask = i == 1 ? 63 : 31;
-            int key = (colour >> shift) & mask, side = (edge >> shift) & mask;
-            int dim = (corner >> shift) & mask;
-            CHECK(side <= (mask + 1) / 5 && dim <= side &&
-                  abs(5 * side - key) <= (mask + 1) / 6, "bloom %u channel %d", p, i);
-            brighter |= side > dim;
+            int key = (colour >> shift) & mask, side = (ramp[0] >> shift) & mask;
+            CHECK(side >= key / 3 && side <= (key * 3 + 4) / 5,
+                  "bloom %u channel %d", p, i);
         }
-        CHECK(brighter, "flat bloom %u", p);
+
+        /* Read the curve back channel by channel so a carry between RGB565
+         * channels or a brighter outer row fails independently of the LUT. */
+        const int16_t lo[] = {3};
+        br_ui_accent = colour;
+        cv_begin(60, 10, BR_WELL_BG);
+        cv_px[5 * 60 + 29] = swap16(BR_DIM);
+        br_curve_light(lo, 14, 1);
+        for (int y = 0; y < 10; ++y) {
+            for (int x = 0; x < 60; ++x) {
+                uint16_t wanted = BR_WELL_BG;
+                if ((x == 28 || x == 29) && (y >= 2 && y <= 5)) {
+                    wanted = curve_tint(colour, 6 - y);
+                }
+                if (x == 29 && y == 5) wanted = BR_DIM;
+                CHECK(swap16(cv_px[y * 60 + x]) == wanted, "curve %u at %d,%d", p, x, y);
+            }
+        }
     }
     /* A grey rail and white type are not blocks of emitting ink. */
     cv_begin(60, 10, C_BLACK);
     for (uint32_t i = 0; i < 4; ++i) cv_px[268 + offsets[i]] = swap16(BR_DIM);
     cv_px[8] = cv_px[9] = swap16(C_WHITE);
     memcpy(shot, cv_px, 600u * sizeof *shot);
-    br_light_strips(BR_WIDGET_DELAY, 1);
+    br_light_icon(BR_WIDGET_DELAY);
     CHECK(!memcmp(shot, cv_px, 600u * sizeof *shot), "halo on text or guide");
 
     /* Exercise the artwork used for LFO targets. The reverb send is
@@ -392,13 +502,13 @@ static void bloom_edges(void)
             cv_begin(60, 60, C_BLACK);
             br_widget_draw(BR_WIDGET_SEND, 0, 0, 60, 127, v, 0, 0);
             memcpy(shot, cv_px, 3600u * sizeof *shot);
-            br_light_strips(BR_WIDGET_SEND, 6);
+            br_light_icon(BR_WIDGET_SEND);
             uint32_t wrong = 0, lit = 0;
             for (uint32_t i = 0; i < 3600u; ++i) {
                 uint16_t c = swap16(cv_px[i]);
                 if (shot[i]) wrong += cv_px[i] != shot[i];
-                else if (c && c != br_card_hue[BR_LIGHT_WHITE][0] && c != br_card_hue[BR_LIGHT_WHITE][1]) {
-                    wrong += c != br_card_hue[hue][0] && c != br_card_hue[hue][1] && c != br_card_hue[hue][2];
+                else if (c && !bloom_tint(BR_LIGHT_WHITE, c)) {
+                    wrong += !bloom_tint(hue, c);
                     ++lit;
                 }
             }
@@ -423,7 +533,7 @@ static void crest_light(void)
             for (uint32_t phase = 0; phase < 128; ++phase) {
                 cv_begin(60, 60, C_BLACK);
                 br_widget_draw(BR_WIDGET_TIMBRE, 0, 0, 60, q, 0, 0, phase);
-                br_light_strips(BR_WIDGET_TIMBRE, 6);
+                br_light_icon(BR_WIDGET_TIMBRE);
                 if (!phase) memcpy(shot, cv_px, 3600u * sizeof *shot);
                 for (uint32_t i = 0; i < 3600; ++i) {
                     if (cv_px[i] == shot[i] || cv_px[i] == swap16(C_WHITE)) continue;
@@ -515,7 +625,7 @@ static void light_layouts(void)
         lcd_sync();
         uint32_t lit = 0;
         uint16_t wanted = v[4] > 60u ?
-            BR_WELL_BG + ((br_palette_color(v[6], 0) >> 3) & 0x18e3u) : br_card_hue[v[6]][1];
+            curve_tint(br_palette_color(v[6], 0), 1) : br_card_hue[v[6]][1];
         for (uint32_t y = v[3]; y < v[3] + v[5]; ++y)
             for (uint32_t x = v[2]; x < v[2] + v[4]; ++x)
                 lit += fb[240u * y + x] == wanted;
@@ -545,8 +655,7 @@ static void clean_labels(void)
     dirty = 0;
     for (unsigned y = 74; y < 90; ++y)
         for (unsigned x = 4; x < 24; ++x)
-            for (unsigned j = 0; j < 3; ++j)
-                dirty += fb[240 * y + x] == br_card_hue[0][j];
+            dirty += bloom_tint(0, fb[240 * y + x]);
     CHECK(!dirty, "light behind SOUNDS dial: %u pixels", dirty);
 
     for (unsigned p = 0; p < BR_PARTS; ++p) {
@@ -694,7 +803,8 @@ static void curve_windows(void)
 }
 
 /* Compare the actual LCD bands with the original widget at every knob
- * position. A lit band must never cost a write when the source held still. */
+ * position. Compare transfer sizes to a fresh, unsliced render, including
+ * light that crosses a band boundary. An unchanged band costs no writes. */
 static void sound_light(void)
 {
     static uint16_t previous[60 * 60];
@@ -719,15 +829,25 @@ static void sound_light(void)
                 cv_begin(60, 134, BR_BACKGROUND);
                 br_widget_draw(kind, 0, BR_PARAM_ICON_Y, 60, q, variant, 0, 0);
                 memcpy(shot, cv_px + 60u * BR_PARAM_ICON_Y, sizeof previous);
+                struct br_card_view card = {.c = &c, .k = k, .kind = kind, .q = q, .variant = variant};
+                br_view = &card;
+                cv_begin(60, 60, BR_BACKGROUND);
+                cv_oy = -BR_PARAM_ICON_Y;
+                br_card_art();
+                cv_oy = 0;
+                if (kind != BR_WIDGET_HARMONICS) br_light_icon(kind);
                 uint32_t bytes = 0, changed = 0, light = 0;
-                for (uint32_t i = 0; i < 3600u; i += 600u)
-                    if (c.value == c.low || memcmp(previous + i, shot + i, 600u * sizeof *shot))
-                        bytes += 1200u;
-                memcpy(previous, shot, sizeof previous);
+                for (uint32_t b = 1; b <= BR_PICTURE_BANDS; ++b) {
+                    uint32_t at = (br_card_band[b] - BR_PARAM_ICON_Y) * 60u;
+                    uint32_t n = (br_card_band[b + 1] - br_card_band[b]) * 60u * sizeof *cv_px;
+                    if (c.value == c.low || memcmp(previous + at, cv_px + at, n)) bytes += n;
+                }
+                memcpy(previous, cv_px, sizeof previous);
                 ui_test_lcd_pixel_bytes = 0;
                 br_draw_control(k, &c, kind, "", 0, 0, old, next, (uint32_t)c.value, 1u);
                 for (uint32_t i = 0; i < 3600u; ++i) {
                     uint16_t pixel = fb[(y0 + i / 60u) * 240u + 60u * k + i % 60u];
+                    changed += pixel != swap16(previous[i]);
                     if (pixel) palette[pixel] |= shot[i] ? 1u : 2u;
                     if (shot[i]) changed += pixel != swap16(shot[i]);
                     else light += pixel != C_BLACK;
@@ -752,6 +872,7 @@ int main(void)
 #if BR_PRODUCT_FM1
     input_during_dma();
 #endif
+    strip_hash();
     repeated_marks();
     br_app_init(); fm1_ms = 5000; br_intro_until = 0; br_ui.redraw = 1;
     run_ms(500);
@@ -861,8 +982,7 @@ int main(void)
         unsigned lit = 0;
         for (unsigned y = 128; y < 202; ++y)
             for (unsigned x = 8; x < 31; ++x)
-                for (unsigned j = 0; j < 3; ++j)
-                    lit += fb[y * 240u + x] == br_card_hue[BR_PARTS][j];
+                lit += bloom_tint(BR_PARTS, fb[y * 240u + x]);
         CHECK(!lit, "light behind SAVE icons: %u pixels", lit);
 #endif
         tot = 0; run_ms(2000);

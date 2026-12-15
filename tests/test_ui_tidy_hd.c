@@ -137,7 +137,7 @@ int main(int argc, char **argv)
       for (uint32_t y = 0; y < 8u; ++y) memcpy(dots_before + y * 240u, fb + (200u + y) * 240u, 240u * sizeof(uint16_t));
       for (uint32_t n = 0; n < 40u; ++n) {
           cv_begin(60u, 31u, BR_BACKGROUND);
-          cv_blit((n & 1u) ? 60u : 120u, BR_PARAM_STANDARD_BODY_Y + br_card_band[9]);
+          cv_blit((n & 1u) ? 60u : 120u, BR_PARAM_STANDARD_BODY_Y + br_card_band[BR_CARD_BANDS - 1u]);
           br_draw_page_dots(0u);
           for (uint32_t y = 0; y < 8u; ++y)
               HD_CHECK(!memcmp(dots_before + y * 240u, fb + (200u + y) * 240u, 240u * sizeof(uint16_t)), "HOME dots remain visible during card repaint");

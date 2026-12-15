@@ -70,16 +70,19 @@ See the [release notes](docs/RELEASE-1.0.md) for details.
 
 ## Install or update
 
-1. Save your work into a named slot on the instrument.
-2. Open the [installer](https://gjelly.com/JamesOS/install) in Chrome or Edge on a desktop computer.
-3. Connect your instrument with a USB data cable and follow the installer. It chooses the right package for your instrument.
-4. Keep it switched on and connected until the installer reports that it is done.
+1. Save your work and make a backup. **On an FM-1 running M-VAVE V16, installation clears all 12 project slots.**
+2. Connect your instrument with a USB data cable. Open the [installer](https://gjelly.com/JamesOS/install) in Chrome or Edge on a computer and choose **Find instruments**.
+3. Check the instrument and version shown, then follow the prompts. Keep the instrument switched on and connected until the installer confirms the final restart.
 
-1.0 installs over JamesOS 1.0b and over M-VAVE's original firmware. A first install also replaces the bootloader with m-bootloader 3.0, and the installer asks you to confirm first; after that it cannot put 1.0b back. Changing firmware can overwrite saved data, and an interrupted update can leave the instrument unresponsive.
+**Already on JamesOS 1.0a?** You can upgrade without reinstalling M-VAVE firmware. On FM-1 builds 2012 and 2014, connect only that FM-1 and choose **Install both steps**. The installer goes through build 3124 first. Builds 2103, 2104, 2105 and 2108 update in one step.
+
+**On Felucca 1.8.2 through 1.8.5?** Back up your projects and sounds, stop playback and close the Felucca editor. You can install directly on the FM-1. JamesOS cannot open Felucca projects or sounds. For other FM-1 firmware, see [MIDI MODE and M-Flasher](https://gjelly.com/JamesOS/manual#midi-mode).
+
+The installer also supports JamesOS and JamesOS-K from 1.0b onward, M-VAVE V15 and V16, and MKE-P37 firmware 004. It asks before installing m-bootloader 3.0. Once that bootloader is installed, the installer cannot take you back to 1.0b. Interrupting an update can leave the instrument unresponsive.
 
 ### Existing projects
 
-The update keeps the saved projects where they are, and projects saved with 1.0b load in 1.0. Projects saved with 1.0 cannot be opened by 1.0b. An FM-1 coming from the original V16 firmware starts with twelve empty slots. An FM-1 that still runs 1.0a cannot take 1.0 directly: return it to the original firmware first.
+Updating JamesOS keeps your saved slots in place. For 1.0a projects, [convert a copy in the Editor](https://gjelly.com/JamesOS/manual#projects-from-1-0a) after updating. Keep the originals until you’ve checked the converted projects. Projects saved with 1.0b load in 1.0, but 1.0b cannot open projects saved with 1.0. Projects saved on the Public Test Realm may need the PTR to open.
 
 ## Accessibility
 

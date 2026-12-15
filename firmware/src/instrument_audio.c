@@ -1326,7 +1326,8 @@ static br_mod_state_t br_global_lfo_state = {.held = {16384}, .rng = 0x474c464fu
  * transport there itself, before the pattern's first step can sound again (the foreground's own
  * stop comes some milliseconds later, after that step has fired). */
 volatile uint32_t br_song_next, br_song_live, br_song_take, br_song_ahead;
-static uint32_t br_pattern_host_wait;   /* blocks the sequencer has waited for a pattern swap the claim holds back */
+volatile uint8_t br_song_wait, br_song_midi;
+static volatile uint32_t br_pattern_host_wait;   /* blocks a queued swap has waited for the foreground */
 static int32_t br_song_value[2];       /* SONG A and B as sources, 0..32767, slewed each block */
 static void br_song_advance(void)
 {
@@ -1439,6 +1440,7 @@ static volatile uint32_t br_ready;
 static uint32_t br_transport_prev;
 /* MIDI Stop pauses musical state; local PLAY retains its restart semantics. */
 static uint32_t br_midi_paused;
+static uint8_t br_paused_song_mutes;
 static uint8_t br_midi_paused_velocity[BR_SYNTH_PARTS];
 static volatile uint32_t br_midi_transport_overflow;
 static uint32_t br_metro_frames;
@@ -1457,16 +1459,18 @@ typedef struct {
     uint8_t step, lane;
 } br_micro_event_t;
 #if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
-/* Experimental audio-owned injection point only. No production caller exists. */
+/* Audio-owned follower and transport. song_position holds the pending
+ * position message (0, BR_CLOCK_SPP_ZERO or 0xF2 for an unsupported seek). */
 static struct {
-    uint32_t enabled, invalid, block_offset, lead_frames, suspect_pause, wait_transport, seek_unsupported, late_edges;
-    uint64_t phase_q16, phase_end_q16, period_q16, render_frame, wait_boundary_q16, wait_origin_q16, arp_start_phase_q16, suspend_phase_q16;
+    uint32_t enabled, invalid, block_offset, lead_frames, suspect_pause, wait_transport, song_position, late_edges;
+    uint64_t phase_q16, phase_end_q16, period_q16, render_frame, arp_start_phase_q16, suspend_phase_q16;
     fm1_mct_anchor_t anchor;
     fm1_midi_clock_t follower;
     fm1_mcs_track_t track[BR_PARTS];
     fm1_mca_t arp[BR_SYNTH_PARTS];
     uint8_t arp_ready[BR_SYNTH_PARTS], arp_start_armed[BR_SYNTH_PARTS];
     uint8_t gap_block;   /* this block follows a half that was never rendered (fm1_mct_edge_late 3) */
+    uint8_t pulse_tracks; /* tracks still following received pulses at the start of playback */
 } br_clock_experiment;
 #endif
 /* The sequencer alone owns these slots. The mask is their only validity
@@ -3106,17 +3110,44 @@ BR_POLY_COLD static void br_transport_reset_position(void)
         br_seq_lane_gate_frames[BR_DRUM_PART][p] = 0u;
 }
 
+BR_AUDIO_API uint32_t br_engine_paused_mutes(void)
+{ return br_midi_paused ? br_song_live & 0x7Fu : 0u; }
+
+/* A mute can change after the block's snapshot pass, just before a note
+ * starts. Update the cached sound in that same block. */
+BR_COLD_SIZE static void br_song_latch(uint32_t next)
+{
+    uint32_t old = br_song_live;
+    br_song_take = 0u;
+    if (next == old) return;
+    br_song_live = next;
+    if ((next ^ old) & 0x7Fu)
+        for (uint32_t p = 0u; p < BR_PARTS; ++p) { br_cached_revision[p] = 0xFFFFFFFFu; br_snapshot(p); }
+}
+
 BR_POLY_COLD static void br_midi_apply_transport(uint32_t status)
 {
     uint32_t p;
+    /* Publish the effective transport until the next masked arranger pass.
+     * A bare Continue only resumes if a paused position exists. */
+    br_song_midi = status == 0xFCu ? 0u : (status == 0xFBu && br_midi_paused ? 0xFBu : 0xFAu);
     if (status == 0xFCu) {
+#if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
+        /* During acquisition the follower itself keeps phase frozen.
+         * Continue needs the position that the sequencer reached. */
+        if (br_clock_experiment.pulse_tracks && !br_clock_experiment.follower.locked)
+            br_clock_experiment.follower.phase_q16 = br_clock_experiment.phase_end_q16;
+        br_clock_experiment.pulse_tracks = 0u;
+#endif
         if (br_playing || br_transport_prev) {
             for (p = 0u; p < BR_PARTS; ++p) br_midi_pause_part(p);
+            br_paused_song_mutes = br_song_live & 0x7Fu;
             br_midi_paused = 1u;
         }
         br_playing = br_transport_prev = 0u;
     } else if (status == 0xFBu) {
         if (br_midi_paused) {
+            if (br_song_wait && br_paused_song_mutes) br_song_latch(br_paused_song_mutes);
             br_midi_paused = 0u;
             br_playing = br_transport_prev = 1u;
             for (p = 0u; p < BR_SYNTH_PARTS; ++p)
@@ -3166,7 +3197,7 @@ BR_COLD_SIZE static void br_clock_stop_note(uint32_t field)        /* one more i
     if (((word >> shift) & 15u) != 15u) br_clock_stop_word = word + (1u << shift);
 }
 /* reason: BR_CLOCK_FAIL_* flags; an ANCHOR failure also says where it came from (BR_CLOCK_ANCHOR_AT). */
-static void br_clock_fail(uint32_t reason)
+static void br_clock_record_failure(uint32_t reason)
 {
     uint32_t i, word;
 #if !defined(FM1_DEVELOPMENT_DIAGNOSTICS) || FM1_DEVELOPMENT_DIAGNOSTICS
@@ -3179,6 +3210,10 @@ static void br_clock_fail(uint32_t reason)
     word = (br_clock_stop_word & ~(31u << 24)) | ((reason & 31u) << 24);
     if (reason & BR_CLOCK_FAIL_ANCHOR) word = (word & ~(7u << 29)) | (BR_CLOCK_ANCHOR_FROM(reason) << 29);
     br_clock_stop_word = word;
+}
+static void br_clock_fail(uint32_t reason)
+{
+    br_clock_record_failure(reason);
     br_clock_experiment.enabled = 0u;
     br_clock_experiment.invalid = 1u;
     br_clock_experiment.follower.running = 0u;
@@ -3226,15 +3261,18 @@ BR_POLY_COLD static int br_clock_event(uint32_t status, uint32_t tick)
         br_clock_prev_f8_frame = event_frame; br_clock_prev_f8_valid = 1u;
     }
 #endif
-    if (status == 0xF2u) {
-        /* SPP position reconstruction is not implemented. Stop rather than
-         * allowing a later Continue to play the wrong song location. */
-        br_clock_fail(BR_CLOCK_FAIL_SPP);
-        br_clock_experiment.seek_unsupported = 1u;
-        return 1;
+    if (status == 0xF2u || status == BR_CLOCK_SPP_ZERO) {
+        /* A position message cues playback. Keep the tempo history. A zero
+         * between Start/Continue and its first clock still cues step one.
+         * A nonzero seek cancels the command until an explicit restart. */
+        br_clock_experiment.song_position = status;
+        if (status == 0xF2u) br_clock_record_failure(BR_CLOCK_FAIL_SPP);
+        status = status == BR_CLOCK_SPP_ZERO && br_clock_experiment.follower.pending ? 0xFAu : 0xFCu;
     }
-    if (status == 0xFBu && br_clock_experiment.seek_unsupported) return 1;
-    if (status == 0xFAu) br_clock_experiment.seek_unsupported = 0u;
+    if (status == 0xFBu && br_clock_experiment.song_position) {
+        if (br_clock_experiment.song_position == 0xF2u) return 1;
+        status = 0xFAu;
+    }
     /* An idle follower has no advancing phase; rebase its event-time cursor
      * at the first new event after arbitrary silence, without a timer-wrap
      * limit or fabricating elapsed clock pulses. */
@@ -3281,16 +3319,15 @@ BR_POLY_COLD static int br_clock_event(uint32_t status, uint32_t tick)
     }
     if (flags & (FM1_MC_START | FM1_MC_CONTINUE)) {
         uint32_t command = (flags & FM1_MC_START) ? 0xFAu : 0xFBu;
+        br_clock_experiment.song_position = 0u;
         br_clock_experiment.suspect_pause = 0u;
         br_clock_experiment.invalid = 0u;
         if (!br_clock_experiment.follower.locked) {
-            /* No trustworthy period yet: do not render against the local
-             * provisional tempo. Lock, then join at a quarter boundary. */
+            /* Inspect the first pulse group after draining the queue. */
             br_clock_experiment.enabled = 0u;
             br_clock_experiment.wait_transport = command;
-            br_clock_experiment.wait_origin_q16 = br_clock_experiment.follower.phase_q16;
-            br_clock_experiment.wait_boundary_q16 = UINT64_MAX;
         } else {
+            br_clock_experiment.pulse_tracks = 0u;
             br_clock_experiment.wait_transport = 0u;
             br_clock_experiment.enabled = 1u;
             if (command == 0xFAu) br_clock_experiment.phase_q16 = 0u;
@@ -3325,19 +3362,21 @@ BR_POLY_COLD static void br_clock_project(void)
         br_clock_fail(((flags & FM1_MC_INVALID) ? BR_CLOCK_FAIL_INVALID : 0u) |
                       ((flags & FM1_MC_LOST) ? BR_CLOCK_FAIL_LOST : 0u)); return;
     }
-    if (br_clock_experiment.wait_transport && projected.locked) {
-        if (br_clock_experiment.wait_boundary_q16 == UINT64_MAX) {
-            uint64_t rem, quarter = (uint64_t)24u << 16;
-            uint64_t beat = fm1_clock_div64(projected.phase_q16, quarter, &rem);
-            br_clock_experiment.wait_boundary_q16 = (beat + !!rem) * quarter;
-        }
-        if (projected.phase_q16 >= br_clock_experiment.wait_boundary_q16) {
-            uint32_t command = br_clock_experiment.wait_transport;
-            br_clock_experiment.wait_transport = 0u;
-            br_clock_experiment.phase_q16 = br_clock_experiment.wait_boundary_q16;
-            br_clock_experiment.enabled = 1u;
-            br_midi_apply_transport(command);
-        }
+    /* Use receipt time, not the future DMA write horizon, to wait out
+     * the duplicate-pulse window. An ambiguous group waits for lock. */
+    if (br_clock_experiment.wait_transport && (projected.locked ||
+        (projected.acquisition_raw_intervals <= 1u && projected.window_packet == 1u &&
+         projected.now > projected.acquisition_start_frame + br_clock_experiment.lead_frames + FM1_MC_GROUP_FRAMES(FS)))) {
+        uint32_t command = br_clock_experiment.wait_transport;
+        /* The second pulse can complete lock while we check the first.
+         * Anchor the tracks, bar and arpeggio to the first pulse even then. */
+        uint32_t first = projected.acquisition_raw_intervals <= 1u;
+        br_clock_experiment.wait_transport = 0u;
+        br_clock_experiment.pulse_tracks = first ? (1u << BR_PARTS) - 1u : 0u;
+        br_clock_experiment.phase_q16 = br_clock_experiment.phase_end_q16 =
+            first ? projected.acquisition_origin_q16 : projected.phase_q16;
+        br_clock_experiment.enabled = 1u;
+        br_midi_apply_transport(command);
     }
     if (projected.period_q16) {
         if (br_clock_experiment.period_q16 != projected.period_q16 || !br_midi_clock_bpm)
@@ -3347,6 +3386,44 @@ BR_POLY_COLD static void br_clock_project(void)
         br_clock_experiment.phase_q16 = projected.phase_q16;
     }
     br_midi_clock_active = projected.locked;
+}
+
+/* Before lock, count delivered pulses. After two intervals permit the
+ * same render lead as the locked planner but stall if a pulse is late.
+ * A lone clock can sound the downbeat, never run a second step.
+ * Keep this out of the inlined audio render loop on the FM-1. */
+BR_POLY_COLD static void br_clock_span(uint32_t n)
+{
+    fm1_midi_clock_t *c = &br_clock_experiment.follower;
+    uint64_t period = br_clock_experiment.period_q16;
+    if (br_clock_experiment.pulse_tracks && !c->locked) {
+        uint64_t delta = br_clock_experiment.render_frame + n - c->last_tick;
+        uint64_t limit = (period >> 16) + (c->acquisition_raw_intervals >= 2u ?
+                         br_clock_experiment.lead_frames + n : 0u);
+        uint64_t sub = fm1_clock_div64((delta < limit ? delta : limit) << 32, period, 0);
+        uint64_t end = c->acquisition_origin_q16 + ((uint64_t)c->acquisition_raw_intervals << 16)
+                     + sub;
+        br_clock_experiment.phase_q16 = br_clock_experiment.phase_end_q16;
+        if (end > br_clock_experiment.phase_q16) br_clock_experiment.phase_end_q16 = end;
+    } else {
+        br_clock_experiment.phase_end_q16 = br_clock_experiment.phase_q16 +
+            fm1_clock_div64((uint64_t)n << 32, period, 0);
+    }
+}
+
+/* Advance the step and its gates, microtiming and retriggers together.
+ * End this mode at the first real step boundary after lock per track. */
+BR_COLD_SIZE static uint32_t br_clock_step_frames(uint32_t p, uint32_t n)
+{
+    uint64_t start = br_clock_experiment.phase_q16;
+    uint64_t end = br_clock_experiment.phase_end_q16;
+    uint64_t next = br_clock_experiment.track[p].target_phase_q16;
+    uint32_t left = br_seq_frames[p];
+    if (end < next)
+        return (uint32_t)fm1_clock_div64((end - start) * left, next - start, 0);
+    if (br_clock_experiment.follower.locked) br_clock_experiment.pulse_tracks &= ~(1u << p);
+    uint32_t extra = (uint32_t)(((end - next) * br_clock_experiment.period_q16) >> 32);
+    return left + (extra < n ? extra : n);
 }
 #endif
 
@@ -3436,6 +3513,10 @@ BR_POLY_COLD static void br_take_events(void)
             br_midi_apply_transport(e & 255u);
         }
         else if (op == BR_EVENT_ON) {
+            /* Keep the muted tails silent. A key played while stopped
+             * opens only its own track or drum lane until Continue. */
+            if (br_midi_paused && br_song_live)
+                br_song_latch(br_song_live & ~(1u << br_note_held_slot(p, note)));
             if (p < BR_SYNTH_PARTS) {
                 br_live_channel = (uint8_t)br_mpe_tag_channel(e & 0x3fffu);
                 br_live_note_on(p, note, vel);
@@ -3876,6 +3957,10 @@ BR_AUDIO_API uint32_t br_pattern_irq_error(void)
 BR_AUDIO_API int br_pattern_irq_foreground_claim(void)
 {
     if (br_pattern_irq_gate || br_pattern_irq_foreground_busy) return 0;
+    /* Once a queued swap has missed its bar line, let audio take the
+     * next block before input can claim the pattern again. Stop and
+     * fault recovery must still be able to cancel a pending switch. */
+    if (br_pattern_host_wait && br_playing && !br_pattern_host_error) return 0;
     br_pattern_irq_foreground_busy = 1u; fm1_memory_publish_sync(); return 1;
 }
 BR_AUDIO_API void br_pattern_irq_foreground_release(void)
@@ -3902,23 +3987,12 @@ BR_COLD_SIZE static void br_pattern_host_clock_shift(uint64_t shift)
     if (br_pattern_host_publication && !fm1_pattern_bar_external_shift(&br_pattern_host_clock, shift))
         br_pattern_host_error = 1u;
 }
-static void br_song_latch(void)
-{
-    uint32_t next = br_song_next, old = br_song_live;
-    br_song_take = 0u;
-    if (next == old) return;
-    br_song_live = next;
-    /* Mutes are part of each track's cached sound: take it again now, before this block's steps
-     * (the block's own snapshot pass has already run), so the bar's first hit is muted too. */
-    if ((next ^ old) & 0x7Fu)
-        for (uint32_t p = 0u; p < BR_PARTS; ++p) { br_cached_revision[p] = 0xFFFFFFFFu; br_snapshot(p); }
-}
 static void br_pattern_host_begin_block(void)
 {
     uint32_t p;
     unsigned old;
     const br_pattern_snapshot *next;
-    if (br_song_take && (!br_song_ahead || !br_playing)) br_song_latch();
+    if (br_song_take && (!br_song_ahead || !br_playing)) br_song_latch(br_song_next);
     if (!br_pattern_host_publication) return;
     if (br_pattern_irq_return_request) {
         fm1_memory_publish_sync();
@@ -3938,14 +4012,14 @@ static void br_pattern_host_begin_block(void)
          * br_song_ahead tells the foreground the state is one bar ahead of its playhead. */
         ++br_pattern_irq_late_blocks; br_pattern_host_until = 0u;
         if (!br_song_ahead) {
-            br_song_ahead = 1u; br_song_latch();
+            br_song_ahead = 1u; br_song_latch(br_song_next);
             if (br_song_live & 0x80000000u) br_playing = 0u;
         }
         return;
     }
     if (br_pattern_host_retired != BR_PATTERN_IRQ_NO_SLOT) { br_pattern_host_error = 1u; return; }
     br_pattern_host_due = 0u; ++br_pattern_host_bars;
-    if (br_song_ahead) br_song_ahead = 0u; else br_song_latch();
+    if (br_song_ahead) br_song_ahead = 0u; else br_song_latch(br_song_next);
     if (br_song_live & 0x80000000u) { br_playing = 0u; return; }
     next = br_pattern_irq_boundary(br_pattern_host_publication, &old);
     if (!next) { br_pattern_host_error = 1u; return; }
@@ -4196,6 +4270,10 @@ BR_COLD_SIZE BR_AUDIO_API void br_engine_record_skip(uint32_t part, uint32_t ste
 BR_POLY_COLD static void br_seq_process(uint32_t p, uint32_t n)
 {
     uint32_t remaining = n;
+#if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
+    if ((br_clock_experiment.pulse_tracks & (1u << p)) && br_playing && br_seq_frames[p])
+        remaining = br_clock_step_frames(p, n);
+#endif
     if (!remaining) return;
     if (!br_playing && br_midi_paused) return;
     if (!br_playing) {
@@ -4214,21 +4292,26 @@ BR_POLY_COLD static void br_seq_process(uint32_t p, uint32_t n)
         br_seq_note_expire(p);
     /* A synth with no pending trigger and no step or gate edge to process
      * advances by one block. Keep the record-position publication below. */
-    if (p != BR_DRUM_PART && br_seq_frames[p] >= n && !br_micro_active[p] &&
-        (br_seq_gate_frames[p] > n || (!br_seq_gate_frames[p] && br_seq_note[p] == 255u))) {
+    if (p != BR_DRUM_PART && br_seq_frames[p] >= remaining && !br_micro_active[p] &&
+        (br_seq_gate_frames[p] > remaining || (!br_seq_gate_frames[p] && br_seq_note[p] == 255u))) {
 #if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
         br_clock_experiment.block_offset = 0u;
 #endif
-        br_seq_frames[p] -= n;
-        if (br_seq_gate_frames[p]) br_seq_gate_frames[p] -= n;
+        br_seq_frames[p] -= remaining;
+        if (br_seq_gate_frames[p]) br_seq_gate_frames[p] -= remaining;
         remaining = 0u;
     }
     while (remaining) {
         uint32_t span;
+#if (defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK) || BR_MIDI_SEQ_OUT
+        /* The first step's countdown can run faster than the local tempo.
+         * MIDI timestamps and the planner offset stay inside this block. */
+        uint32_t offset = n > remaining ? n - remaining : 0u;
 #if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
-        br_clock_experiment.block_offset = n - remaining;
+        br_clock_experiment.block_offset = offset;
 #endif
-        BR_MIDI_OUT_AT(n - remaining);
+        BR_MIDI_OUT_AT(offset);
+#endif
         if (!br_seq_frames[p]) br_seq_step(p);
         uint32_t next_micro = br_micro_due(p);
         if (p == BR_DRUM_PART) {
@@ -4492,7 +4575,7 @@ BR_AUDIO_API __attribute__((minsize, noinline)) void br_engine_init(void)
     ++br_midi_clock_generation;
     br_clock_generation_seen = br_midi_clock_generation;
 #endif
-    br_midi_paused = br_midi_transport_overflow = 0u;
+    br_midi_paused = br_midi_transport_overflow = br_song_midi = br_song_wait = 0u;
     memset(br_midi_paused_velocity, 0, sizeof br_midi_paused_velocity);
     memset(br_retrig, 0, sizeof br_retrig);
     br_seq_sounded = 0u;
@@ -9786,6 +9869,8 @@ BR_AUDIO_API void br_engine_render(int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n)
         br_clock_experiment.enabled = 0u;
         br_clock_experiment.invalid = 0u;
         br_clock_experiment.wait_transport = 0u;
+        br_clock_experiment.pulse_tracks = 0u;
+        br_clock_experiment.song_position = 0u;
         br_midi_clock_active = 0u;
         if (!br_midi_clock_enabled) br_clock_experiment.anchor.valid = 0u;
         br_clock_source_prev = !!br_midi_clock_enabled;
@@ -9796,19 +9881,22 @@ BR_AUDIO_API void br_engine_render(int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n)
 #if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
     br_clock_project();
     if (br_clock_experiment.enabled && br_clock_experiment.period_q16)
-        br_clock_experiment.phase_end_q16 = br_clock_experiment.phase_q16 +
-            fm1_clock_div64((uint64_t)n << 32, br_clock_experiment.period_q16, 0);
+        br_clock_span(n);
 #endif
     BR_IDLE_STAMP(4);
-    if (!br_playing && br_transport_prev) {
-        for (p = 0; p < BR_PARTS; ++p) br_stop_part(p);
-        br_metro_frames = 0u;
-        br_transport_phase = 0u;
-        br_global_beat = 0u;
-    } else if (br_playing && !br_transport_prev) {
-        br_transport_reset_position();
+    /* A stopped selection can take several input passes. The external
+     * start already reset the grids on its first F8. Keep that origin. */
+    if (br_song_wait != BR_SONG_SELECTING) {
+        if (!br_playing && br_transport_prev) {
+            for (p = 0; p < BR_PARTS; ++p) br_stop_part(p);
+            br_metro_frames = 0u;
+            br_transport_phase = 0u;
+            br_global_beat = 0u;
+        } else if (br_playing && !br_transport_prev) {
+            br_transport_reset_position();
+        }
+        br_transport_prev = br_playing;
     }
-    br_transport_prev = br_playing;
     br_midi_out_clock(n);
 #if defined(FM1_PATTERN_AUDIO_IRQ) && FM1_PATTERN_AUDIO_IRQ
     br_pattern_irq_normalize_internal();
@@ -9849,6 +9937,7 @@ BR_AUDIO_API void br_engine_render(int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n)
             br_pattern_host_publication->request_seq != br_pattern_host_publication->audio_seen &&
             br_pattern_host_wait < 16u) { ++br_pattern_host_wait; hold = 1u; }
         else if (!br_pattern_host_due) br_pattern_host_wait = 0u;
+        if (br_song_midi && br_song_wait) hold = 1u;
 #endif
         BR_IDLE_STAMP(5);
         for (p = 0; p < BR_SYNTH_PARTS; ++p) br_arp_process(p, n);
@@ -11002,9 +11091,9 @@ BR_COLD_SIZE BR_AUDIO_API void br_engine_clock_dma_edge(uint32_t tick, uint32_t 
 #if !defined(FM1_DEVELOPMENT_DIAGNOSTICS) || FM1_DEVELOPMENT_DIAGNOSTICS
         br_clock_prev_f8_valid = 0u;
 #endif
-        uint32_t seek_unsupported = br_clock_experiment.seek_unsupported;
+        uint32_t song_position = br_clock_experiment.song_position;
         memset(&br_clock_experiment, 0, sizeof br_clock_experiment);
-        br_clock_experiment.seek_unsupported = seek_unsupported;
+        br_clock_experiment.song_position = song_position;
         fm1_mc_init(&br_clock_experiment.follower, FS);
         br_clock_experiment.follower.period_q16 =
             fm1_clock_div64((uint64_t)br_tempo_quarter_frames() << 16, 24u, 0);
@@ -11056,7 +11145,8 @@ BR_COLD_SIZE BR_AUDIO_API void br_engine_clock_midi_event(uint8_t status, uint32
 {
     if (generation != br_midi_clock_generation || !br_midi_clock_enabled) return;
     if (br_midi_clock_hand && status != 0xF8u) return;
-    if (status == 0xF2u || status == 0xF8u || status == 0xFAu || status == 0xFBu || status == 0xFCu)
+    if (status == BR_CLOCK_SPP_ZERO || status == 0xF2u || status == 0xF8u ||
+        status == 0xFAu || status == 0xFBu || status == 0xFCu)
         br_enqueue_timed(0x100u | status, tick);
     if (status == 0xF8u) { br_clock_hand_tick = tick; br_clock_hand_generation = generation + 1u; }
 }

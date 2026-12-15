@@ -124,6 +124,99 @@ static void select_stopped(unsigned k)
 }
 static int session_valid(const uint8_t *p, size_t n, void *ctx) { (void)ctx; return n == FM1_PROJECT_SESSION && p[0] == 0x5a; }
 
+/* A note on step one identifies its pattern (50 + pattern). Observe the
+ * rendered note before the next foreground pass can change the selection. */
+static void midi_song_starts(fm1_pattern_song *s)
+{
+    uint64_t frame = 0;
+    uint32_t half = 0, next = 100000u, count = 0, first = 0, second = 0, resumed = 0;
+    uint32_t rewound = 0, cancelled = 0, muted = 0, paused_step = 0, stalled = 0;
+    button(BTN_PLAY);
+    for (unsigned i = 0; i < 10u; ++i) step();
+    assert(!br_playing && !s->song_enabled && s->queued == FM1_PATTERN_NONE);
+    assert(fm1_arr_clear(s) == FM1_ARR_OK);
+    for (unsigned i = 0; i < 3u; ++i) assert(fm1_arr_insert(s, i, i, 1u) == FM1_ARR_OK);
+    select_stopped(4u);
+    br_midi_clock_enabled = 1u;
+    br_engine_clock_dma_edge(0u, half, BR_BLOCK);
+    ui_tick();
+    for (unsigned b = 0; count < 335u; ++b) {
+        int32_t out[BR_BLOCK * 2] = {0};
+        uint32_t now = (uint32_t)(frame * 24000000u / FS);
+        assert(b < 1300u);
+        if (cancelled == 1u) {
+            br_engine_clock_midi_event(0xfcu, now, br_midi_clock_generation);
+            cancelled = 2u;
+        }
+        while (next <= now) {
+            if (count == 0u || count == 272u || count == 299u || count == 326u)
+                br_engine_clock_midi_event(0xfau, next, br_midi_clock_generation);
+            if (count == 119u || count == 148u || count == 304u || count == 315u)
+                br_engine_clock_midi_event(0xfcu, next, br_midi_clock_generation);
+            if (count == 148u)                 /* Stop, rewind and Continue together */
+                br_engine_clock_midi_event(BR_CLOCK_SPP_ZERO, next, br_midi_clock_generation);
+            if (count == 317u) {
+                br_engine_note_on(0u, 63u, 100u);
+                br_engine_note_on(BR_DRUM_PART, br_drum_lane_note(0u), 100u);
+            }
+            if (count == 319u) {
+                br_engine_note_off(0u, 63u);
+                br_engine_note_off(BR_DRUM_PART, br_drum_lane_note(0u));
+            }
+            if (count == 127u || count == 148u || count == 309u || count == 321u)
+                br_engine_clock_midi_event(0xfbu, next, br_midi_clock_generation);
+            br_engine_clock_midi_event(0xf8u, next, br_midi_clock_generation);
+            next += 500000u; ++count;
+        }
+        assert(app_audio(out, BR_BLOCK) == FM1_AUDIO_RENDER_OK);
+        assert(!br_pattern_host_error && !br_clock_experiment.invalid);
+        if (count >= 305u && count <= 309u) {
+            /* Stop must not expose the muted voice's release. */
+            assert(!br_playing && br_midi_paused && br_cached_sound[0].mute);
+        }
+        if (count == 319u) {
+            assert(!br_playing && br_midi_paused && !br_cached_sound[0].mute);
+            assert((br_song_live & 0x7fu) == (1u << 4));   /* lane 2 is still muted */
+        }
+        if (count == 323u) assert((br_song_live & 0x7fu) == (1u | 3u << 3));
+        /* A fresh Start cancels a queued swap. The muted release must
+         * stay silent even if the foreground stalls during selection. */
+        if (count > 326u) assert(br_cached_sound[0].mute);
+        if (br_playing && br_seq_note[0] != 255u) {
+            if (count < 10u) { assert(br_seq_note[0] == 50u); first = 1u; }
+            if (count > 98u && count < 110u) { assert(br_seq_note[0] == 51u); second = 1u; }
+            if (count > 148u && count < 156u) { assert(br_seq_note[0] == 50u); rewound = 1u; }
+            if (count > 272u && count < 280u) assert(0 && "Stop during selection must cancel the start");
+            if (count > 299u) {
+                assert(br_seq_note[0] == 50u && (br_song_live & 1u) && br_cached_sound[0].mute);
+                muted = 1u;
+            }
+        }
+        if (count > 326u && br_arr_start && stalled < 3u) ++stalled;
+        else ui_tick();
+        if (count == 4u) assert(first && s->active == 0u && s->song_enabled);
+        if (count == 122u) {
+            assert(!br_playing && s->song_position == 1u);
+            paused_step = br_step_pos[0]; assert(paused_step > 0);
+        }
+        if (count == 129u) {
+            assert(br_playing && s->active == 1u && s->song_position == 1u);
+            assert(br_step_pos[0] >= paused_step); resumed = 1u;
+        }
+        if (count == 152u) assert(rewound && s->active == 0u && s->song_position == 0u);
+        if (count == 267u) assert(s->active == 1u && s->song_position == 1u);
+        if (count == 273u && !cancelled && br_arr_start) cancelled = 1u;
+        if (count == 287u) {
+            assert(cancelled == 2u && !br_playing && !br_arr_start && !s->song_enabled);
+            s->entry[0].mute = 1u | 3u << 3;   /* track 1 and drum lanes 1 and 2 */
+        }
+        frame += BR_BLOCK; half ^= 1u;
+        br_engine_clock_dma_edge((uint32_t)(frame * 24000000u / FS) + (half ? 100u : -100u), half, BR_BLOCK);
+    }
+    assert(first && second && resumed && rewound && muted);
+    assert(stalled == 3u && br_playing && br_cached_sound[0].mute);
+}
+
 int main(void)
 {
     static bar_log log[64];
@@ -267,6 +360,7 @@ int main(void)
         n = run_bars(2, log); print_log("loaded song", log, n);
         { unsigned want[2] = {s->entry[0].pattern, s->entry[1].pattern}; expect_patterns(log, n, want, 2); }
     }
-    puts("pattern arranger app: song playback, edits, ends and save/load passed");
+    midi_song_starts(s);
+    puts("pattern arranger app: song playback, MIDI starts, edits, ends and save/load passed");
     return 0;
 }

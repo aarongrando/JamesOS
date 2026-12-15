@@ -14,15 +14,24 @@ A [Gjelly](https://gjelly.com/JamesOS) project by Aaron Grando, a.k.a. James Os.
 
 The `ptr` branch holds the source for the JamesOS Public Test Realm. This is where you can play the newest features on your FM-1. The stable release, JamesOS 1.0.1, is on [`main`](https://github.com/aarongrando/JamesOS/tree/main).
 
-**1.1 PTR · Build 3963**
+**1.1 PTR · Build 3986**
 
 | Product | Device | Firmware identity |
 | --- | --- | --- |
-| JamesOS | M-VAVE FM-1 | `FM-1_9673963` |
+| JamesOS | M-VAVE FM-1 | `FM-1_9673986` |
 
 **Back up your projects before installing.** What you save on the Public Test Realm may not open on JamesOS 1.0.1.
 
-[What's in it](https://gjelly.com/JamesOS/ptr) · [Firmware and source downloads](https://github.com/aarongrando/JamesOS/releases/tag/v1.1-ptr-3963)
+[What's in it](https://gjelly.com/JamesOS/ptr) · [Firmware and source downloads](https://github.com/aarongrando/JamesOS/releases/tag/v1.1-ptr-3986)
+
+## Sync the FM-1 to another instrument
+
+Open **TEMPO** with **OCT− + GLO**. Set **CLOCK SOURCE** on knob 3 to **CLK/PLAY**. Send MIDI Start and clock over USB or MIDI IN. The FM-1 plays step one on the first clear clock pulse while it measures the tempo. Route the clock to the FM-1 only once. A burst of pulses can delay the start.
+
+- **Start** plays from the beginning. **Continue** resumes a paused pattern or song.
+- A **Song Position Pointer of zero** cues the beginning for the next Start or Continue. It keeps the measured tempo. A later position displays **SPP NOT SUPPORTED**. Send Start to play from the beginning.
+- **Song mode** starts with the opening block’s pattern and mutes, even when another pattern was selected. Queued pattern changes get priority if the screen is busy at the bar line.
+- Choose **CLOCK** to follow tempo and start playback by hand.
 
 ## Light and colour on the FM-1
 
@@ -38,7 +47,6 @@ On HOME, look at the black gaps between the peaks of **TIMBRE**. Light fades ove
 - **Faster screen updates.** The FM-1 redraws smaller areas as you edit a graph or change pages. The SAVE browser reads the highlighted slot first.
 - **A new starting sound.** INIT opens with a polyphonic ANALOG VCF patch on track 1, tape delay and Space reverb. Saved projects keep their own sounds.
 - **More room for voices.** Plaits and the effects use less processing time. Two synth tracks can start in the same audio block after silence when the engines and available processing time allow it. The six-operator FM engines decode factory patches on demand.
-- **MIDI clock.** The FM-1 checks for duplicate clock pulses before locking to the tempo. Route each clock to it once.
 
 ## Coming from JamesOS 1.0.1?
 
@@ -118,7 +126,7 @@ To [report a problem](https://github.com/aarongrando/JamesOS/issues), put PTR an
 
 ## Build from source
 
-See [Build instructions](docs/BUILD.md) for the build commands for 3963. Both products are built with the open pi32v2 LLVM compiler and the pinned AC79 SDK. The Plaits engines are a Git submodule. Run `git submodule update --init firmware/plaits` after cloning.
+See [Build instructions](docs/BUILD.md) for the build commands for 3986. Both products are built with the open pi32v2 LLVM compiler and the pinned AC79 SDK. The Plaits engines are a Git submodule. Run `git submodule update --init firmware/plaits` after cloning.
 
 | Directory | Contents |
 | --- | --- |

@@ -140,11 +140,41 @@ int main(void)
       render(); render();
       assert(br_pattern_host_snapshot == NULL && br_pattern_host_due);
       assert(br_pattern_irq_late_count() == 2u);   /* the bar-line block and the one after it both waited */
-      br_pattern_irq_foreground_release(); render(); }
+      br_pattern_irq_foreground_release();
+      /* More input passes can run before the next block. None can
+       * claim a second turn in front of a swap that already waited. */
+      for (unsigned i = 0; i < 8u; ++i) assert(!br_pattern_irq_foreground_claim());
+      assert(!br_pattern_irq_foreground_busy);
+      render(); }
     assert(br_pattern_host_snapshot == &staged && br_pattern_host_bars == 2u);
     for (unsigned p = 0; p < BR_SYNTH_PARTS; ++p) assert(br_seq_note[p] == 50u + p);
     br_playing = 0u; /* A stop during the gate must still allow acknowledgement. */
     finish_handoff();
+    assert(br_pattern_irq_foreground_claim());
+    br_pattern_irq_foreground_release();
+
+    /* A stopped transport can still cancel the pending switch. With
+     * nothing queued, an ordinary bar never reserves the next block. */
+    setup();
+    br_playing = 1u; render();
+    for (unsigned staged_swap = 0; staged_swap <= 1; ++staged_swap) {
+        if (staged_swap) submit(1);
+        assert(br_pattern_irq_foreground_claim());
+        br_global_beat = 3u; br_metro_frames = br_tempo_quarter_frames() - BR_BLOCK / 2u;
+        render(); assert(br_pattern_host_due);
+        br_pattern_irq_foreground_release();
+        if (staged_swap) {
+            assert(!br_pattern_irq_foreground_claim());
+            br_midi_apply_transport(0xFCu);
+            assert(!br_playing && br_pattern_irq_foreground_claim());
+            br_pattern_irq_foreground_release();
+            assert(br_pattern_irq_cancel_unseen(&pub));
+        } else {
+            assert(br_pattern_irq_foreground_claim());
+            br_pattern_irq_foreground_release();
+            render(); assert(!br_pattern_host_due);
+        }
+    }
 
     /* A tied note of the same pitch is sustained across a pattern switch;
      * the new step's different velocity must not retrigger the envelope. */
@@ -179,8 +209,8 @@ int main(void)
     assert(br_pattern_host_snapshot == &staged && br_pattern_host_bars == 1u);
     for (unsigned p = 0; p < BR_SYNTH_PARTS; ++p) assert(br_seq_note[p] == 60u + p);
     finish_handoff();
-    /* Start before the first pulse must wait for acquisition, then anchor the
-     * bar clock and honor a request made after playback actually starts. */
+    /* Start before the first pulse: queue a pattern on the downbeat while
+     * the tempo is still being measured. Lock must not move the bar line. */
     setup();
     { uint64_t frame = 0; uint32_t half = 0, next_tick = 100000u;
       unsigned queued = 0, switched = 0, saw_wait = 0;
@@ -195,8 +225,18 @@ int main(void)
           }
           render();
           if (!br_playing && !br_clock_experiment.enabled) saw_wait = 1u;
-          if (br_playing && !queued) { submit(1); queued = 1u; }
-          if (br_pattern_host_snapshot == &staged) { switched = 1u; break; }
+          if (br_playing && !queued) {
+              assert(next_tick==600000u && !br_midi_clock_active);
+              assert(br_pattern_host_clock.next_q16==FM1_PATTERN_BAR_PULSES_Q16);
+              submit(1); queued = 1u;
+          }
+          if (br_pattern_host_snapshot == &staged) {
+              uint64_t bar = 100000u + 96u * 500000u;
+              uint64_t begin = (frame + BR_BLOCK) * 24000000u / FS;
+              uint64_t end = (frame + 2u * BR_BLOCK) * 24000000u / FS;
+              assert(br_midi_clock_active && begin <= bar && bar <= end);
+              switched = 1u; break;
+          }
           frame += BR_BLOCK; half ^= 1u;
           uint32_t observed = (uint32_t)(frame * 24000000u / FS);
           observed = half ? observed + 100u : observed - 100u;

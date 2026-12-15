@@ -47,7 +47,7 @@ int main(void)
         if (b==1055u) clock_event(0xfbu,now); /* ~4 beats of stopped clock */
         block();
         if (br_playing!=was_playing) {
-            fprintf(stderr,"block=%u playing=%u paused=%u active=%u invalid=%u seek=%u follow_run=%u locked=%u pending=%u probe=%u wait=%u phase=%llu target=%llu anchor=%u\n",b,br_playing,br_midi_paused,br_midi_clock_active,br_clock_experiment.invalid,br_clock_experiment.seek_unsupported,br_clock_experiment.follower.running,br_clock_experiment.follower.locked,br_clock_experiment.follower.pending,br_clock_experiment.follower.probe_active,br_clock_experiment.wait_transport,(unsigned long long)br_clock_experiment.phase_q16,(unsigned long long)br_clock_experiment.track[0].target_phase_q16,br_clock_experiment.anchor.valid);
+            fprintf(stderr,"block=%u playing=%u paused=%u active=%u invalid=%u seek=%u follow_run=%u locked=%u pending=%u probe=%u wait=%u phase=%llu target=%llu anchor=%u\n",b,br_playing,br_midi_paused,br_midi_clock_active,br_clock_experiment.invalid,br_clock_experiment.song_position,br_clock_experiment.follower.running,br_clock_experiment.follower.locked,br_clock_experiment.follower.pending,br_clock_experiment.follower.probe_active,br_clock_experiment.wait_transport,(unsigned long long)br_clock_experiment.phase_q16,(unsigned long long)br_clock_experiment.track[0].target_phase_q16,br_clock_experiment.anchor.valid);
             was_playing=br_playing;
         }
         if (b>=710u && b<1055u && !br_playing) {
@@ -57,7 +57,7 @@ int main(void)
         }
         if (b>1055u && br_playing) saw_resume=1u;
         if (b==1054u) assert(saw_stop && !br_playing && br_midi_paused && br_midi_clock_active);
-        if (b==1100u && !saw_resume) fprintf(stderr,"NO RESUME: invalid=%u seek=%u pending=%u locked=%u paused=%u follower=%u wait=%u anchor=%u drops=%u\n",br_clock_experiment.invalid,br_clock_experiment.seek_unsupported,br_clock_experiment.follower.pending,br_clock_experiment.follower.locked,br_midi_paused,br_clock_experiment.follower.running,br_clock_experiment.wait_transport,br_clock_experiment.anchor.valid,br_dropped_events);
+        if (b==1100u && !saw_resume) fprintf(stderr,"NO RESUME: invalid=%u seek=%u pending=%u locked=%u paused=%u follower=%u wait=%u anchor=%u drops=%u\n",br_clock_experiment.invalid,br_clock_experiment.song_position,br_clock_experiment.follower.pending,br_clock_experiment.follower.locked,br_midi_paused,br_clock_experiment.follower.running,br_clock_experiment.wait_transport,br_clock_experiment.anchor.valid,br_dropped_events);
     }
     assert(saw_stop && saw_resume); puts("long clocked Stop/Continue passed");
 }

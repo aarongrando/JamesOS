@@ -4452,8 +4452,10 @@ static void br_midi(uint8_t status, uint8_t d1, uint8_t d2)
 #endif
 #if defined(FM1_DEVICE) && defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
     if (status == 0xF2u || status == 0xF8u || status == 0xFAu || status == 0xFBu || status == 0xFCu) {
-        br_engine_clock_midi_event(status, midi_last_timestamp, midi_last_generation);
-        if (status == 0xF2u && br_midi_clock_enabled && !br_midi_clock_hand) br_message("SPP NOT SUPPORTED");
+        uint8_t event = br_clock_message(status, d1, d2);
+        br_engine_clock_midi_event(event, midi_last_timestamp, midi_last_generation);
+        if (event == 0xF2u && br_midi_clock_enabled && !br_midi_clock_hand &&
+            midi_last_generation == br_midi_clock_generation) br_message("SPP NOT SUPPORTED");
         return;
     }
 #endif

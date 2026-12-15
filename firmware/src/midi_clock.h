@@ -41,6 +41,7 @@
 #define FM1_MC_INVALID 32u
 #define FM1_MC_SUSPECT 64u
 #define FM1_MC_REJECTED 128u
+#define FM1_MC_GROUP_FRAMES(rate) ((rate) * 3u / 2000u) /* 1.5 ms */
 
 typedef struct {
     uint64_t now, last_tick, wait_since, phase_q16, period_q16, phase_remainder;
@@ -186,7 +187,7 @@ BR_COLD_SIZE static uint32_t fm1_mc_event(fm1_midi_clock_t *c, uint8_t status, u
         same = frame == c->window_last;
         raw_elapsed = frame - c->window_last;
         c->window_last = frame;
-        if (raw_elapsed <= (uint64_t)c->sample_rate * 3u / 2000u) {
+        if (raw_elapsed <= FM1_MC_GROUP_FRAMES((uint64_t)c->sample_rate)) {
             if (c->window_packet < 255u) ++c->window_packet;
         } else {
             if (c->window_packet == 1u && !(c->window_lone & 2u)) c->window_lone |= 1u;
@@ -305,8 +306,8 @@ BR_COLD_SIZE static uint32_t fm1_mc_event(fm1_midi_clock_t *c, uint8_t status, u
         }
     }
     /* Transport starts on the first subsequent ordered F8 even if that
-     * interval is too noisy for tempo estimation. The audio owner still
-     * waits for lock before rendering when acquisition is incomplete. */
+     * interval is too noisy for tempo estimation. The audio owner can
+     * follow the raw pulse count while the tempo is being verified. */
     if (c->pending) {
         if (c->pending == 0xFAu) {
             c->phase_q16 = 0u; c->phase_remainder = 0u;

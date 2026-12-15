@@ -96,10 +96,24 @@ BR_ARR_SIZE int br_arranger_play(unsigned block)
 /* Transport edges. masked = called at the end of a foreground mutation with
  * the audio interrupt still masked, so a PLAY that needs a different pattern
  * can be withdrawn before audio renders a single block of the wrong one.
- * Unmasked callers (MIDI start, a stop from a fault) only arm and disarm. */
+ * The masked pass acknowledges MIDI starts. A Stop can arrive in the
+ * middle of a foreground selection, before PLAY is raised again. */
 BR_ARR_SIZE static void br_arranger_edge(int masked)
 {
     fm1_pattern_song *s = &br_ps_state;
+    uint8_t midi = br_song_midi;
+    if (!masked && midi) return;
+    if (br_song_wait == BR_SONG_SELECTING) {
+        if (!midi) {
+            if (masked) br_playing = 0u;
+            br_arr_start = br_arr_selecting = 0u;
+        } else if (!br_playing && br_arr_start) return;
+    }
+    if (midi == 0xFAu && br_arr_was_playing && s->song_enabled) {
+        /* Stop and Start may both fit in one audio block. */
+        fm1_arr_halt(s);
+        br_arr_was_playing = 0u;
+    }
     if (br_playing && !br_arr_was_playing && s->mode == FM1_SONG_MODE_SONG && !s->song_length) {
         br_playing = 0u;
         br_arr_start = br_arr_selecting = 0u;
@@ -108,11 +122,19 @@ BR_ARR_SIZE static void br_arranger_edge(int masked)
     if (br_playing && !br_arr_was_playing && fm1_arr_song_mode(s)) {
         unsigned block = br_arr_start ? br_arr_start - 1u : 0u;
         if (block >= s->song_length) block = 0u;
-        if (masked && !br_arr_selecting && s->entry[block].pattern != s->active) {
-            br_playing = 0u; br_arr_start = (uint8_t)(block + 1u);
-            return;
+        if (!br_arr_start && midi == 0xFBu && s->song_position < s->song_length &&
+            s->entry[s->song_position].pattern == s->active) {
+            /* Stop leaves the block, bar and loop pass intact. */
+            s->song_enabled = 1u; ++s->changes;
+        } else {
+            if (!br_arr_selecting && (s->entry[block].pattern != s->active || s->queued != FM1_PATTERN_NONE)) {
+                if (!masked) return;
+                if (midi) br_song_wait = BR_SONG_SELECTING;
+                br_playing = 0u; br_arr_start = (uint8_t)(block + 1u);
+                return;
+            }
+            (void)fm1_arr_begin(s, block);
         }
-        (void)fm1_arr_begin(s, block);
         br_arr_seen_bars = br_pattern_irq_bar_count(); br_arr_start = 0u;
         {
             /* The first block's state goes with the start: audio takes it before the first step
@@ -129,6 +151,16 @@ BR_ARR_SIZE static void br_arranger_edge(int masked)
         if (s->song_enabled) fm1_arr_halt(s);
     }
     br_arr_was_playing = (uint8_t)br_playing;
+    if (masked) {
+        /* An ordinary pattern or a prepared first block starts immediately.
+         * Guard any new restart while the arranger is already running. */
+        const fm1_song_entry *e = &s->entry[0];
+        unsigned wait = s->mode == FM1_SONG_MODE_SONG &&
+            (br_playing || !s->song_length || e->pattern != s->active || s->song_position ||
+             e->mute || e->fill || e->song_a || e->song_b);
+        br_song_wait = wait ? BR_SONG_WAIT : BR_SONG_READY;
+        if (midi) br_song_midi = 0u;
+    }
 }
 
 /* Each input pass, with the audio foreground claim held: bar lines cannot be
@@ -140,10 +172,15 @@ BR_ARR_SIZE static void br_song_sync(void)
 {
     fm1_song_state st;
     uint32_t now;
-    if (br_song_take) return;                 /* audio has not taken the last hand-over yet */
+    /* The temporary stop while a MIDI start selects a pattern must
+     * not clear the outgoing mutes. Wait for both sides to finish. */
+    if (br_song_midi || br_song_take) return;
     if (br_song_ahead && br_playing) return;  /* audio took the next bar's state on the bar line; the count follows */
     fm1_arr_state_now(&br_ps_state, &st);
     now = br_playing ? br_song_word(&st) : 0u;
+    /* Clearing a muted part at MIDI Stop makes its release audible.
+     * Retain just the mute bits while paused in the arrangement. */
+    if (!br_playing && fm1_arr_song_mode(&br_ps_state)) now = br_engine_paused_mutes();
     if (br_song_live != now) { br_song_next = now; br_song_take = 1u; return; }
     fm1_arr_state_next(&br_ps_state, &st);
     br_song_next = br_playing ? br_song_word(&st) : 0u;

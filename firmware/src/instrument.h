@@ -9,6 +9,14 @@
 #include "../hal/fm1_audio_block.h"
 #include "../product.h"
 
+/* In the ordered clock queue only, clear F2's status bit for position zero.
+ * This cannot alias a wire status. Other positions still require a seek. */
+#define BR_CLOCK_SPP_ZERO 0x72u
+static inline uint8_t br_clock_message(uint8_t status, uint8_t d1, uint8_t d2)
+{
+    return status == 0xF2u && !(d1 | d2) ? BR_CLOCK_SPP_ZERO : status;
+}
+
 #ifndef BR_FX_GLOBAL_DELAY
 #define BR_FX_GLOBAL_DELAY 0
 #endif
@@ -345,6 +353,10 @@ static inline void br_step_micro_set(uint32_t part, uint32_t step, uint32_t lane
 extern volatile uint32_t br_fill_active;
 extern volatile uint8_t br_global_lfo_sync_div;   /* 0 free, 1..16 synced division + 1: instrument_audio.c */
 extern volatile uint32_t br_song_next, br_song_live, br_song_take, br_song_ahead;   /* song block state: instrument_audio.c */
+/* The foreground owns pattern selection. The audio interrupt publishes
+ * the accepted transport and waits if the first song step is not ready. */
+enum { BR_SONG_READY, BR_SONG_WAIT, BR_SONG_SELECTING };
+extern volatile uint8_t br_song_wait, br_song_midi;
 
 #ifdef BR_SPLIT_AUDIO
 #define BR_AUDIO_API
@@ -1008,6 +1020,7 @@ uint32_t br_engine_step_duration(uint32_t part, uint32_t step);
 void br_engine_part_off(uint32_t part);
 void br_engine_all_off(void);
 int br_engine_quiet(void);
+uint32_t br_engine_paused_mutes(void);
 const char *br_preset_name(uint32_t preset);
 void br_preset_sound(uint32_t preset, br_sound_t *sound);
 void br_fx_init(void);
@@ -1092,6 +1105,7 @@ static uint32_t br_engine_step_duration(uint32_t part, uint32_t step);
 static void br_engine_part_off(uint32_t part);
 static void br_engine_all_off(void);
 static int br_engine_quiet(void);
+static uint32_t br_engine_paused_mutes(void);
 static void br_fx_warm_controls_quiescent(void);
 static int br_fx_quiet(void);
 static const char *br_preset_name(uint32_t preset);

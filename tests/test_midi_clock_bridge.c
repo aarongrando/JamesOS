@@ -140,25 +140,83 @@ int main(void)
     /* Changing clock source must not leave the experimental phase frozen. */
     br_midi_clock_enabled=0u; block();
     assert(!br_playing && !br_clock_experiment.enabled);
-    /* Start before any clock waits for lock and a quarter boundary.
-     * At 60, 120 and 300 BPM it must never sound at provisional tempo. */
-    const uint32_t pulse_ticks[] = {1000000u, 500000u, 200000u};
-    for (uint32_t j=0u;j<3u;++j) {
-        setup(); clock_event(0xfau,0u); block();
+    /* An isolated pulse authorises the first step while the follower
+     * verifies tempo. Check six-clock sixteenths against the DMA horizon.
+     * Run past acquisition and the first bar, even at a different local BPM. */
+    const uint32_t pulse_ticks[] = {2000000u, 1000000u, 500000u, 200000u};
+    for (uint32_t j=0u;j<4u;++j) {
+        setup(); br_swing=0u; br_part[0].length=16u;
+        clock_event(0xfau,0u); block();
         assert(!br_playing);
-        uint32_t nt=(uint32_t)((frame*24000000u)/FS), seen=0u;
-        for (uint32_t b=0u;b<900u && !br_playing;++b) {
-            uint32_t now=(uint32_t)((frame*24000000u)/FS);
-            while (nt<=now) { clock_event(0xf8u,nt); nt+=pulse_ticks[j]; ++seen; }
+        uint32_t nt=ticks_now(), origin=nt, seen=0u, steps=0u;
+        for (uint32_t b=0u;b<1700u && seen<109u;++b) {
+            while (nt<=ticks_now()) { clock_event(0xf8u,nt); nt+=pulse_ticks[j]; ++seen; }
             block();
-            if (seen<4u) assert(!br_playing);
             assert(!br_clock_experiment.invalid);
+            if (b==1u) {
+                assert(br_playing && !br_midi_clock_active && seen==1u);
+                assert(br_arp_state[0].step_count==1u && br_step_pos[0]==0u);
+            }
+            if (b) assert(br_playing);
+            assert(!!br_midi_clock_active == (seen>=49u));
+            if (br_clock_experiment.track[0].ordinal!=steps) {
+                ++steps;
+                assert(br_clock_experiment.track[0].ordinal==steps);
+                assert(br_step_pos[0]==(steps-1u)%16u);
+                /* After the first hit, the sound belongs in the writable
+                 * DMA half containing the target time. Allow two audio
+                 * frames either way for timestamp quantisation. */
+                uint64_t at=origin+(uint64_t)(steps-1u)*6u*pulse_ticks[j];
+                uint64_t end=(frame+lead_frames)*24000000u/FS;
+                if (steps>1u) assert(at+1200u >= end-BR_BLOCK*24000000ull/FS && at<=end+1200u);
+            }
         }
-        assert(br_arp_state[0].step_count == 1u);
-        if (!(br_playing && br_midi_clock_active && seen>=48u)) {
-            fprintf(stderr,"startup rate %u: playing=%u active=%u seen=%u wait=%u phase=%llu target=%llu\n", j, br_playing, br_midi_clock_active, seen, br_clock_experiment.wait_transport, (unsigned long long)br_clock_experiment.phase_q16, (unsigned long long)br_clock_experiment.wait_boundary_q16);
-            assert(0);
+        assert(steps>=18u && !br_clock_experiment.pulse_tracks);
+    }
+    /* 47 warm pulses at 300 BPM. The first pulse after Start is less
+     * than 1.5 ms old at block entry. The next (1.62 ms early) completes
+     * the second acquisition window before the downbeat can be rendered. */
+    {
+        uint32_t nt=2414204u;
+        setup(); br_part[0].arp_rate=4u;
+        for (uint32_t i=0u;i<49u;++i) {
+            while (ticks_now()<nt) block();
+            if (i==47u) clock_event(0xfau,nt-24000u);
+            clock_event(0xf8u,nt); block();
+            if (i==47u) assert(!br_midi_clock_active && br_clock_experiment.wait_transport);
+            nt+=i==47u ? 161053u : 200000u;
         }
+        assert(br_playing && br_midi_clock_active && !br_clock_experiment.invalid);
+        assert(br_arp_state[0].step_count==1u && br_clock_experiment.arp_start_phase_q16==0u);
+        assert(br_step_pos[0]==0u && br_clock_experiment.track[0].ordinal==1u);
+    }
+    /* A single pulse never generates a second step on internal tempo. */
+    setup(); br_swing=0u; br_part[0].division=2u; clock_event(0xfau,0u); clock_event(0xf8u,0u);
+    block(); block(); assert(br_playing);
+    for (uint32_t i=0u; i<80u; ++i) {
+        block(); assert(br_clock_experiment.track[0].ordinal==1u);
+    }
+    assert(!br_playing && br_clock_experiment.invalid);
+    /* Stop before lock, keep receiving clocks, then resume the paused
+     * step. A rewind instead of a bare Continue resets its phase. */
+    for (uint32_t rewind=0u; rewind<=1u; ++rewind) {
+        uint32_t nt=0u, sent=0u;
+        setup(); br_swing=0u;
+        clock_event(0xfau,0u);
+        steady(32u,&nt,&sent);
+        assert(br_playing && br_step_pos[0]==1u && !br_midi_clock_active);
+        uint64_t phase=br_clock_experiment.phase_end_q16;
+        uint32_t left=br_seq_frames[0];
+        clock_event(0xfcu,ticks_now()); steady(10u,&nt,&sent);
+        assert(!br_playing && br_midi_paused && br_seq_frames[0]==left);
+        assert(br_clock_experiment.follower.phase_q16==phase);
+        while (nt<=ticks_now()) steady(1u,&nt,&sent);
+        if (rewind) clock_event(BR_CLOCK_SPP_ZERO,ticks_now());
+        clock_event(0xfbu,ticks_now());
+        steady(5u,&nt,&sent);
+        assert(br_playing && br_step_pos[0]==(rewind ? 0u : 1u));
+        steady(230u,&nt,&sent);
+        assert(br_playing && br_midi_clock_active && !br_clock_experiment.pulse_tracks);
     }
     /* Two clocks a host delivered together (one USB packet: one receipt time)
      * are two pulses. Before lock both are counted and the sync stays valid. */
@@ -402,13 +460,13 @@ int main(void)
     assert(br_event_write == queued);
     /* An unsupported SPP latch survives a DMA reanchor. */
     setup(); clock_event(0xf2u,0u); block();
-    assert(br_clock_experiment.seek_unsupported);
+    assert(br_clock_experiment.song_position == 0xf2u);
     br_engine_clock_dma_invalid();
     uint32_t edge=(uint32_t)((frame*24000000u)/FS);
     br_engine_clock_dma_edge(edge,half,lead_frames);
-    assert(br_clock_experiment.seek_unsupported);
+    assert(br_clock_experiment.song_position == 0xf2u);
     clock_event(0xfbu,edge); br_take_events();
-    assert(!br_playing && br_clock_experiment.seek_unsupported);
+    assert(!br_playing && br_clock_experiment.song_position == 0xf2u);
     /* The first event after more than six minutes of silence remains valid,
      * even across multiple Timer4 wraps. Advance DMA edges without expensive
      * DSP rendering, then inject at the actual new writable horizon. */
@@ -461,8 +519,38 @@ int main(void)
     br_engine_clock_source_changed(0u); br_midi_clock_enabled=1u;
     block();
     assert(!br_playing && !br_clock_experiment.enabled && !br_midi_clock_active);
-    /* Unsupported Song Position is explicit: stop, reject Continue, and
-     * only a fresh Start can clear the seek latch. */
+    /* A rewind is a cue, never a transport command on its own. The clock
+     * stays locked. Continue must not restore the old step or arpeggio. */
+    assert(br_clock_message(0xf2u,1u,0u) == 0xf2u);
+    assert(br_clock_message(0xf2u,0u,1u) == 0xf2u);
+    assert(br_clock_message(0xf8u,0u,0u) == 0xf8u);
+    for (uint32_t order=0u; order<4u; ++order) {
+        uint32_t nt=0u, sent=UINT32_MAX, before;
+        uint8_t zero=br_clock_message(0xf2u,0u,0u);
+        setup(); steady(400u,&nt,&sent);
+        assert(br_playing && br_midi_clock_active && br_arp_state[0].step_count>1u);
+        while (nt<=ticks_now()) steady(1u,&nt,&sent);
+        clock_event(0xfcu,ticks_now());
+        if (order==3u) clock_event(0xf2u,ticks_now());
+        block(); assert(!br_playing && br_midi_paused && br_midi_clock_active);
+        before=br_engine_clock_stop_word();
+        if (order==2u) clock_event(0xfau,ticks_now());
+        clock_event(zero,ticks_now());
+        block();
+        assert(!br_playing && br_midi_clock_active && br_engine_clock_stop_word()==before);
+        if (order!=2u) {
+            steady(8u,&nt,&sent);
+            assert(!br_playing && br_clock_experiment.song_position==BR_CLOCK_SPP_ZERO);
+            while (nt<=ticks_now()) steady(1u,&nt,&sent);
+            clock_event(order==1u ? 0xfau : 0xfbu,ticks_now());
+        }
+        while (nt>ticks_now()) { block(); assert(!br_playing); }
+        clock_event(0xf8u,nt); block();
+        assert(br_playing && br_midi_clock_active && !br_clock_experiment.song_position);
+        assert(br_step_pos[0]==0u && br_arp_state[0].step_count==1u);
+    }
+    /* Unsupported Song Position stops and rejects Continue without losing
+     * tempo. A fresh Start still plays on the very next pulse. */
     setup(); next_tick=0u;
     for (uint32_t b=0u;b<200u;++b) {
         uint32_t now=(uint32_t)((frame*24000000u)/FS);
@@ -473,7 +561,7 @@ int main(void)
     assert(br_playing);
     uint32_t seek_time=(uint32_t)((frame*24000000u)/FS);
     clock_event(0xf2u,seek_time); clock_event(0xfbu,seek_time); block();
-    assert(!br_playing && br_clock_experiment.seek_unsupported);
+    assert(!br_playing && br_clock_experiment.song_position == 0xf2u && br_midi_clock_active);
     for (uint32_t b=0u;b<40u;++b) {
         uint32_t now=(uint32_t)((frame*24000000u)/FS);
         while (next_tick<=now) { clock_event(0xf8u,next_tick); next_tick+=500000u; }
@@ -482,13 +570,13 @@ int main(void)
     uint32_t restart_now=(uint32_t)((frame*24000000u)/FS);
     while (next_tick<=restart_now) { clock_event(0xf8u,next_tick); next_tick+=500000u; }
     clock_event(0xfau,restart_now);
-    for (uint32_t b=0u;b<300u && !br_playing;++b) {
+    for (uint32_t b=0u;b<6u && !br_playing;++b) {
         uint32_t now=(uint32_t)((frame*24000000u)/FS);
         while (next_tick<=now) { clock_event(0xf8u,next_tick); next_tick+=500000u; }
         block();
     }
-    if (!(br_playing && !br_clock_experiment.seek_unsupported)) {
-        fprintf(stderr,"SPP restart: playing=%u seek=%u invalid=%u active=%u pending=%u wait=%u follower_running=%u phase=%llu\n",br_playing,br_clock_experiment.seek_unsupported,br_clock_experiment.invalid,br_midi_clock_active,br_clock_experiment.follower.pending,br_clock_experiment.wait_transport,br_clock_experiment.follower.running,(unsigned long long)br_clock_experiment.phase_q16);
+    if (!(br_playing && !br_clock_experiment.song_position)) {
+        fprintf(stderr,"SPP restart: playing=%u seek=%u invalid=%u active=%u pending=%u wait=%u follower_running=%u phase=%llu\n",br_playing,br_clock_experiment.song_position,br_clock_experiment.invalid,br_midi_clock_active,br_clock_experiment.follower.pending,br_clock_experiment.wait_transport,br_clock_experiment.follower.running,(unsigned long long)br_clock_experiment.phase_q16);
         assert(0);
     }
     /* Valid same-generation Start/clock received just before the first DMA
@@ -508,6 +596,7 @@ int main(void)
         assert(!br_engine_clock_hand_start());                 /* no clock yet: nothing to start on */
         queued_hand=br_event_write;
         clock_event(0xfau,0u); clock_event(0xfbu,0u); clock_event(0xfcu,0u); clock_event(0xf2u,0u);
+        clock_event(BR_CLOCK_SPP_ZERO,0u);
         assert(br_event_write==queued_hand);
         nt=0u;
         for (uint32_t b=0u;b<400u;++b) {                       /* 125 BPM: the follower locks, nothing plays */
@@ -560,13 +649,15 @@ int main(void)
             while (nt<=now) { clock_event(0xf8u,nt); nt+=step_ticks; if (started) ++pulses; } \
             block(); }
 #define ON_GRID() assert(br_clock_experiment.render_frame-br_clock_experiment.anchor.edge_frame==lead_frames)
+        /* This test compares the locked follower's phase (frozen while
+         * acquiring) before and after a lost interrupt. */
 #define RIDE_START() do { setup(); nt=0u; started=0u; pulses=0u; \
-            for (uint32_t b=0u;b<400u && !br_playing;++b) { \
+            for (uint32_t b=0u;b<400u && (!br_playing || !br_midi_clock_active);++b) { \
                 uint32_t now=(uint32_t)((frame*24000000u)/FS); \
                 while (nt<=now) { clock_event(0xf8u,nt); nt+=step_ticks; } \
                 if (b==60u) { clock_event(0xfau,now); } \
                 block(); } \
-            assert(br_playing && !br_clock_experiment.invalid); } while (0)
+            assert(br_playing && br_midi_clock_active && !br_clock_experiment.invalid); } while (0)
         RIDE_START();
         RIDE_BLOCKS(100u); ON_GRID();
         /* the follower's phase against the pulses that arrived: its offset before and after */

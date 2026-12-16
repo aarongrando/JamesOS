@@ -45,6 +45,12 @@ assert startup.count("fm1_time_init();") == 1
 assert guard.end() < time_init < startup.index("fm1_p33_checked_read(")
 assert time_init < startup.index("fm1_wdt_arm_checked(")
 assert time_init < startup.index("recovery_main();") < startup.index("lcd_init();")
+# Power-on click (#7). The DAC can clock the zeroed ring while the display
+# wakes up. Audio rendering must still wait for the normal interrupt enable.
+assert startup.count("fm1_audio_init(") == 1
+audio = startup.index("fm1_audio_init(abuf, HALF_WORDS, isr_alnk0, 3);")
+assert startup.index("d = _bss_start") < startup.rindex("recovery_main();") < audio
+assert audio < startup.index("usb_start();") < startup.index("fm1_irq_enable_all();")
 if TARGET == "smk37":
     # SMK-37 Pro (as built in JamesOS-K): no backlight pin to configure for the input matrix;
     # the flash chip is identified before rescue entry (rescue uses ota_flash_ok), the store is
@@ -52,9 +58,12 @@ if TARGET == "smk37":
     assert time_init < startup.index("ota_flash_ok = (uint8_t)fl_jedec_known(") < startup.index("recovery_key()")
     assert startup.index("recovery_key()") < startup.index("smk37_store_enable()") < startup.index("lcd_init();")
     assert "fm1_lcd_enable_backlight();" not in startup and "ota_boot_cleanup();" not in startup
+    assert startup.index("lcd_init();") < startup.index("smk_trim_load(") < audio
 else:
     assert time_init < startup.index("fm1_lcd_enable_backlight();") < startup.index("recovery_key()")
     assert startup.index("recovery_key()") < startup.index("ota_boot_cleanup();")
+    assert startup.index("ota_boot_cleanup();") < audio < startup.index("lcd_init();"), \
+        "FM-1 must start silent I2S before the display's 450 ms of waits"
 
 # The early hold and its explicitly called helpers must remain independent of
 # TIMER4; this is a scoped source check, not target control-flow emulation.
@@ -75,6 +84,7 @@ for text, name in (
 
 recovery = body(source(firmware / "src/recovery.c"), "recovery_main")
 assert "lcd_init();" in recovery
+assert "fm1_audio_init(" not in recovery
 loader = body(source(firmware / "loader/loader.c"), "ldr_main")
 assert loader.count("fm1_time_init();") == 1
 assert loader.index("fm1_time_init();") < loader.index("usb_start();")

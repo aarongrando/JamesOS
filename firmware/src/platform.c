@@ -2674,6 +2674,12 @@ void fm1_cstart(void)
         flash_ok = 0u;
     }
     ota_boot_cleanup();
+    /* Start the FM-1's I2S clocks as soon as normal startup owns the
+     * hardware. Waiting for the LCD puts the DAC's first clock edge
+     * hundreds of milliseconds later, when it can pop even at MASTER 0.
+     * DMA repeats the zeroed BSS ring until IRQs are enabled below. */
+    fm1_memory_publish_sync();
+    fm1_audio_init(abuf, HALF_WORDS, isr_alnk0, 3);
 #endif
     fm1_start_note.storage = flash_ok ? FM1_START_STORAGE_OK : FM1_START_STORAGE_NONE;
     lcd_init();
@@ -2685,10 +2691,10 @@ void fm1_cstart(void)
         if (!st_read(SMK_TRIM_FLASH, trim, sizeof trim))
             (void)smk_trim_load(trim);
     }
+    fm1_audio_init(abuf, HALF_WORDS, isr_alnk0, 3);
 #else
     fm1_adc_init();
 #endif
-    fm1_audio_init(abuf, HALF_WORDS, isr_alnk0, 3);   /* (abuf is zero: .bss) */
     usb_start();
 #if BR_CAP_DIN_MIDI
     uart_midi_init();

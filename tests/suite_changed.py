@@ -57,6 +57,10 @@ NONE = ['docs/*', '*.md', 'LICENSE', 'tests/README-SPEED.md']
 SMOKE = ['run_suite_targeting.py', 'run_screen_map.py', 'run_seq_defaults.py', 'run_drive.py', 'run_reader.py',
          'run_arp.py']
 
+# instrument_ui.c owns the note handlers as well as the drawing code. The routing ledger
+# tests a header in isolation and a function profile can miss a new path through a handler.
+UI_INPUT = {'run_midi_app_regression.py', 'run_midi_routes.py', 'run_arp.py'}
+
 GROUPS = {
     'effects': ['run_drive.py', 'run_delay_*.py', 'run_global_reverb.py', 'run_reverb2_golden.py',
                 'run_comp_local.py', 'run_punch*.py', 'run_global_filter.py',
@@ -85,7 +89,8 @@ AREAS = [
       'firmware/src/instrument_filter*', 'firmware/src/instrument_softclip_table.h',
       'firmware/src/master_gain_control.h', 'firmware/src/instrument_punch.h',
       'firmware/src/instrument_level_smoothing.h'], 'narrow', ['effects']),
-    (['firmware/src/instrument_ui.c', 'firmware/src/instrument_widgets*', 'firmware/src/gfx.c',
+    (['firmware/src/instrument_ui.c'], 'narrow', ['screens', 'midi']),
+    (['firmware/src/instrument_widgets*', 'firmware/src/gfx.c',
       'firmware/src/gfx_hd*', 'firmware/src/james_font*', 'firmware/src/instrument_shapes.c',
       'firmware/src/instrument_plaits_icons.h', 'firmware/src/instrument_reader.h', 'firmware/src/lcd.c',
       'firmware/src/instrument_project_ui.c', 'firmware/src/instrument_project_device_ui.c',
@@ -863,11 +868,16 @@ def select_ex(changed, all_runners, lines=None, whole=(), base=None, deps=None, 
         if _match(f, NONE):
             why[f] = 'documentation: no runner'
             continue
+        ch = None if f in whole else lines.get(f)
+        if _scannable(f) and ch is not None and not ch.new and not ch.old:
+            why[f] = 'only whitespace or comment changes: no runner'
+            continue
+        if f == 'firmware/src/instrument_ui.c':
+            inputs = UI_INPUT.intersection(all_runners)
+            chosen |= inputs
+            why['(UI input)'] = 'MIDI and arpeggiator handlers: ' + ', '.join(sorted(inputs))
+            causes.append(('(UI input)', len(inputs)))
         if funcs and _scannable(f):
-            ch = None if f in whole else lines.get(f)
-            if f not in whole and f in lines and ch is not None and not ch.new and not ch.old:
-                why[f] = 'only whitespace or comment changes: no runner'
-                continue
             if index is None:
                 index = load_index()
             sel, w, cs = _function_rule(f, ch, funcs, by_func, base, index)

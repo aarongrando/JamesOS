@@ -511,7 +511,8 @@ static void test_page_headings_and_attenuverters(void)
     assert(!memcmp((const void *)&br_part[0].mod.route[0],&before,sizeof before));
     br_ui.part=BR_DRUM_PART;br_load_preset(BR_DRUM_PART,BR_KIT_PLAITS);
     br_ui.page=BR_PAGE_ROUTE;br_ui.screen[BR_PAGE_ROUTE]=3;
-    assert(br_screen_count()==4u && !strcmp(br_header_title(),"KIT LEVEL"));
+    assert(br_screen_count()==5u && !strcmp(br_header_title(),"KIT LEVEL"));
+    br_ui.screen[BR_PAGE_ROUTE]=4;assert(!strcmp(br_header_title(),"KIT SHAPE"));
 }
 #endif
 

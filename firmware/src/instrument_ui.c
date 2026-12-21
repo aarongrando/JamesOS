@@ -34,7 +34,7 @@ static br_midi_routes_t br_midi_routes;
 #define BR_PANEL_HOME "KNOB BANK"
 #define BR_PANEL_GLOBAL "GLOBE"
 #define BR_PANEL_BROWSER "PATCH"
-#define BR_PANEL_KNOB1 "K5"      /* the page's four knobs are K5..K8; K1..K4 are the HOME main knobs */
+#define BR_PANEL_KNOB1 "K5"      /* the page's four knobs are K5..K8 */
 #define BR_PANEL_KNOB2 "K6"
 #define BR_PANEL_KNOB3 "K7"
 #define BR_PANEL_KNOB4 "K8"
@@ -217,9 +217,6 @@ static uint32_t br_target_ui_available(uint32_t target)
     if (br_target_is_arp(target))
         return ((br_ui.page == BR_PAGE_LFO && br_ui.screen[BR_PAGE_LFO] < BR_LFOS) ||
                 (br_ui.page == BR_PAGE_ROUTE && br_ui.screen[BR_PAGE_ROUTE] < 2u)) && br_is_plaits(preset);
-    /* Sample TIMBRE is a hidden filter, not an editable panel parameter.
-     * Keep old stored routes working, but do not offer it for new routes. */
-    if (target == BR_TARGET_TIMBRE && (preset == BR_KIT_808 || preset == BR_KIT_909)) return 0u;
     return target == BR_TARGET_OFF || br_mod_target_supported(preset, target);
 }
 static uint32_t br_target_ui_count(void)
@@ -298,11 +295,9 @@ static uint32_t br_retrig_editing(void)
         br_ui.retrig_part == br_ui.part && br_ui.retrig_lane == br_ui.lane &&
         br_ui.retrig_step < br_part[BR_DRUM_PART].length &&
 #if BR_PRODUCT_SMK37
-        ((fm1_in.notes & (1u << (br_ui.retrig_key - 1u)))
-#if defined(FM1_DEVICE)
-         || smk_pad_holds_key(br_ui.retrig_key - 1u)
-#endif
-        ) &&
+        /* Same pad snapshot as the dispatcher. The piano and the next IRQ scan are independent.
+         * Keep the hit through the last knob turn, until br_key_up consumes the release. */
+        (br_ui.previous_keys & (1u << (br_ui.retrig_key - 1u))) &&
 #else
         (fm1_in.notes & (1u << (br_ui.retrig_key - 1u))) &&
 #endif
@@ -311,6 +306,16 @@ static uint32_t br_retrig_editing(void)
 static uint32_t br_gate_page(void)
 {
     return br_ui.page == BR_PAGE_ROUTE && br_ui.screen[BR_PAGE_ROUTE] == 3u;
+}
+/* KIT SHAPE (ROUTE screen 4, after KIT LEVEL in EDIT's ring): each drum lane's SOUND, PITCH, DECAY and TONE. */
+static uint32_t br_shape_page(void)
+{
+    return br_ui.page == BR_PAGE_ROUTE && br_ui.screen[BR_PAGE_ROUTE] == 4u;
+}
+/* Either kit screen of EDIT: they belong to the drum track whichever track is selected, and are no PATCH. */
+static uint32_t br_kit_page(void)
+{
+    return br_ui.page == BR_PAGE_ROUTE && br_ui.screen[BR_PAGE_ROUTE] >= 3u;
 }
 static uint32_t br_home_filter_page(void)
 {
@@ -322,6 +327,62 @@ static uint32_t br_sound_mod_page(void)
 }
 static uint32_t br_home_voice_page(void)
 { return br_ui.page == BR_PAGE_HOME && br_ui.screen[BR_PAGE_HOME] == 3u; }
+/* Parameter locks. HOME pressed while SEQ is held pins the step keys (SMK: pads): on HOME's two sound pages the white
+ * keys then stay the open bank's steps of the selected track instead of playing. Hold a step there and
+ * turn a knob: that parameter is locked on that step. A held step and OCT-: its locks are removed. The
+ * next press of SEQ ends the pin. */
+static uint8_t br_plock_pin;
+static int br_black_key(uint32_t k);
+static uint32_t br_key_place(uint32_t k);
+static uint32_t br_plock_keys(void)
+{ return br_plock_pin && br_ui.page == BR_PAGE_HOME && br_ui.screen[BR_PAGE_HOME] < 2u; }
+/* The pinned step key last pressed (+1) and its step; it counts while that key is still down. */
+static uint8_t br_plock_key, br_plock_at;
+static void br_plock_select(uint32_t key, uint32_t step)
+{
+    uint32_t p = br_ui.part;
+    br_plock_key = (uint8_t)(key + 1u); br_plock_at = (uint8_t)step;
+    br_part[p].revision++;
+    br_plock_apply(BR_PLOCK_LIVE, BR_PLOCK_KEY(p, step), &br_part[p].sound);
+    RING_PUBLISH(); br_part[p].revision++;
+}
+#if BR_PRODUCT_SMK37
+static uint8_t br_plock_part;
+static uint32_t br_smk_lock_held(void)
+{
+    return br_plock_keys() && br_plock_key && br_plock_part == br_ui.part &&
+           br_plock_at / BR_BANK_STEPS == br_ui.step_bank && br_plock_at < br_part[br_ui.part].length;
+}
+/* Only a fresh pad press can select a step. Piano keys keep playing. */
+static void br_smk_lock_pads(uint16_t pressed, uint16_t held)
+{
+    if (!br_plock_keys()) { br_plock_pin = br_plock_key = 0u; return; }
+    for (uint32_t pad = 0; pressed; ++pad, pressed >>= 1) if (pressed & 1u) {
+        uint32_t step = br_ui.step_bank * BR_BANK_STEPS + pad;
+        br_plock_key = 0u;
+        if (step < br_part[br_ui.part].length) {
+            br_plock_part = br_ui.part;
+            br_plock_select(pad, step);
+            br_ui.redraw = 1u;
+        }
+    }
+    if (!br_smk_lock_held() || !(held & (1u << (br_plock_key - 1u)))) br_plock_key = 0u;
+}
+#endif
+/* The held step of the pinned pages: lock `slot` there at the track's present value, or with a slot past
+ * the last remove the step's locks. Returns whether a step was held. */
+static uint32_t br_plock_edit(uint32_t slot)
+{
+    uint32_t p = br_ui.part, key = BR_PLOCK_KEY(p, br_plock_at);
+#if BR_PRODUCT_SMK37
+    if (!br_smk_lock_held()) return 0u;
+#else
+    if (!br_plock_keys() || !((fm1_in.notes << 1u >> br_plock_key) & 1u)) return 0u;
+#endif
+    if (slot >= BR_PLOCK_SLOTS) br_plock_clear(BR_PLOCK_LIVE, key, 0xffu);
+    else br_plock_put(BR_PLOCK_LIVE, key, slot, *br_plock_field(&br_part[p].sound, p, slot));   /* (63 a pattern; a full table takes no more) */
+    return 1u;
+}
 #if BR_PRODUCT_SMK37
 static const char *br_sound_name(uint32_t preset);
 /* SMK-37 HOME screen 5 (CHORD, outside every ring): VOICING, KEY, SCALE, LOCK. Only a hold of CHORD opens it. */
@@ -459,7 +520,7 @@ static uint32_t br_screen_count(void)
     case BR_PAGE_PATTERN: return 1u;
     case BR_PAGE_SCALE: return 1u; /* sounds/kit browser only */
     case BR_PAGE_LFO: return BR_LFOS + 1u;
-    case BR_PAGE_ROUTE: return 4u;
+    case BR_PAGE_ROUTE: return 5u;
     default: return 1u;
     }
 }
@@ -477,19 +538,19 @@ static uint32_t br_screen_count(void)
 static uint32_t br_nav_ring(const uint8_t **ring)
 {
 #if BR_PRODUCT_SMK37
-    static const uint8_t home_sound[3] = {BR_NAV(BR_PAGE_HOME, 0), BR_NAV(BR_PAGE_HOME, 4), BR_NAV(BR_PAGE_HOME, 1)};
-#else
-    static const uint8_t home_sound[2] = {BR_NAV(BR_PAGE_HOME, 0), BR_NAV(BR_PAGE_HOME, 1)};
+    static const uint8_t home_play[3] = {BR_NAV(BR_PAGE_HOME, 0), BR_NAV(BR_PAGE_HOME, 4), BR_NAV(BR_PAGE_HOME, 1)};
 #endif
+    static const uint8_t home_sound[2] = {BR_NAV(BR_PAGE_HOME, 0), BR_NAV(BR_PAGE_HOME, 1)};
     static const uint8_t home_deep[2] = {BR_NAV(BR_PAGE_HOME, 2), BR_NAV(BR_PAGE_HOME, 3)};
     static const uint8_t glo_sound[6] = {BR_NAV(BR_PAGE_MIX, 0), BR_NAV(BR_PAGE_MIX, 3), BR_NAV(BR_PAGE_MIX, 1),
                                          BR_NAV(BR_PAGE_MIX, 6), BR_NAV(BR_PAGE_MIX, 4), BR_NAV(BR_PAGE_MIX, 5)};
     static const uint8_t glo_setup[3] = {BR_NAV(BR_PAGE_MIX, 2), BR_NAV(BR_PAGE_MIX, 7), BR_NAV(BR_PAGE_MIX, 8)};
-    static const uint8_t edit[3] = {BR_NAV(BR_PAGE_ROUTE, 3), BR_NAV(BR_PAGE_ROUTE, 0), BR_NAV(BR_PAGE_ROUTE, 1)};
+    static const uint8_t edit[4] = {BR_NAV(BR_PAGE_ROUTE, 3), BR_NAV(BR_PAGE_ROUTE, 4), BR_NAV(BR_PAGE_ROUTE, 0), BR_NAV(BR_PAGE_ROUTE, 1)};
     uint32_t s = br_ui.screen[br_ui.page];
     if (br_ui.page == BR_PAGE_HOME) {
 #if BR_PRODUCT_SMK37
-        *ring = s == 2u || s == 3u ? home_deep : home_sound;   /* (screens 5 and 6, CHORD and CHORD PLAY, are in no ring) */
+        if (br_plock_keys()) { *ring = home_sound; return 2u; }
+        *ring = s == 2u || s == 3u ? home_deep : home_play;   /* (screens 5 and 6, CHORD and CHORD PLAY, are in no ring) */
         return s == 2u || s == 3u ? 2u : 3u;
 #else
         *ring = s >= 2u ? home_deep : home_sound;
@@ -505,9 +566,9 @@ static uint32_t br_nav_ring(const uint8_t **ring)
 #endif
     }
 #if BR_PRODUCT_SMK37
-    if (br_ui.page == BR_PAGE_ROUTE) { *ring = edit + 1; return 2u; }   /* PATCH 1, PATCH 2 */
+    if (br_ui.page == BR_PAGE_ROUTE) { *ring = edit + 2; return 2u; }   /* PATCH 1, PATCH 2 */
 #else
-    if (br_ui.page == BR_PAGE_ROUTE) { *ring = edit; return 3u; }
+    if (br_ui.page == BR_PAGE_ROUTE) { *ring = edit; return 4u; }      /* KIT LEVEL, KIT SHAPE, PATCH 1, PATCH 2 */
 #endif
     return 0u;
 }
@@ -577,7 +638,7 @@ static void br_mixer_octave_action(uint32_t button)
 }
 static const char *const br_drum_voice_name[BR_DRUM_VOICE_COUNT] = {
     "KICK1", "KICK2", "SNARE", "CLAP", "OHAT", "CHAT", "CYMB", "PERC",
-    "KICK3", "RIM", "PHAT", "TOM"
+    "KICK3", "RIM", "PHAT", "TOM", "SUB", "BRUSH", "SHAKE", "BELL"
 };
 static const char *const br_arp_mode_name[BR_ARP_MODES] = {"UP", "DOWN", "UP AND DOWN", "RANDOM", "MANUAL"};
 static const char *const br_arp_rate_name[BR_ARP_RATES] = {"1/8", "1/8T", "1/16", "1/16T", "1/32"};
@@ -621,11 +682,30 @@ static uint16_t br_ui_accent = BR_ACCENT_DEFAULT;
 #define BR_CARD RGB(16, 20, 24)
 #define BR_LINE RGB(48, 56, 58)
 
-/* Periodic redraws (animation, playhead, meters) run at 24 frames/s: one every 42 ms. A knob or button redraws at once (br_ui.redraw). Every animation takes its speed
- * from fm1_ms or the audio clock, never from the frame count, so none runs slower at this rate. */
+/* Quiet pages still check the battery, cues and indicators every 42 ms.
+ * Input and partially sent frames always have priority over this timer. */
 #ifndef BR_FRAME_MS
 #define BR_FRAME_MS 42u
 #endif
+/* Share the monitor's 200 ms read. A busy average or an overrun switches
+ * motion back to the quiet cadence. Require three low readings to resume. */
+static uint8_t br_motion_hold, br_motion_third;
+static void br_motion_load(uint32_t average, uint32_t deadline, uint32_t overrun)
+{
+    if (overrun || average >= deadline * 4u / 5u) br_motion_hold = 3u;
+    else if (br_motion_hold) {
+        if (average <= deadline * 7u / 10u) --br_motion_hold;
+        else br_motion_hold = 3u;
+    }
+}
+static uint32_t br_frame_interval(void)
+{
+    if (br_motion_hold) return BR_FRAME_MS;
+    if (br_playing || br_ui.page == BR_PAGE_LFO ||
+        (br_ui.page == BR_PAGE_MIX && !br_ui.screen[BR_PAGE_MIX]))
+        return br_motion_third ? 17u : 16u;
+    return BR_FRAME_MS;
+}
 /* Meters fall one of their 28 steps per 32 ms whatever the frame rate: the steps due since *at. */
 static uint32_t br_meter_fall(uint32_t *at)
 {
@@ -651,13 +731,12 @@ static uint32_t br_mon_dirty;      /* something else was drawn over the monitor'
 #ifndef BR_PASS_TICKS
 #define BR_PASS_TICKS (8u * 24000u)            /* 8 ms, less when a note waits */
 #endif
-#if defined(FM1_DEVICE) && BR_PRODUCT_FM1
+#if defined(FM1_DEVICE)
 #define BR_LCD_PENDING() (lcd_busy && fm1_lcd_pending(64u))
 #endif
-#define BR_LCD_POLL_LIMIT 8192u
 /* Read the flags without consuming input. Share the check between
- * band boundaries and the FM-1 display wait. */
-#if defined(FM1_DEVICE) && BR_PRODUCT_FM1
+ * band boundaries and the display wait. */
+#if defined(FM1_DEVICE)
 __attribute__((noinline))
 #endif
 static uint32_t br_input_waiting(void)
@@ -750,32 +829,128 @@ static void br_canvas_crop(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
     cv_w = w; cv_h = h;
 }
 
+/* A bit is set only when every pixel in a 10-pixel span is known black.
+ * The map follows LCD submissions, independent of the layouts and their
+ * hashes. Held rows count as submitted: cv_begin and br_draw_pass_with
+ * always drain them before the next canvas can replace them. */
+static uint32_t br_black[216 - 32];
+
+static void br_queue_window(uint32_t x, uint32_t y)
+{
+    cv_windows[cv_count++] = (cv_window){(uint16_t)(cv_px - cv_store), x, y, cv_w, cv_h};
+}
+
+static void br_queue_canvas(uint32_t x, uint32_t y, uint32_t split)
+{
+    if (y >= 216u || y + cv_h <= 32u) { br_queue_window(x, y); return; }
+    /* Partial cells invalidate all the spans they touch. */
+    if (y < 32u || y + cv_h > 216u || x % 10u || cv_w % 10u) {
+        uint32_t first = x / 10u, last = (x + cv_w + 9u) / 10u;
+        uint32_t mask = (1u << last) - (1u << first);
+        for (uint32_t j = y < 32u ? 32u : y; j < y + cv_h && j < 216u; ++j)
+            br_black[j - 32u] &= ~mask;
+        br_queue_window(x, y); return;
+    }
+    uint32_t first = x / 10u, n = cv_w / 10u, cells = (1u << n) - 1u;
+    /* The graph path already splits its canvas. Elsewhere keep up to
+     * four narrow strips, coalescing cheap gaps to limit LCD setup. */
+    struct span { uint32_t mask, top, end; } band[4] = {0};
+    uint32_t height = split && cv_h >= 16u ? (cv_h + 3u) / 4u : cv_h;
+    for (uint32_t j = 0; j < cv_h; ++j) {
+        uint32_t *known = &br_black[y - 32u + j];
+        uint32_t ink = 0;
+        const uint16_t *p = cv_px + j * cv_w;
+        for (uint32_t c = 0; c < n; ++c, p += 10u) {
+            uint32_t any = 0;
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#endif
+            for (uint32_t i = 0; i < 10u; i += 2u) {
+                uint32_t word;
+                __builtin_memcpy(&word, p + i, 4);
+                any |= word;
+            }
+            if (any) ink |= 1u << c;
+        }
+        uint32_t send = (ink | ~(*known >> first)) & cells;
+        *known = (*known & ~(cells << first)) | ((cells ^ ink) << first);
+        if (send) {
+            struct span *b = &band[j / height];
+            if (!b->mask) b->top = j;
+            b->mask |= send;
+            b->end = j + 1u;
+        }
+    }
+    if (!br_pass.on) { br_queue_window(x, y); return; }
+    uint16_t *base = cv_px;
+    uint32_t stride = cv_w;
+    for (unsigned i = 0; i < 4u; ++i) {
+        if (!band[i].mask) continue;
+        uint32_t left = 10u * __builtin_ctz(band[i].mask);
+        uint32_t width = 10u * (32u - __builtin_clz(band[i].mask)) - left;
+        uint32_t top = band[i].top, end = band[i].end;
+        while (i + 1u < 4u && band[i + 1u].mask == band[i].mask &&
+               (band[i + 1u].top - end) * width <= 100u)
+            end = band[++i].end;
+        cv_px = base + top * stride;
+        cv_w = stride;
+        br_canvas_crop(left, 0, width, end - top);
+        br_queue_window(x + left, y + top);
+    }
+}
+
+/* Only the foreground touches SPI. A short transfer may finish here.
+ * For a longer one, keep the prepared pixels in the canvas and let the
+ * main loop service music and input before checking again. A stalled
+ * display eventually reaches the driver's normal timeout and recovery. */
+static uint32_t br_lcd_waiting(void)
+{
+#if defined(BR_LCD_PENDING)
+    static uint16_t retries;
+    for (unsigned i = 0; i < 3u; ++i) {
+        if (!BR_LCD_PENDING()) { retries = 0; return 0; }
+        if (br_input_waiting()) break;
+    }
+    if (++retries < 256u) return 1;
+    retries = 0;
+#endif
+    return 0;
+}
+static void br_flush_canvas(void)
+{
+    while (cv_held) {
+        uint32_t stride = cv_w * 2u;
+        uint32_t rows = (BR_PASS_BYTES - br_pass.sent) / stride;
+        if (!rows || br_lcd_waiting()) break;
+        if (rows > cv_held) rows = cv_held;
+        br_pass.sent += rows * stride;
+        cv_send_held(rows);
+        br_pass.drawn = 1u;
+        if (cv_held && !br_open()) break;
+    }
+    if (cv_held) {
+        br_pass.sent = BR_PASS_BYTES;
+        br_pass.more = 1u;
+    }
+}
+static void br_send_windows(void)
+{
+    if (!cv_count) return;
+    cv_advance();
+    if (br_pass.on) br_flush_canvas();
+    else while (cv_held) cv_send_held(cv_h);
+}
+
 static void br_canvas_send(uint32_t x, uint32_t y)
 {
-    uint32_t rows = cv_h;
     /* Content bands can overlap the raised carousel row. If one is sent
      * after the dots during a sliced draw, the dots must be painted again. */
     if (y < 212u && y + cv_h > 200u &&
         !(y == 200u && cv_h == 12u))
         br_dots_old = 0xffffffffu;
     if (y + cv_h > 238u) br_mon_dirty = 1u;
-    if (br_pass.on) {
-        uint32_t room = br_pass.sent < BR_PASS_BYTES ? BR_PASS_BYTES - br_pass.sent : 0u;
-#if BR_PRODUCT_FM1 && defined(BR_LCD_PENDING)
-        /* The next window must wait for the last transfer. Check input
-         * every 64 status reads. At an event, keep this whole strip for
-         * the next pass. Leave the time limit at the band boundary and
-         * fall back to the driver's ordinary timeout on a stalled SPI. */
-        for (uint32_t n = BR_LCD_POLL_LIMIT; n && BR_LCD_PENDING(); --n) {
-            if (br_input_waiting()) { room = 0u; break; }
-        }
-#endif
-        if (room / (cv_w * 2u) < rows) {       /* the rest of the rows go out in the next pass */
-            rows = room / (cv_w * 2u); br_pass.sent = BR_PASS_BYTES; br_pass.more = 1u;
-        } else br_pass.sent += rows * cv_w * 2u;
-    }
-    cv_held = (uint16_t)cv_h; cv_held_x = (uint16_t)x; cv_held_y = (uint16_t)y;
-    cv_send_held(rows);
+    br_queue_canvas(x, y, 1u);
+    br_send_windows();
     BR_UI_CLOCK_SERVICE();
 }
 static void br_canvas_blit(uint32_t x, uint32_t y)
@@ -790,7 +965,6 @@ static void br_canvas_blit(uint32_t x, uint32_t y)
  * once: twelve pixels divide the 48, 60 and 240 pixel strip widths. */
 static inline uint32_t br_pixel_hash(uint32_t v, const uint16_t *p, uint32_t n)
 {
-#if BR_PRODUCT_FM1
     if (!((uintptr_t)p & 3u)) {
         for (; n >= 12u; p += 12, n -= 12u) {
             uint32_t any = 0;
@@ -812,7 +986,6 @@ static inline uint32_t br_pixel_hash(uint32_t v, const uint16_t *p, uint32_t n)
             for (uint32_t i = 0; i < 12u; ++i) v = (v ^ p[i]) * 16777619u;
         }
     }
-#endif
     for (uint32_t i = 0; i < n; ++i) v = (v ^ p[i]) * 16777619u;
     return v;
 }
@@ -902,6 +1075,9 @@ static void br_cpu_warning_poll(void)
     if (!br_cpu_warning.initialized || fm1_ms - br_cpu_warning_at >= BR_MON_MS) {
         br_cpu_warning_at = fm1_ms;
         fm1_audio_metrics_snapshot(w);
+        static uint32_t previous;
+        br_motion_load(w[8], FM1_AUDIO_HALF_TICKS, w[9] != previous);
+        previous = w[9];
         if (br_cpu_warning_step(&br_cpu_warning, fm1_ms, w[9], bpm))
             br_monitor_set(1u);
     }
@@ -1004,11 +1180,11 @@ static uint32_t br_seq_step_edit(void);
 static void br_step_micro_shift(int32_t direction);
 static void br_step_chord_build(void);
 static void br_step_chord_page_toggle(void);
-#if !BR_PRODUCT_SMK37
 static void br_chord_entry_begin(uint32_t step, uint32_t keys);
 static void br_chord_entry_end(void);
-static void br_chord_entry_keys(uint32_t keys, uint32_t down);
 static void br_chord_entry_octave(int32_t shift);
+#if !BR_PRODUCT_SMK37
+static void br_chord_entry_keys(uint32_t keys, uint32_t down);
 #define BR_CHORD_ENTRY_KEY 25u
 #endif
 static uint32_t br_step_active(uint32_t part, uint32_t step, uint32_t lane, uint32_t kit);
@@ -1097,7 +1273,7 @@ static br_control_t br_control(uint32_t k)
 {
     static const char *const env_label[4] = {"ATTACK", "DECAY", "SUSTAIN", "RELEASE"};
     static const char *const mix_label[4] = {"TRACK 1", "TRACK 2", "TRACK 3", "DRUM KIT"};
-    uint32_t p = br_gate_page() ? BR_DRUM_PART : br_seq_step_edit() ? br_ui.step_press_part : br_ui.part;
+    uint32_t p = br_kit_page() ? BR_DRUM_PART : br_seq_step_edit() ? br_ui.step_press_part : br_ui.part;
     uint32_t at = br_seq_step_edit() ? br_ui.step_press_step : br_ui.cursor;
     uint32_t lane = br_seq_step_edit() ? br_ui.step_press_lane : br_ui.lane;
     const volatile br_sound_t *v = &br_part[p].sound;
@@ -1171,11 +1347,6 @@ static br_control_t br_control(uint32_t k)
             c.value = !k ? (int32_t)v->timbre : k == 1u ? (int32_t)v->plaits_harmonics :
                 k == 2u ? (int32_t)v->color : (int32_t)v->gate;
             if (k == 3u) c.high = BR_GATE_OPEN;
-        } else if (!page && kit && (v->preset == BR_KIT_808 || v->preset == BR_KIT_909)) {
-            static const char *const sample_kit[4] = {"PITCH", "", "SNAP", "GATE"};
-            c.label = sample_kit[k]; c.value = !k ? v->tune : k == 3u ? (int32_t)v->gate : k == 2u ? (int32_t)v->drum_snap : 0;
-            if (!k) { c.low = -12; c.high = 12; }
-            else if (k == 3u) c.high = BR_GATE_OPEN;
         } else if (!page && br_is_plaits(v->preset) && !kit) {
             static const char *const plaits[4] = {"TIMBRE", "HARMONICS", "MORPH", "OSC MIX"};
             c.label = plaits[k];
@@ -1299,7 +1470,7 @@ static br_control_t br_control(uint32_t k)
             else if (k == 1u) c.high = BR_SWING_MAX;
             else if (k == 2u) {
                 /* OFF: takes and sends nothing. CLOCK: follows the tempo, PLAY and STOP by hand. CLOCK/PLAY: follows
-                 * the tempo, START and STOP. SEND (FM-1): sends clock, START and STOP over USB, takes neither. */
+                 * the tempo, START and STOP. SEND: sends clock, START and STOP over USB, takes neither. */
                 static const char *const clock_text[4] = {"OFF", "CLOCK", "CLK/PLAY", "SEND"};
                 c.high = BR_MIDI_SEQ_OUT ? 3 : 2;
                 c.value = br_midi_clock_enabled ? (br_midi_clock_hand ? 1 : 2) : BR_MIDI_SEQ_OUT && br_midi_clock_out ? 3 : 0;
@@ -1309,6 +1480,15 @@ static br_control_t br_control(uint32_t k)
             else {                             /* what a computer records: after the MASTER knob, or before it */
                 c.high = 1; c.value = fm1_usb_audio_full ? 1 : 0;
                 c.text = c.value ? "FULL" : "MASTER";
+#if BR_USB_TRACK_CAPTURE
+                static const char *const part_name[4] = {"TRACK 1", "TRACK 2", "TRACK 3", "KIT"};
+                uint32_t source = br_usb_track.request;
+                c.high += BR_PARTS;
+                if (source && source <= BR_PARTS) {
+                    c.value = 1 + (int32_t)source;
+                    c.text = part_name[source - 1u];
+                }
+#endif
             }
 #endif
         } else if (page == 3u) {
@@ -1351,7 +1531,19 @@ static br_control_t br_control(uint32_t k)
             } else if (k == 2u) { c.high = (int32_t)br_target_ui_count() - 1; c.value = (int32_t)br_target_ui_ordinal(l->target); c.text = br_target_ui_name(l->target); }
         }
     } else if (br_ui.page == BR_PAGE_ROUTE) {
-        if (br_gate_page()) {
+        if (br_shape_page()) {
+            /* K5 selects a lane without changing its sound. On the FM-1 the first knob sets the sound. */
+            static const char *const label[4] = {BR_PRODUCT_SMK37 ? "LANE" : "SOUND", "PITCH", "DECAY", "TONE"};
+            c.label = label[k];
+            if (!k) {
+                c.high = 3;
+                c.value = (int32_t)(BR_PRODUCT_SMK37 ? br_ui.lane : br_drum_lane_choice(v->drum_voice_mask, br_ui.lane));
+                c.text = br_drum_voice_label(v->drum_voice_mask, br_ui.lane);
+            } else {
+                c.high = k == 1u ? BR_DRUM_LANE_TUNE_MAX : BR_DRUM_LANE_STEP_MAX; c.low = -c.high;
+                c.value = br_drum_lane_shape(k == 1u ? v->drum_lane_tune : k == 2u ? v->drum_lane_decay : v->drum_lane_tone, br_ui.lane);
+            }
+        } else if (br_gate_page()) {
             c.label = br_drum_voice_label(v->drum_voice_mask, k);
             c.value = br_part[BR_DRUM_PART].lane_level[k];
             c.high = 127;
@@ -1422,14 +1614,17 @@ static br_control_t br_control(uint32_t k)
         c.value = !k ? packed & 7u : (packed >> 3u) & 7u;
         if (!k && !c.value) c.text = "OFF";
         if (k == 1u) c.text = rates[c.value];
-#if BR_PRODUCT_SMK37
-        /* K7 and K8 take over what the PRESETS and SELECT encoders did here: the lane's sound, the lane. */
-        if (k == 2u) {
-            c.label = "SOUND"; c.high = 2;
+        /* SMK-37: K7 is the sound, as the PRESETS encoder is: the held step's own, otherwise the lane's.
+         * (The FM-1 has PRESETS for both and no flash to spare for a second control.) */
+        if (BR_PRODUCT_SMK37 && k == 2u) {
+            c.label = "SOUND"; c.high = 3;
             c.value = (int32_t)br_drum_lane_choice(br_part[BR_DRUM_PART].sound.drum_voice_mask, br_ui.lane);
-            if (c.value > 2) c.value = 0;
-            c.text = br_drum_voice_label(br_part[BR_DRUM_PART].sound.drum_voice_mask, br_ui.lane);
-        } else if (k == 3u) {
+            if (br_retrig_editing()) c.value = (int32_t)br_drum_step_choice((uint32_t)c.value, packed);
+            c.text = br_drum_voice_name[br_drum_lane_voice(br_ui.lane, (uint32_t)c.value)];
+        }
+#if BR_PRODUCT_SMK37
+        /* K8 takes over what the SELECT encoder did here: the lane. */
+        if (k == 3u) {
             static const char *const lane_name[BR_DRUM_LANES] = {"1", "2", "3", "4"};
             c.label = "LANE"; c.high = BR_DRUM_LANES - 1; c.value = (int32_t)br_ui.lane;
             c.text = lane_name[br_ui.lane < BR_DRUM_LANES ? br_ui.lane : 0u];
@@ -1661,6 +1856,7 @@ static void br_smk_track_turn(int32_t direction)
     uint32_t old = br_ui.part;
     uint32_t next = (uint32_t)br_clip((int32_t)old + direction, 0, BR_PARTS - 1);
     if (!direction || next == old) return;
+    if (br_ui.chord_entry) br_chord_entry_end();
     if (br_sel.active) br_sel_close();
     br_ui.part = next;
     br_smk_chord_release_all();         /* a track change lets go of every chord */
@@ -1692,7 +1888,7 @@ static void br_smk_fader_peek_tick(void)
 }
 static uint32_t br_smk_on_mixer_page(void)
 {
-    return br_gate_page() || (br_ui.page == BR_PAGE_MIX && !br_ui.screen[BR_PAGE_MIX]);
+    return br_kit_page() || (br_ui.page == BR_PAGE_MIX && !br_ui.screen[BR_PAGE_MIX]);
 }
 static void br_smk_fader_moved(uint32_t bank)
 {
@@ -1712,8 +1908,9 @@ static uint32_t br_smk_fader_bank_select(uint32_t bank)
     if (smk_bank_press_decide(br_step_press_pending() || br_ui.step_edit_active) == SMK_BANK_MESSAGE)
         br_message(bank ? "DRUM FADERS" : "TRACK FADERS");
     else {
+        uint32_t shape = bank && br_gate_page();   /* the drum bank again, from KIT LEVEL: KIT SHAPE */
         br_ui.page = bank ? BR_PAGE_ROUTE : BR_PAGE_MIX;
-        br_ui.screen[br_ui.page] = bank ? 3u : 0u;
+        br_ui.screen[br_ui.page] = bank ? 3u + shape : 0u;
         br_ui.edit_key = 0xffffffffu;
         br_gate_select_lane(br_ui.lane); br_ui.redraw = 1u;
     }
@@ -1721,37 +1918,55 @@ static uint32_t br_smk_fader_bank_select(uint32_t bank)
 }
 #endif
 
-/* The open drum lane's sound: its three choices, cycled. (The PRESETS encoder on SEQ, KIT LEVEL and
- * RETRIG; the SMK-37's RETRIG page has it on K7.) */
+/* The open drum lane's sound: its four choices, cycled. (The PRESETS encoder on SEQ, KIT LEVEL, KIT SHAPE
+ * and RETRIG; the third knob on RETRIG; the first on the FM-1's KIT SHAPE.) With a step held on SEQ or
+ * RETRIG it is that step's own sound instead: the lane's sound, or one of its other three. */
+static uint32_t br_step_press_pending(void);
+static uint32_t br_seq_grid_page(void);
+static void br_step_edit_begin(void);
 static void br_drum_lane_sound_turn(int32_t turn)
 {
-    uint32_t p = BR_DRUM_PART;
+    uint32_t p = BR_DRUM_PART, lane, choice, lane_choice, next, held = br_retrig_editing();
     if (!turn) return;
     br_clamp_ui_lane();
-    if (br_retrig_editing()) return;
-    uint32_t lane = br_ui.lane;
-    uint32_t old_choice;
-    int32_t next_choice;
+    lane = held ? br_ui.retrig_lane : br_ui.lane;
+    if (!held && br_seq_grid_page() && br_step_press_pending() && br_ui.step_press_kit) {
+        br_step_edit_begin();                    /* as a knob turn does: the step is placed and stays */
+        if (!br_ui.step_edit_active) return;
+        held = 2u; lane = br_ui.step_press_lane;
+    }
     if (lane >= BR_DRUM_LANES) lane = br_ui.lane = 0u;
-    old_choice = br_drum_lane_choice(br_part[p].sound.drum_voice_mask, lane);
-    if (old_choice >= 3u) old_choice = 0u;
-    next_choice = ((int32_t)old_choice + turn % 3) % 3;
-    if (next_choice < 0) next_choice += 3;
-    if ((uint32_t)next_choice == old_choice) return;
+    choice = lane_choice = br_drum_lane_choice(br_part[p].sound.drum_voice_mask, lane);
+    uint32_t step = held == 1u ? br_ui.retrig_step : br_ui.step_press_step;
+    if (held) choice = br_drum_step_choice(lane_choice, br_seq_kit_retrig[step][lane]);
+    next = (uint32_t)((int32_t)choice + turn) & 3u;
+    if (next == choice) return;
     br_part[p].revision++;
-    br_part[p].sound.drum_voice_mask = br_drum_set_lane_choice(
-        br_part[p].sound.drum_voice_mask, lane, (uint32_t)next_choice);
+    if (held)
+        br_seq_kit_retrig[step][lane] = (uint8_t)((br_seq_kit_retrig[step][lane] & ~BR_STEP_SOUND_MASK) |
+            br_drum_step_code(lane_choice, next) << 6u);
+    else
+        br_part[p].sound.drum_voice_mask = br_drum_set_lane_choice(br_part[p].sound.drum_voice_mask, lane, next);
     RING_PUBLISH(); br_part[p].revision++;
     br_ui.edit_key = 0xFFFFFFFFu;
     br_ui.redraw = 1;
-    br_message(br_drum_voice_label(br_part[p].sound.drum_voice_mask, lane));
+    br_message(br_drum_voice_name[br_drum_lane_voice(lane, next)]);
 }
 
+#if BR_PRODUCT_SMK37
+/* One sound knob per row. The selected drum stays open for K6..K8. */
+static void br_smk_kit_sound_turn(uint32_t lane, int32_t turn)
+{
+    br_gate_select_lane(lane);
+    br_drum_lane_sound_turn(turn);
+}
+#endif
+
 /* Called by dinghy's PRESETS encoder dispatcher. The kit selector lives on
- * HOME; SEQ cycles the active lane's three sound choices. */
+ * HOME; SEQ cycles the active lane's four sound choices. */
 static void br_preset_encoder_turn(int32_t turn)
 {
-    uint32_t p = br_gate_page() ? BR_DRUM_PART : br_ui.part;
+    uint32_t p = br_kit_page() ? BR_DRUM_PART : br_ui.part;
     if (!turn || p >= BR_PARTS) return;
     if (br_sel_browse()) { br_sel_move(br_clip(turn, -4, 4)); return; }
     br_clamp_ui_lane();
@@ -1759,15 +1974,18 @@ static void br_preset_encoder_turn(int32_t turn)
         uint32_t preset = br_next_melodic_preset(br_part[p].sound.preset, turn);
         if (!br_preset_allowed_on_part(p, preset)) return;
         br_load_preset(p, preset);
+#if BR_PRODUCT_SMK37
+        br_message(br_sound_name(preset));
+#endif
         return;
     }
-    if (br_ui.page == BR_PAGE_SEQ || br_gate_page() || br_retrig_page()) {
+    if (br_ui.page == BR_PAGE_SEQ || br_kit_page() || br_retrig_page()) {
         br_drum_lane_sound_turn(turn);
         return;
     }
     /* The drum track has one engine, so HOME has no kit to step through: SEL holds the kit patches.
      * A turn must not reload the kit over the player's knobs. */
-    br_message(br_ui.page == BR_PAGE_HOME ? "KITS: SEL" : "KIT: HOME OR SEQ");
+    br_message(br_ui.page == BR_PAGE_HOME ? "KITS: " BR_PANEL_BROWSER : "KIT: HOME OR SEQ");
 }
 
 #if BR_PRODUCT_SMK37
@@ -1781,7 +1999,7 @@ static void br_smk_engine_turn(int32_t turn)
         if (!br_preset_allowed_on_part(p, preset)) return;
         br_load_preset(p, preset);
     } else {
-        br_message("KITS: SEL");   /* one drum engine: the kit patches are on SEL */
+        br_message("KITS: " BR_PANEL_BROWSER);
     }
 }
 #endif
@@ -1793,13 +2011,30 @@ static void br_mpe_rest(void);
 __attribute__((noinline))
 #endif
 static uint8_t br_control_turned;               /* knobs turned since the control protocol last looked (instrument_jcp.h) */
+static void br_control_turn_live(uint32_t k, int32_t turn);
 static void br_control_turn(uint32_t k, int32_t turn)
+{
+    br_control_turn_live(k, turn);
+#if !BR_PRODUCT_SMK37
+    br_plock_edit(br_ui.screen[BR_PAGE_HOME] * 4u + k);
+#endif
+}
+/* JCP can temporarily select HOME for a remote write. Only physical knob
+ * turns on the keyboard should write a lock to a held pad. */
+static void br_panel_turn(uint32_t k, int32_t turn)
+{
+    br_control_turn(k, turn);
+#if BR_PRODUCT_SMK37
+    br_plock_edit(br_ui.screen[BR_PAGE_HOME] * 4u + k);
+#endif
+}
+static void br_control_turn_live(uint32_t k, int32_t turn)
 {
     br_control_turned |= (uint8_t)(1u << (k & 3u));
     uint32_t page = br_ui.screen[br_ui.page], selected = br_ui.part;
     br_control_t c = br_control(k);
     uint32_t global_swing = br_ui.page == BR_PAGE_MIX && page == 2u && k == 1u;
-    uint32_t at = br_gate_page() ? BR_DRUM_PART : global_swing ? 0u : br_ui.page == BR_PAGE_MIX && (!page || page == 3u) ? k : selected;
+    uint32_t at = br_kit_page() ? BR_DRUM_PART : global_swing ? 0u : br_ui.page == BR_PAGE_MIX && (!page || page == 3u) ? k : selected;
     if (BR_FX_GLOBAL_DELAY && br_ui.page == BR_PAGE_FX && page == BR_FX_DELAY) at = 0u;
     br_part_t *p = &br_part[at];
     volatile br_sound_t *s = &p->sound;
@@ -1815,9 +2050,30 @@ static void br_control_turn(uint32_t k, int32_t turn)
         return;
     }
 #endif
-    if (br_retrig_page()) {
+    if (br_shape_page()) {
+        volatile br_sound_t *kit = &br_part[BR_DRUM_PART].sound;
+        if (!k) {
 #if BR_PRODUCT_SMK37
-        if (k == 2u) { br_drum_lane_sound_turn(turn); return; }       /* K7: the lane's sound */
+            if (v != c.value) br_gate_select_lane((uint32_t)v);
+#else
+            br_drum_lane_sound_turn(turn);
+#endif
+            br_ui.redraw = 1u;
+            return;
+        }
+        if (v == c.value) return;
+        p->revision++;
+        if (k == 1u) kit->drum_lane_tune = br_drum_set_lane_shape(kit->drum_lane_tune, br_ui.lane, v);
+        else if (k == 2u) kit->drum_lane_decay = br_drum_set_lane_shape(kit->drum_lane_decay, br_ui.lane, v);
+        else kit->drum_lane_tone = br_drum_set_lane_shape(kit->drum_lane_tone, br_ui.lane, v);
+        RING_PUBLISH(); p->revision++;
+        br_ui.edit_key = key; br_ui.edit_time = fm1_ms; br_ui.redraw = 1u;
+        return;
+    }
+    if (br_retrig_page()) {
+        /* SMK-37 K7, SOUND: the held step's own, otherwise the lane's. (FM-1: the PRESETS encoder.) */
+        if (k == 2u) { if (BR_PRODUCT_SMK37) br_drum_lane_sound_turn(turn); return; }
+#if BR_PRODUCT_SMK37
         if (k == 3u) {                                                 /* K8: the lane */
             if (!br_retrig_editing() && v != c.value) { br_ui.lane = (uint32_t)v; br_ui.redraw = 1u; }
             return;
@@ -1827,7 +2083,7 @@ static void br_control_turn(uint32_t k, int32_t turn)
         uint32_t step = br_ui.retrig_step, lane = br_ui.retrig_lane;
         uint32_t packed = br_seq_kit_retrig[step][lane];
         p->revision++;
-        br_seq_kit_retrig[step][lane] = (uint8_t)(!k ? (packed & 56u) | (uint32_t)v : (packed & 7u) | ((uint32_t)v << 3u));
+        br_seq_kit_retrig[step][lane] = (uint8_t)(!k ? (packed & 0xf8u) | (uint32_t)v : (packed & 0xc7u) | ((uint32_t)v << 3u));
         RING_PUBLISH(); p->revision++;
         br_ui.edit_key = key; br_ui.edit_time = fm1_ms; br_ui.redraw = 1u;
         return;
@@ -1908,6 +2164,16 @@ static void br_control_turn(uint32_t k, int32_t turn)
         br_ui.redraw = 1u;
         return;
     }
+#if BR_USB_TRACK_CAPTURE
+    if (br_ui.page == BR_PAGE_MIX && page == 2u && k == 3u) {
+        /* Track recording is temporary. Only MASTER and FULL set the
+         * project's normal level preference. No synth or FX revision. */
+        if (v <= 1) fm1_usb_audio_full = (uint8_t)v;
+        br_usb_track.request = (uint8_t)(v > 1 ? v - 1 : 0);
+        br_ui.edit_key = key; br_ui.edit_time = fm1_ms; br_ui.redraw = 1u;
+        return;
+    }
+#endif
     if (br_ui.page == BR_PAGE_MIX && page == 2u && !k && br_midi_clock_active) return;
     if (br_ui.page == BR_PAGE_MIX && page == 2u && k == 2u) {
         if (v == c.value) return;
@@ -1965,10 +2231,6 @@ static void br_control_turn(uint32_t k, int32_t turn)
             else if (k == 1u) s->plaits_harmonics = (uint32_t)v;
             else if (k == 2u) s->color = (uint32_t)v;
             else s->gate = (uint32_t)v;
-        } else if (!page && (s->preset == BR_KIT_808 || s->preset == BR_KIT_909)) {
-            if (!k) s->tune = v;
-            else if (k == 2u) s->drum_snap = (uint32_t)v;
-            else if (k == 3u) s->gate = (uint32_t)v;
         } else if (!page && br_is_plaits(s->preset) && !br_is_kit(s->preset)) {
             if (!k) s->timbre = (uint32_t)v;
             else if (k == 1u) s->plaits_harmonics = (uint32_t)v;
@@ -2035,7 +2297,7 @@ static void br_control_turn(uint32_t k, int32_t turn)
         } else if (page == 2u) {
             if (!k) br_bpm = (uint32_t)v;
             else if (k == 1u) br_swing = (uint32_t)v;
-#if BR_USB_AUDIO_FULL
+#if BR_USB_AUDIO_FULL && !BR_USB_TRACK_CAPTURE
             else if (k == 3u) fm1_usb_audio_full = (uint8_t)(v != 0);
 #endif
         } else if (page == 3u) s->pan = (uint32_t)v;
@@ -2091,7 +2353,7 @@ static void br_control_turn(uint32_t k, int32_t turn)
 
 #if BR_PRODUCT_SMK37
 /* SMK-37 K1..K4: the four main knobs of HOME screen 0 (TIMBRE / HARMONICS / MORPH / OSC MIX, the drum kits'
- * variants) of the selected track, from any page and screen. The turn is the page knobs' own path
+ * variants) of the selected track, outside KIT SHAPE. The turn is the page knobs' own path
  * (br_control_input / br_control_turn) run with HOME screen 0 swapped in for the shown page: br_control
  * and br_control_turn read br_ui.page / br_ui.screen[] (and through them br_gate_page, br_seq_step_edit,
  * br_sel_browse, br_retrig_page, the HOME filter / voice / mod screens) and nothing else of the shown page.
@@ -2114,7 +2376,7 @@ static void br_smk_home_knob_turn(uint32_t k, int32_t turn)
         int32_t adjusted = turn;
         if (!(c.text || c.high - c.low < 32)) adjusted = br_encoder_accel_step(&br_home_speed[k], turn, fm1_ms);
         else memset(&br_home_speed[k], 0, sizeof br_home_speed[k]);
-        br_control_turn(k, adjusted);
+        br_panel_turn(k, adjusted);
         if (!shown) {
             c = br_control(k);
             br_control_text(k, &c, value);
@@ -2131,6 +2393,7 @@ static void br_smk_home_knob_turn(uint32_t k, int32_t turn)
 static void br_seq_press(void)
 {
     br_ui.seq_pressed = 1; br_ui.seq_turned = 0;
+    br_plock_pin = 0u;
     br_ui.seq_was_active = br_ui.page == BR_PAGE_SEQ && !br_ui.screen[BR_PAGE_SEQ];
 #ifdef BR_PATTERN_SONG
     if (br_ui.page == BR_PAGE_PS) br_ui.seq_was_active = 2u; /* SEQ-first chord origin */
@@ -2215,6 +2478,10 @@ static void br_buttons(uint32_t buttons)
         switch (b) {
         case BTN_HOME:
 #if BR_PRODUCT_SMK37
+            if (fm1_in.buttons & (1u << BTN_SEQ)) {
+                br_plock_pin = 1u; br_plock_key = 0u;
+                br_ui.screen[BR_PAGE_HOME] = 0u;
+            }
             /* KNOB BANK returns to HOME from every page and menu. On HOME it flips
              * between the two sound pages. The deep menu's first page steps to its
              * second, which only KNOB BANK reaches; the second returns to HOME. */
@@ -2222,6 +2489,8 @@ static void br_buttons(uint32_t buttons)
                 br_smk_retrig.opened = 0u;
                 br_ui.screen[BR_PAGE_HOME] = 0u; br_ui.edit_key = 0xFFFFFFFFu; br_ui.redraw = 1u;
             } else
+#else
+            if (fm1_in.buttons & (1u << BTN_SEQ)) br_plock_pin = 1u;   /* SEQ held: the step keys stay (parameter locks) */
 #endif
             br_open_module(BR_PAGE_HOME);
             break;
@@ -2235,7 +2504,7 @@ static void br_buttons(uint32_t buttons)
 #if BR_ARR_UI
                 /* ARRANGE: SEQ steps between the arrangement and the cursor block's settings. */
                 if (BR_ARR_VIEW && !(fm1_in.buttons & (1u << BTN_OCT_DOWN))) { br_select_screen(1); break; }   /* OCT- + SEQ opens and leaves the page */
-                br_message("KNOB4: PERFORM MODE"); break;
+                br_message(BR_PANEL_KNOB4 ": PERFORM MODE"); break;
 #endif
                 break;
             }
@@ -2317,7 +2586,8 @@ static void br_buttons(uint32_t buttons)
 #endif
             if (br_ui.page == BR_PAGE_MIX && !br_ui.screen[BR_PAGE_MIX]) {
                 br_mixer_octave_action(b);
-            } else if ((br_ui.page == BR_PAGE_SEQ && !br_ui.screen[BR_PAGE_SEQ]) || br_retrig_page()) {
+            } else if (b == BTN_OCT_DOWN && br_plock_edit(BR_PLOCK_SLOTS)) {   /* a held pinned step: OCT- removes its locks */
+            } else if ((br_ui.page == BR_PAGE_SEQ && !br_ui.screen[BR_PAGE_SEQ]) || br_retrig_page() || br_plock_keys()) {
                 if (br_retrig_editing()) break;
                 uint32_t bank = br_ui.step_bank;
                 uint32_t banks = (br_part[br_ui.part].length + BR_BANK_STEPS - 1u) / BR_BANK_STEPS;
@@ -2407,7 +2677,7 @@ static void br_step_trigger_toggle(uint32_t part, uint32_t step, uint32_t lane,
 typedef struct {
     uint32_t word;
     uint16_t length;
-    uint8_t valid, kit, note, velocity, condition, retrig, kit_note, kit_pitch;
+    uint8_t valid, kit, note, velocity, condition, retrig, kit_pitch;
     int8_t micro;
 } br_step_clipboard_t;
 static br_step_clipboard_t br_step_clipboard;
@@ -2435,7 +2705,6 @@ static void br_step_clipboard_action(uint32_t paste)
         c->micro = (int8_t)br_step_micro_get(p, step, lane);
         if (kit) {
             c->retrig = br_seq_kit_retrig[step][lane];
-            c->kit_note = br_seq_kit_note[step][lane];
             c->kit_pitch = br_seq_kit_pitch[step][lane];
             c->word = (c->word >> lane & 1u) | ((c->word >> (lane + 8u) & 1u) << 8);
         }
@@ -2450,7 +2719,6 @@ static void br_step_clipboard_action(uint32_t paste)
         word |= (c->word & 1u) << lane | ((c->word >> 8) & 1u) << (lane + 8u);
         br_part[p].step[step] = word;
         br_seq_kit_retrig[step][lane] = c->retrig;
-        br_seq_kit_note[step][lane] = c->kit_note;
         br_seq_kit_pitch[step][lane] = c->kit_pitch;
     } else br_part[p].step[step] = c->word;
     br_step_length_set(p, step, lane, c->length);
@@ -2539,6 +2807,7 @@ static void br_sequence_clear_track(uint32_t part)
         br_step_trigger_clear_all(part, step);
         track->step[step] = 0u;
     }
+    br_plock_clear(BR_PLOCK_LIVE, part << 6u, 0xc0u);   /* and its parameter locks */
     RING_PUBLISH();
     track->revision++;
     br_ui.redraw = 1u;
@@ -2546,20 +2815,24 @@ static void br_sequence_clear_track(uint32_t part)
 
 /* Chord groups from keys (SMK-37 keybed; FM-1 Chord Entry). Keys pressed while others are held form one group;
  * the first press after every key is up starts a new one. Up to BR_STEP_CHORD_NOTES notes within
- * BR_STEP_CHORD_SPAN; velocity: the hardest key's (0 when the keys have none: the step keeps its own). */
-static struct { uint32_t held; uint8_t n, vel, notes[BR_STEP_CHORD_NOTES]; } br_kb;
+ * BR_STEP_CHORD_SPAN. Use the hardest velocity, or keep the step's when keys have none.
+ * The SMK starts on C3, the FM-1 on F3. */
+#if BR_PRODUCT_SMK37
+typedef uint64_t br_kb_mask_t;
+#else
+typedef uint32_t br_kb_mask_t;
+#endif
+static struct { br_kb_mask_t held; uint8_t n, vel, notes[BR_STEP_CHORD_NOTES]; } br_kb;
 static void br_step_chord_message(uint32_t word);
 
-/* Keys pressed (edges, chromatic from F at the current octave): into the group. br_kb.held is the caller's
- * held mask from the previous call. Returns 1 when the group changed; shows a refusal. */
-static uint32_t br_kb_press(uint32_t edges, const uint8_t *velocity)
+static uint32_t br_kb_press(br_kb_mask_t edges, const uint8_t *velocity)
 {
     uint32_t k, i, changed = 0u, refused = 0u;
     if (edges && !br_kb.held) br_kb.n = br_kb.vel = 0u;   /* every key was up: a new group */
-    for (k = 0u; k < 27u; ++k) {
+    for (k = 0u; k < (BR_PRODUCT_SMK37 ? 37u : 27u); ++k) {
         uint32_t note, at;
-        if (!(edges & (1u << k))) continue;
-        note = (uint32_t)br_clip(53 + (int32_t)k + 12 * br_ui.octave, 0, 127);
+        if (!(edges & ((br_kb_mask_t)1u << k))) continue;
+        note = (uint32_t)br_clip((BR_PRODUCT_SMK37 ? 48 : 53) + (int32_t)k + 12 * br_ui.octave, 0, 127);
         if (velocity && velocity[k] > br_kb.vel) br_kb.vel = (uint8_t)(velocity[k] > 127u ? 127u : velocity[k]);
         for (at = 0u; at < br_kb.n && br_kb.notes[at] < note; ++at) {}
         if (at < br_kb.n && br_kb.notes[at] == note) { changed = 1u; continue; }
@@ -2621,14 +2894,28 @@ static void br_smk_step_press_place(void)
     }
 }
 
+/* A latched step must still exist on the same track and bank. Never recreate a removed note. */
+static uint32_t br_smk_entry_valid(void)
+{
+    uint32_t p = br_ui.chord_entry_part, step = br_ui.chord_entry_step;
+    return br_seq_grid_page() && p == br_ui.part && p < BR_SYNTH_PARTS &&
+           !br_is_kit(br_part[p].sound.preset) && step / BR_BANK_STEPS == br_ui.step_bank &&
+           step < br_part[p].length && (br_part[p].step[step] & BR_STEP_ON);
+}
+
 /* The SMK-37 keybed on the sequencer pages (tonal track): held = keys down now, edges = keys pressed this
  * frame, velocity[k] their velocities. A held step pad follows the group; with none held the group becomes
  * the insertion default. A kit track or another page passes held = edges = 0 (the group ends). */
-static void br_smk_kb_seq(uint32_t held, uint32_t edges, const uint8_t *velocity)
+static void br_smk_kb_seq(br_kb_mask_t held, br_kb_mask_t edges, const uint8_t *velocity)
 {
-    uint32_t p = br_ui.part, changed = br_kb_press(edges, velocity);
-    br_kb.held = held;
+    uint32_t p = br_ui.part, changed = edges && br_kb_press(edges, velocity);
+    /* Only presses seen since entering this mode count. Already-held keys cannot stamp a stale chord. */
+    br_kb.held = (br_kb.held | edges) & held;
     if (!changed) return;
+    if (br_ui.chord_entry) {
+        br_kb_step_write(p, br_ui.chord_entry_step);   /* validated before the scan */
+        return;
+    }
     if (br_step_press_pending() && br_seq_grid_page() && !br_ui.step_press_kit && br_ui.step_press_part == p) {
         br_kb_step_write(p, br_ui.step_press_step);
         br_ui.step_press_active = br_step_active(p, br_ui.step_press_step, 0u, 0u);
@@ -2642,6 +2929,12 @@ static void br_smk_kb_seq(uint32_t held, uint32_t edges, const uint8_t *velocity
         br_seq_default_chord[p] = (uint16_t)(w & BR_STEP_CHORD_MASK);
         br_ui.redraw = 1u;
     }
+}
+/* Audition uses the ordinary keybed owners, never the pads. Release MIDI and synth together. */
+static void br_chord_entry_silence(void)
+{
+    for (uint32_t k = 27u; k < BR_PLAY_KEYS; ++k)
+        if (br_ui.held_note[k]) br_key_up(k);
 }
 #else
 /* FM-1 Chord Entry. On the tonal step grid the top-right black key (F#, key 25) is the
@@ -2659,6 +2952,7 @@ static void br_chord_entry_silence(void)
             br_chord_entry_note[k] = 0u;
         }
 }
+#endif
 
 static void br_chord_entry_begin(uint32_t step, uint32_t keys)
 {
@@ -2666,7 +2960,13 @@ static void br_chord_entry_begin(uint32_t step, uint32_t keys)
     if (p >= BR_SYNTH_PARTS || br_is_kit(br_part[p].sound.preset)) return;
     if (step >= br_part[p].length || !(br_part[p].step[step] & BR_STEP_ON)) { br_message("NO NOTE ON STEP"); return; }
     br_ui.chord_entry = 1u; br_ui.chord_entry_part = (uint8_t)p; br_ui.chord_entry_step = (uint8_t)step;
+#if BR_PRODUCT_SMK37
+    (void)keys;
+    br_ui.cursor = step;
+    br_chord_entry_silence();
+#else
     br_ui.chord_entry_ignore = keys;          /* keys down now (the Chord Entry and step keys) are not notes */
+#endif
     br_kb.held = 0u; br_kb.n = br_kb.vel = 0u;
     br_message("CHORD ENTRY");
     br_ui.redraw = 1u;
@@ -2697,6 +2997,7 @@ static void br_chord_entry_octave(int32_t shift)
     br_ui.redraw = 1u;
 }
 
+#if !BR_PRODUCT_SMK37
 /* One frame of keys while Chord Entry is on: keys = held now, down = pressed this frame (the Chord Entry key
  * already taken out). Each press sounds its note and goes into the group; the group is the step's chord. */
 static void br_chord_entry_keys(uint32_t keys, uint32_t down)
@@ -3289,7 +3590,7 @@ static uint16_t br_record_note_begin_at(uint32_t part, uint32_t note,
     hold->step_frames = (uint16_t)br_engine_step_duration(part, step);
     hold->step = (uint8_t)step;
     hold->active = 1u;
-    hold->midi_source = (uint8_t)(midi_source != 0u);
+    hold->midi_source = (uint8_t)midi_source;
     /* Stopped recording is step entry: move on to the next step (a chord note stays on its chord's step). */
     if (!br_playing && part == br_ui.part && chord_step >= BR_STEPS) {
         br_ui.cursor = (step + 1u) % br_part[part].length;
@@ -3336,7 +3637,7 @@ void br_ui_recording_state_reset(void)
     br_record_generation = 0u;
 }
 
-static void br_record_note_midi_off(uint32_t part, uint32_t note)
+static void br_record_note_midi_off(uint32_t part, uint32_t note, uint32_t owner)
 {
     br_record_hold_t *hold;
     if (part >= BR_PARTS || note >= 128u) return;
@@ -3345,7 +3646,7 @@ static void br_record_note_midi_off(uint32_t part, uint32_t note)
     hold = br_record_hold_for(part, note);
     /* The MIDI routing ledger has already suppressed older note-offs. */
     hold->midi_stale_offs = 0u;
-    if (hold->midi_source) br_record_note_finish(part, note, 0u);
+    if (hold->midi_source == owner) br_record_note_finish(part, note, 0u);
 }
 
 /* ---- Arpeggiator and HOLD, main-loop side. The audio engine plays the
@@ -3370,6 +3671,9 @@ typedef struct { uint8_t n, flags, root, type, ext, vel, notes[8]; } br_chord_vo
 #define BR_CHORD_SLOTS 12u
 typedef struct { uint8_t key, sustained; br_chord_voices_t v; } br_chord_slot_t;
 static br_chord_slot_t br_chord_slot[BR_CHORD_SLOTS];
+#define BR_FREE_KEY BR_PLAY_KEYS
+static br_chord_voices_t br_smk_free;
+static uint8_t br_smk_free_part, br_smk_last_note, br_smk_last_vel, br_smk_last_valid;
 static br_chord_voices_t br_chord_none;    /* what a key without a chord reads: always empty */
 /* The key's held (sustained = 0) or sustained (1) chord; br_chord_none (n == 0) when it has none. */
 static br_chord_voices_t *br_chord_at(uint32_t key, uint32_t sustained)
@@ -3418,28 +3722,26 @@ static uint32_t br_arp_latched(uint32_t p)
     return br_hold_on;
 }
 
-/* A MIDI note that went into the arpeggiator is marked in its route entry (the targets' top bit). */
-#define BR_MIDI_ARP_BIT 0x80u
-/* Held MIDI notes in track p's arpeggiator; note 128 counts every pitch. */
+/* Does MIDI still hold this pitch in track p's arpeggiator? 128 matches any pitch. */
 static uint32_t br_midi_arp_held(uint32_t p, uint32_t note)
 {
-    uint32_t i, count = 0u;
-    for (i = 0u; i < BR_MIDI_ROUTE_NOTES; ++i) {
+    for (uint32_t i = 0u; i < BR_MIDI_ROUTE_NOTES; ++i) {
         const br_midi_route_note_t *e = &br_midi_routes.note[i];
-        if (e->channel && (e->targets & BR_MIDI_ARP_BIT) && (e->targets & (1u << p)) &&
-            (note > 127u || e->note == note)) ++count;
+        if ((e->targets & BR_MIDI_ARP_BIT) && (e->targets & (1u << p)) &&
+            (note > 127u || e->note == note)) return 1u;
     }
-    return count;
+    return 0u;
 }
 
 /* Physical keys currently held for track p, routed to the arp or not (to the arp: MIDI notes count too). */
 static uint32_t br_keys_held(uint32_t p, uint32_t arp)
 {
-    uint32_t k, count = 0u;
-    for (k = 0u; k < BR_PLAY_KEYS; ++k)
-        if (br_ui.held_note[k] && br_ui.held_part[k] == p && !br_ui.held_arp[k] == !arp)
-            ++count;
-    return arp ? count + br_midi_arp_held(p, 128u) : count;
+    for (uint32_t k = 0u; k < BR_PLAY_KEYS; ++k)
+        if (br_ui.held_note[k] && br_ui.held_part[k] == p && !br_ui.held_arp[k] == !arp) return 1u;
+#if BR_PRODUCT_SMK37
+    if (arp && br_smk_free.n && br_smk_free_part == p && (br_smk_free.flags & BR_CHORD_ARP)) return 1u;
+#endif
+    return arp && br_midi_arp_held(p, 128u);
 }
 
 static void br_arp_publish(uint32_t p, const uint8_t *notes, uint32_t count)
@@ -3471,36 +3773,49 @@ static void br_arp_add(uint32_t p, uint32_t note, uint32_t fresh)
     br_arp_publish(p, notes, count);
 }
 
-static void br_arp_remove(uint32_t p, uint32_t note)
+/* Ignore the source being removed. A chord key owns all of the pitches it
+ * actually supplied, even when its root differs from the key's note. */
+#define BR_ARP_ALL_OWNERS (BR_PLAY_KEYS + 1u)
+#define BR_ARP_LOCAL_ONLY (BR_PLAY_KEYS + 2u)
+static uint32_t br_arp_note_held(uint32_t p, uint32_t note, uint32_t except)
+{
+    if (except != BR_ARP_LOCAL_ONLY && br_midi_arp_held(p, note)) return 1u;
+#if BR_PRODUCT_SMK37
+    if (except != BR_FREE_KEY && br_smk_free_part == p && (br_smk_free.flags & BR_CHORD_ARP) &&
+        br_chord_has_note(&br_smk_free, note)) return 1u;
+#endif
+    for (uint32_t k = 0u; k < BR_PLAY_KEYS; ++k) {
+        if (k == except || !br_ui.held_arp[k] || br_ui.held_part[k] != p) continue;
+#if BR_PRODUCT_SMK37
+        const br_chord_voices_t *c = br_chord_at(k, 0u);
+        if (c->n) {
+            if (br_chord_has_note(c, note)) return 1u;
+            continue;
+        }
+#endif
+        if (br_ui.held_note[k] == note + 1u) return 1u;
+    }
+    return 0u;
+}
+static void br_arp_remove(uint32_t p, uint32_t note, uint32_t except)
 {
     uint8_t notes[BR_ARP_MAX_NOTES];
     uint32_t count = 0u, i;
+    if (br_arp_note_held(p, note, except)) return;
     for (i = 0u; i < br_arp_keys[p].count; ++i)
         if (br_arp_keys[p].notes[i] != note) notes[count++] = br_arp_keys[p].notes[i];
     br_arp_publish(p, notes, count);
 }
 
-/* Latch released: keep only the keys still physically held, in press order. */
+/* Latch released: retain press order across both physical keys and MIDI. */
 static void br_arp_release_unheld(uint32_t p)
 {
     uint8_t notes[BR_ARP_MAX_NOTES];
-    uint32_t count = 0u, i, k;
+    uint32_t count = 0u;
     if (p >= BR_SYNTH_PARTS) return;
-    for (i = 0u; i < br_arp_keys[p].count; ++i)
-        for (k = 0u; k < BR_PLAY_KEYS; ++k)
-            if (br_ui.held_arp[k] && br_ui.held_part[k] == p &&
-                (br_ui.held_note[k] == br_arp_keys[p].notes[i] + 1u
-#if BR_PRODUCT_SMK37
-                 || br_chord_has_note(&(*br_chord_at(k, 0u)), br_arp_keys[p].notes[i])
-#endif
-                 )) {
-                notes[count++] = br_arp_keys[p].notes[i]; break;
-            }
-    for (i = 0u; i < br_arp_keys[p].count; ++i) {      /* notes a MIDI key still holds stay too */
-        uint32_t j, have = 0u;
-        if (!br_midi_arp_held(p, br_arp_keys[p].notes[i])) continue;
-        for (j = 0u; j < count; ++j) have |= notes[j] == br_arp_keys[p].notes[i];
-        if (!have) notes[count++] = br_arp_keys[p].notes[i];
+    for (uint32_t i = 0u; i < br_arp_keys[p].count; ++i) {
+        uint8_t note = br_arp_keys[p].notes[i];
+        if (br_arp_note_held(p, note, BR_ARP_ALL_OWNERS)) notes[count++] = note;
     }
     br_arp_publish(p, notes, count);
 }
@@ -3541,6 +3856,36 @@ static void br_midi_output_note(uint32_t part, uint32_t note, uint32_t velocity)
 }
 
 #if BR_PRODUCT_SMK37
+/* Physical pads share each lane's sequencer channel. End the previous hit
+ * before a retrigger, channel change or transition to another pad mode. */
+static void br_smk_midi_pad(uint32_t lane, uint32_t velocity)
+{
+    static uint8_t sent[BR_DRUM_LANES];
+    uint32_t note = br_drum_lane_note(lane);
+    if (sent[lane]) midi_send(0x80u | (sent[lane] - 1u), note, 0u);
+    sent[lane] = velocity ? br_midi_channels[BR_SYNTH_PARTS + lane] : 0u;
+    if (sent[lane]) midi_send(0x90u | (sent[lane] - 1u), note, velocity);
+}
+
+/* Release expression on its old channel even if the track hasn't changed. */
+static void br_smk_midi_expression(uint32_t part, uint32_t bend, uint32_t amount, uint32_t pedal)
+{
+    static uint32_t previous, bend_sent, mod_sent, pedal_sent;
+    uint32_t channel = part < BR_SYNTH_PARTS ? br_midi_channels[part] : 0u;
+    if (previous && previous != channel) {
+        midi_send(0xE0u | (previous - 1u), 0u, 64u);
+        midi_send(0xB0u | (previous - 1u), 1u, 0u);
+        midi_send(0xB0u | (previous - 1u), 64u, 0u);
+    }
+    if (channel) {
+        uint32_t ch = channel - 1u;
+        if (bend != bend_sent || channel != previous) midi_send(0xE0u | ch, bend & 127u, bend >> 7);
+        if (amount != mod_sent || channel != previous) midi_send(0xB0u | ch, 1u, amount);
+        if (pedal != pedal_sent || channel != previous) midi_send(0xB0u | ch, 64u, pedal);
+    }
+    previous = channel; bend_sent = bend; mod_sent = amount; pedal_sent = pedal;
+}
+
 /* Let go of a chord's synth and MIDI notes (not the arpeggiator's). */
 static void br_chord_off(br_chord_voices_t *c, uint32_t p, uint32_t key)
 {
@@ -3561,19 +3906,16 @@ static void br_chord_sustain_drop(uint32_t key)
  * br_smk_free is the one chord no key owns (FREE: type pads held, no key down): its polyphony tag is BR_PLAY_KEYS + 1,
  * which no key uses. br_smk_last_note / _vel: the last chord-mode key pressed on this track (FREE replays it; a held
  * single note that becomes a chord takes that velocity, as no per-key velocity is kept). */
-#define BR_FREE_KEY BR_PLAY_KEYS
-static br_chord_voices_t br_smk_free;
-static uint8_t br_smk_free_part, br_smk_last_note, br_smk_last_vel, br_smk_last_valid;
-static void br_chord_arp_remove(const uint8_t *notes, uint32_t n, uint32_t p, uint32_t force)
+static void br_chord_arp_remove(const uint8_t *notes, uint32_t n, uint32_t p, uint32_t key, uint32_t force)
 {
     if (force || !br_arp_latched(p))    /* a latched set keeps its notes, as br_key_up leaves them */
-        for (uint32_t i = 0u; i < n; ++i) br_arp_remove(p, notes[i]);
+        for (uint32_t i = 0u; i < n; ++i) br_arp_remove(p, notes[i], key);
 }
 /* The free chord ends (a key press, the pads let go, a track change, Chord mode off). */
 static void br_smk_free_stop(uint32_t latch_ok)
 {
     if (!br_smk_free.n) return;
-    if (br_smk_free.flags & BR_CHORD_ARP) br_chord_arp_remove(br_smk_free.notes, br_smk_free.n, br_smk_free_part, !latch_ok);
+    if (br_smk_free.flags & BR_CHORD_ARP) br_chord_arp_remove(br_smk_free.notes, br_smk_free.n, br_smk_free_part, BR_FREE_KEY, !latch_ok);
     br_chord_off(&br_smk_free, br_smk_free_part, BR_FREE_KEY);
     br_ui.redraw = 1u;
 }
@@ -3623,7 +3965,7 @@ static void br_chord_retarget(br_chord_voices_t *c, uint32_t key, uint32_t p, ui
     if (root == c->root && type == c->type && !br_smk_chord_ext_add) smk_notes_diff(c->notes, c->n, n.notes, n.n, add, &nadd, rem, &nrem);
     else { memcpy(rem, c->notes, c->n); nrem = c->n; memcpy(add, n.notes, n.n); nadd = n.n; }
     if (c->flags & BR_CHORD_ARP) {   /* the key is still held: its old notes leave the arp even when it is latched */
-        br_chord_arp_remove(rem, nrem, p, 1u);
+        br_chord_arp_remove(rem, nrem, p, key, 1u);
         for (i = 0u; i < nadd; ++i) br_arp_add(p, add[i], 0u);
     }
     if (c->flags & BR_CHORD_SYNTH_ALL) {
@@ -3646,7 +3988,7 @@ static void br_chord_to_single(uint32_t key, br_chord_voices_t *c, uint32_t p, u
 {
     uint32_t vel = c->vel;
     if (c->flags & BR_CHORD_ARP) {   /* held key: replace its notes, latched or not */
-        br_chord_arp_remove(c->notes, c->n, p, 1u);
+        br_chord_arp_remove(c->notes, c->n, p, key, 1u);
         memset(c, 0, sizeof *c);
         br_arp_add(p, note, 0u);
     } else {
@@ -3665,7 +4007,7 @@ static void br_single_to_chord(uint32_t key, uint32_t p, uint32_t note, uint32_t
     uint32_t arp = br_ui.held_arp[key];
     if (!c) return;
     br_chord_fill(c, root, type, ext, br_smk_last_vel ? br_smk_last_vel : 100u);
-    if (arp) br_arp_remove(p, note);
+    if (arp) br_arp_remove(p, note, key);
     else {
         if (br_record_key_generation[key]) br_record_note_finish(p, note, br_record_key_generation[key]);
         br_record_key_generation[key] = 0u;
@@ -3725,7 +4067,7 @@ static void br_smk_chord_release_all(void)
         if ((*br_chord_at(k, 0u)).n) {
             uint32_t p = br_ui.held_part[k];
             if ((*br_chord_at(k, 0u)).flags & BR_CHORD_ARP)
-                for (uint32_t i = 0u; i < (*br_chord_at(k, 0u)).n; ++i) br_arp_remove(p, (*br_chord_at(k, 0u)).notes[i]);
+                br_chord_arp_remove(br_chord_at(k, 0u)->notes, br_chord_at(k, 0u)->n, p, k, 1u);
             br_chord_off(&(*br_chord_at(k, 0u)), p, k);
             br_ui.held_note[k] = 0u; br_ui.held_arp[k] = 0u; br_ui.redraw = 1u;
         }
@@ -3737,6 +4079,8 @@ static void br_smk_chord_release_all(void)
 static void br_midi_output_release_destination(uint32_t destination)
 {
 #if BR_PRODUCT_SMK37
+    if (destination >= BR_SYNTH_PARTS && destination < BR_SYNTH_PARTS + BR_DRUM_LANES)
+        br_smk_midi_pad(destination - BR_SYNTH_PARTS, 0u);
     /* a chord's MIDI notes: sent to this destination's track */
     if ((br_smk_free.flags & BR_CHORD_MIDI) && br_smk_free.n &&
         br_midi_output_destination(br_smk_free_part, br_smk_free.notes[0]) == destination) {
@@ -3993,7 +4337,7 @@ static void br_play_key(uint32_t key, int held, uint32_t p, uint32_t note, uint3
     } else if (!br_page_plays_keys() && !br_seq_grid_page()) return;
     br_chord_sustain_drop(key);       /* a chord sustained on this key slot ends with the new press */
     if (br_smk_free.n) br_smk_free_stop(1u);   /* a key press ends the free chord */
-    if (br_smk_chord_on && !kit && p == br_ui.part && p < BR_SYNTH_PARTS) {
+    if (!br_ui.chord_entry && br_smk_chord_on && !kit && p == br_ui.part && p < BR_SYNTH_PARTS) {
         uint32_t chord_root, type, ext;
         uint8_t notes[8];
         br_chord_voices_t *c = 0;
@@ -4040,7 +4384,7 @@ static void br_play_key(uint32_t key, int held, uint32_t p, uint32_t note, uint3
             return;
         }
     }
-    if (br_arp_on && !kit && p < BR_SYNTH_PARTS) {
+    if (!br_ui.chord_entry && br_arp_on && !kit && p < BR_SYNTH_PARTS) {
         /* A latched set is replaced by the first key of a new gesture. */
         br_arp_add(p, note, br_arp_latched(p) && !br_keys_held(p, 1u));
         br_ui.held_note[key] = note + 1u; br_ui.held_part[key] = p;
@@ -4055,7 +4399,7 @@ static void br_play_key(uint32_t key, int held, uint32_t p, uint32_t note, uint3
     BR_POLY_NOTE_ON(p, note, velocity, key + 1u);
     br_midi_out_held[key] = br_midi_channels[br_midi_output_destination(p, note)] != 0u;
     if (br_midi_out_held[key]) br_midi_output_note(p, note, velocity);
-    br_record_key_generation[key] = br_record_note_begin(
+    br_record_key_generation[key] = br_ui.chord_entry ? 0u : br_record_note_begin(
         p, note, velocity, kit, kit ? br_drum_lane(note) : 0u, 0u);
     if (!held) br_key_up(key);
 }
@@ -4148,6 +4492,14 @@ static void br_key_down(uint32_t key, int held)
 #else
     uint32_t note = (uint32_t)(53 + (int32_t)key + 12 * br_ui.octave);
     if (kit) note = br_drum_lane_note(key % BR_DRUM_LANES);
+    /* Pinned step keys on HOME: the step's locks become the track's values, to see, hear and turn from. */
+    if (br_plock_keys()) {
+        uint32_t step = br_key_place(key) + br_ui.step_bank * BR_BANK_STEPS;
+        if (!br_black_key(key) && step < br_part[p].length) {
+            br_plock_select(key, step);
+        }
+        return;
+    }
     /* Step grid: white keys are steps; black keys do nothing (SELECT picks a kit lane). */
     if (br_seq_grid_page()) {
         if (!br_black_key(key)) { br_step_press_begin(key, held, kit != 0u); br_ui.redraw = 1; }
@@ -4159,8 +4511,8 @@ static void br_key_down(uint32_t key, int held)
 #if BR_PRODUCT_SMK37
     uint32_t velocity = 100u;
 #if defined(FM1_DEVICE)
-    if (fm1_in.key_vel[SMK_KEY_F3 + key])
-        velocity = fm1_in.key_vel[SMK_KEY_F3 + key];
+    if (smk_key_velocity[SMK_KEY_F3 + key])
+        velocity = smk_key_velocity[SMK_KEY_F3 + key];
 #endif
     br_play_key(key, held, p, note, velocity);
 #else
@@ -4248,12 +4600,12 @@ static void br_key_up(uint32_t key)
         br_ui.held_note[key] = 0u;
 #if BR_PRODUCT_SMK37
         if ((*br_chord_at(key, 0u)).n) {      /* a chord key: all its notes leave the arpeggiator together */
-            if (!br_arp_latched(p))
-                for (uint32_t i = 0u; i < (*br_chord_at(key, 0u)).n; ++i) br_arp_remove(p, (*br_chord_at(key, 0u)).notes[i]);
-            memset(&(*br_chord_at(key, 0u)), 0, sizeof (*br_chord_at(key, 0u)));
+            br_chord_voices_t *c = br_chord_at(key, 0u);
+            br_chord_arp_remove(c->notes, c->n, p, key, 0u);
+            memset(c, 0, sizeof *c);
         } else
 #endif
-        if (!br_arp_latched(p) && !br_midi_arp_held(p, note - 1u)) br_arp_remove(p, note - 1u);
+        if (!br_arp_latched(p)) br_arp_remove(p, note - 1u, key);
         br_ui.redraw = 1;
         return;
     }
@@ -4326,7 +4678,7 @@ static void br_midi_arp_drop(uint32_t parts)
         br_midi_route_note_t *e = &br_midi_routes.note[i];
         if (!e->channel || !(e->targets & BR_MIDI_ARP_BIT)) continue;
         for (p = 0u; p < BR_SYNTH_PARTS; ++p)
-            if (e->targets & parts & (1u << p)) br_arp_remove(p, e->note);
+            if (e->targets & parts & (1u << p)) br_arp_remove(p, e->note, BR_ARP_LOCAL_ONLY);
     }
 }
 
@@ -4344,13 +4696,9 @@ static void br_midi_channel_set(uint32_t destination, uint8_t channel)
     }
 }
 
-static void br_midi_before_session_restore(void)
+static void br_midi_stop_routed_parts(void)
 {
     uint32_t parts = 0u;
-    for (uint32_t i = 0u; i < 7u; ++i) br_midi_output_release_destination(i);
-#if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK && defined(FM1_DEVICE)
-    br_engine_clock_source_changed(fm1_ticks());
-#endif
     for (uint32_t i = 0u; i < BR_MIDI_ROUTE_NOTES; ++i) {
         uint8_t targets = br_midi_routes.note[i].targets;
         parts |= targets & 7u;
@@ -4362,6 +4710,15 @@ static void br_midi_before_session_restore(void)
         br_engine_part_off(p);
         br_record_note_cancel_part(p, 1u);
     }
+}
+
+static void br_midi_before_session_restore(void)
+{
+    for (uint32_t i = 0u; i < 7u; ++i) br_midi_output_release_destination(i);
+#if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK && defined(FM1_DEVICE)
+    br_engine_clock_source_changed(fm1_ticks());
+#endif
+    br_midi_stop_routed_parts();
 }
 
 static void br_mpe_rest(void)
@@ -4375,59 +4732,75 @@ static void br_mpe_rest(void)
  * pressure and slide go back to rest. */
 static void br_mpe_set(uint32_t zone)
 {
-    uint32_t parts = 0u;
     if (zone > BR_SYNTH_PARTS) zone = 0u;
-    for (uint32_t i = 0u; i < BR_MIDI_ROUTE_NOTES; ++i) {
-        uint8_t targets = br_midi_routes.note[i].targets;
-        parts |= targets & 7u;
-        if (targets & BR_MIDI_DRUM_BITS) parts |= 8u;
-    }
-    br_midi_arp_drop(7u);
-    br_midi_route_invalidate(&br_midi_routes, 15u);
-    for (uint32_t p = 0u; p < BR_PARTS; ++p) if (parts & (1u << p)) {
-        br_engine_part_off(p);
-        br_record_note_cancel_part(p, 1u);
-    }
+    br_midi_stop_routed_parts();
     br_mpe_rest();
     br_mpe_part = (uint8_t)zone;
 }
 
-static void br_midi(uint8_t status, uint8_t d1, uint8_t d2);
-/* The sender is gone (Active Sensing lost, midi_sensing.h): every note held from MIDI is let go, as if its key
- * came up (with its release, through HOLD and the arpeggiator as usual), and no note-off is owed any more. */
-static void br_midi_release_all(void)
+/* Drain channel-mode and jack releases before the next packet. Send one note at
+ * a time through the normal guarded path, with room for every destination. The
+ * arpeggiator and the balancer then see exactly the same offs as from the keys. */
+static void br_midi_release(uint8_t owner, uint8_t mask)
 {
-    for (uint32_t i = 0u; i < BR_MIDI_ROUTE_NOTES; ++i) {
-        br_midi_route_note_t *e = &br_midi_routes.note[i];
-        if (!e->channel) continue;
-        e->stale = 0u;
-        if (e->targets) br_midi((uint8_t)(0x80u | (e->channel - 1u)), e->note, 0u);
-    }
-    br_midi_route_forget_all(&br_midi_routes);
+    br_midi_routes.release_match = owner & mask;
+    br_midi_routes.release_mask = mask;
+    br_midi_routes.release_cursor = BR_MIDI_ROUTE_NOTES;
 }
-/* Knobs of a track's other pages and of the shared effects over MIDI CC, as the knob sets them (0..127 each):
- *   77 FILTER (the track's), 92 DRIVE send, 93 MODULATION send, 94 DELAY send, 91 REVERB send;
- *   102 LFO 1 RATE, 103 LFO 1 DEPTH, 104 LFO 2 RATE, 105 LFO 2 DEPTH (a rate CC sets the free rate and ends the
- *   LFO's tempo sync, as the knob does below its synced divisions);
- *   106 GLOBAL FILTER, 107 GLOBAL LFO RATE, 108 GLOBAL LFO DEPTH: shared, on any channel a track or lane uses.
- * A track's knobs go to the tracks on the channel, and to the kit when a drum lane is. 1: the CC was one of these. */
-static uint32_t br_midi_cc_knob(uint32_t cc, uint32_t value, uint32_t targets)
+
+static int br_midi_input(uint8_t *status, uint8_t *d1, uint8_t *d2)
+{
+    br_midi_routes_t *s = &br_midi_routes;
+    if (!br_engine_midi_room()) return 0;
+    if (!s->release_cursor && s->retry_at && (int32_t)(fm1_ms - s->retry_at) >= 0) {
+        s->retry_base = s->retry_at;
+        s->retry_at = 0u;
+        br_midi_release(0u, 0u);
+    }
+    while (s->release_cursor) {
+        br_midi_route_note_t *e = &s->note[--s->release_cursor];
+        if (!e->channel || (e->channel & s->release_mask) != s->release_match ||
+            (!s->release_mask && !br_midi_retry_due(s, e->stale, fm1_ms))) continue;
+        e->stale = BR_MIDI_NEW;
+        *status = 0x80u | ((e->channel - 1u) & 15u);
+        *d1 = e->note | (e->channel & BR_MIDI_JACK_BIT);
+        *d2 = 0u;
+        return 1;
+    }
+    return midi_get(status, d1, d2);
+}
+
+/* A track's knobs go to the tracks on the channel, including the kit if a
+ * lane listens. HOME sends TIMBRE 74, HARMONICS 75, MORPH 71, OSC MIX / GATE
+ * 76 and LEVEL 7. The kit's level addresses only the matching lanes. */
+static void br_midi_cc_knob(uint32_t cc, uint32_t value, uint32_t targets)
 {
     uint32_t parts = (targets & 7u) | ((targets & BR_MIDI_DRUM_BITS) ? 1u << BR_DRUM_PART : 0u);
-    if (cc == 106u || cc == 107u || cc == 108u) {
-        if (!parts) return 1u;
+    if (!parts) return;
+    if (cc >= 106u && cc <= 108u) {
         br_master.revision++;
         if (cc == 106u) br_master.fx.filter = value;
         else if (cc == 107u) { br_global_lfo_sync_div = 0u; br_master.global_lfo.rate = value; }
         else br_master.global_lfo.depth = value;
         RING_PUBLISH(); br_master.revision++;
-        return 1u;
+        return;
     }
-    if (cc != 77u && (cc < 91u || cc > 94u) && (cc < 102u || cc > 105u)) return 0u;
+    if (cc != 7u && cc != 71u && (cc < 74u || cc > 77u) &&
+        (cc < 91u || cc > 94u) && (cc < 102u || cc > 105u)) return;
     for (uint32_t p = 0u; p < BR_PARTS; ++p) if (parts & (1u << p)) {
         br_part_t *t = &br_part[p];
         t->revision++;
-        if (cc == 77u) t->sound.filter = value;
+        if (cc == 7u) {
+            if (p != BR_DRUM_PART) t->sound.level = value;
+            else for (uint32_t lane = 0u; lane < BR_DRUM_LANES; ++lane)
+                if (targets & (1u << (lane + BR_SYNTH_PARTS))) t->lane_level[lane] = value;
+        } else if (cc == 71u) t->sound.color = value;
+        else if (cc == 74u) t->sound.timbre = value;
+        else if (cc == 75u) t->sound.plaits_harmonics = value;
+        else if (cc == 76u) {
+            if (p == BR_DRUM_PART) t->sound.gate = value >= 127u ? BR_GATE_OPEN : value;
+            else t->sound.plaits_aux = value;
+        } else if (cc == 77u) t->sound.filter = value;
         else if (cc == 91u) t->sound.reverb = value;
         else if (cc == 92u) t->sound.drive = value;
         else if (cc == 93u) t->fx.mod_mix = value;
@@ -4439,7 +4812,6 @@ static uint32_t br_midi_cc_knob(uint32_t cc, uint32_t value, uint32_t targets)
         }
         RING_PUBLISH(); t->revision++;
     }
-    return 1u;
 }
 
 static void br_midi(uint8_t status, uint8_t d1, uint8_t d2)
@@ -4463,26 +4835,35 @@ static void br_midi(uint8_t status, uint8_t d1, uint8_t d2)
         if (br_midi_clock_enabled && !br_midi_clock_hand) br_engine_midi_transport(status);
         return;
     }
+#if BR_CAP_DIN_MIDI
+    if (status == BR_MIDI_JACK_LOST) br_midi_release(BR_MIDI_JACK_BIT, BR_MIDI_JACK_BIT);
+#endif
     if (status >= 0xF0u) return;
+    uint8_t owner = (uint8_t)channel;
+#if BR_CAP_DIN_MIDI
+    owner |= d1 & BR_MIDI_JACK_BIT;
+    d1 &= 127u;
+#endif
     /* MPE: every channel plays the zone's track and nothing else (midi_mpe.h). */
     uint32_t mpe = br_mpe_part <= BR_SYNTH_PARTS ? br_mpe_part : 0u;
-    uint8_t mpe_channels[7] = {0u, 0u, 0u, 0u, 0u, 0u, 0u};
-    const volatile uint8_t *channels = br_midi_channels;
-    if (mpe) { mpe_channels[mpe - 1u] = (uint8_t)channel; channels = mpe_channels; }
-    if (cmd == 0x90u && d2) {
-        /* A note-on for a note that still sounds from an earlier strike (two sources on one channel, or a
+    br_midi_route_note_t *entry = 0;
+    uint32_t attack = cmd == 0x90u && d2;
+    if (cmd == 0x80u || (cmd == 0x90u && !d2))
+        targets = br_midi_route_off(&br_midi_routes, owner, d1, fm1_ms);
+    else targets = mpe ? (uint8_t)(1u << (mpe - 1u)) : br_midi_route_targets(br_midi_channels, channel);
+    if (attack) {
+        /* A note-on for a note that still sounds from an earlier strike (a repeated note on one input, or a
          * note-off that never came): that strike's voice ends here, so the engine holds the note once and
          * the next note-off ends it. A strike that went to the arpeggiator has no voice of its own. */
-        uint8_t earlier = br_midi_route_held(&br_midi_routes, (uint8_t)channel, d1);
+        uint8_t earlier;
+        entry = br_midi_route_start(&br_midi_routes, owner, d1, targets, &earlier);
+        if (!entry) return;
         if (!(earlier & BR_MIDI_ARP_BIT))
             for (uint32_t p = 0u; p < BR_SYNTH_PARTS; ++p) if (earlier & (1u << p)) {
-                br_record_note_midi_off(p, d1);
+                br_record_note_midi_off(p, d1, owner);
                 BR_POLY_NOTE_OFF(p, d1, 256u + channel * 128u + d1);
             }
-        targets = br_midi_route_on(&br_midi_routes, channels, channel, d1);
     }
-    else if (cmd == 0x80u || cmd == 0x90u) targets = br_midi_route_off(&br_midi_routes, channel, d1);
-    else targets = br_midi_route_targets(channels, channel);
     if (cmd == 0xE0u) {                                  /* pitch bend: no redraw, nothing on screen moves */
         uint32_t value = (uint32_t)d1 | (uint32_t)d2 << 7;
         if (mpe && channel != 1u) br_mpe_bend_q7[channel] = (int16_t)br_mpe_member_bend_q7(value);
@@ -4493,29 +4874,27 @@ static void br_midi(uint8_t status, uint8_t d1, uint8_t d2)
     if (mpe && channel != 1u && cmd == 0xD0u) { br_mpe_pressure[channel] = d1 & 127u; return; }
     if (mpe && channel != 1u && cmd == 0xB0u && d1 == 74u) { br_mpe_slide[channel] = d2 & 127u; return; }
     if (cmd == 0x90u || cmd == 0x80u) {
+        uint32_t mark_arp = 0u;
         for (uint32_t i = 0u; i < 7u; ++i) if (targets & (1u << i)) {
             uint32_t p = i < BR_SYNTH_PARTS ? i : BR_DRUM_PART;
             uint32_t note = i < BR_SYNTH_PARTS ? d1 : br_drum_lane_note(i - BR_SYNTH_PARTS);
             if (p == BR_DRUM_PART && !br_is_kit(br_part[p].sound.preset)) continue;
-            if (cmd == 0x90u && d2 && br_arp_on && p < BR_SYNTH_PARTS && !br_is_kit(br_part[p].sound.preset)) {
-                br_midi_route_note_t *e = br_midi_route_find(&br_midi_routes, (uint8_t)channel, d1);
-                /* As on the keys: a latched set is replaced by the first note of a new gesture. */
+            if (attack && br_arp_on && p < BR_SYNTH_PARTS && !br_is_kit(br_part[p].sound.preset)) {
                 br_arp_add(p, note, br_arp_latched(p) && !br_keys_held(p, 1u));
-                if (e) e->targets |= BR_MIDI_ARP_BIT;
-            } else if (cmd == 0x90u && d2) {
+                mark_arp = 1u;
+            } else if (attack) {
                 BR_POLY_NOTE_ON(p, note, d2, 256u + channel * 128u + d1);
                 if (br_recording) (void)br_record_note_begin(p, note, d2, p == BR_DRUM_PART,
-                                                             p == BR_DRUM_PART ? i - BR_SYNTH_PARTS : 0u, 1u);
+                                                             p == BR_DRUM_PART ? i - BR_SYNTH_PARTS : 0u, owner);
             } else if ((targets & BR_MIDI_ARP_BIT) && p < BR_SYNTH_PARTS) {
-                uint32_t k, key = 0u;          /* stays if latched, or if a key or MIDI still holds it */
-                for (k = 0u; k < BR_PLAY_KEYS; ++k)
-                    key |= br_ui.held_arp[k] && br_ui.held_part[k] == p && br_ui.held_note[k] == note + 1u;
-                if (!br_arp_latched(p) && !key && !br_midi_arp_held(p, note)) br_arp_remove(p, note);
+                if (!br_arp_latched(p)) br_arp_remove(p, note, BR_ARP_ALL_OWNERS);
             } else {
-                br_record_note_midi_off(p, note);
+                br_record_note_midi_off(p, note, owner);
                 BR_POLY_NOTE_OFF(p, note, 256u + channel * 128u + d1);
             }
         }
+        /* Mark only after every destination saw the same pre-gesture key state. */
+        if (mark_arp) entry->targets |= BR_MIDI_ARP_BIT;
     } else if (cmd == 0xC0u && d1 < BR_PRESET_COUNT) {
         for (uint32_t p = 0u; p < BR_PARTS; ++p) {
             uint32_t selected = p == BR_DRUM_PART ? (targets & BR_MIDI_DRUM_BITS) : (targets & (1u << p));
@@ -4525,39 +4904,9 @@ static void br_midi(uint8_t status, uint8_t d1, uint8_t d2)
         }
     } else if (cmd == 0xB0u) {
         if (d1 == 123u || d1 == 120u) {
-            uint32_t parts = (targets & 7u) | ((targets & BR_MIDI_DRUM_BITS) ? 8u : 0u);
-            for (uint32_t p = 0u; p < BR_SYNTH_PARTS; ++p)
-                if (parts & (1u << p)) br_arp_publish(p, 0, 0u);
-            br_midi_route_invalidate(&br_midi_routes, (uint8_t)parts);
-            br_midi_route_forget_channel(&br_midi_routes, (uint8_t)channel);
-            for (uint32_t p = 0u; p < BR_PARTS; ++p) if (parts & (1u << p)) {
-                br_engine_part_off(p); br_record_note_cancel_part(p, 1u);
-            }
-        } else if (br_midi_cc_knob(d1, d2, targets)) {
-        } else if (d1 == 74u || d1 == 71u || d1 == 7u || d1 == 75u || d1 == 76u) {
-            /* The HOME knobs: CC 74 TIMBRE, 75 HARMONICS, 71 MORPH, 76 the fourth (a synth track's OSC MIX, the
-             * kit's GATE, where 127 is OPEN); CC 7 the level (a drum lane's, on that lane's channel). */
-            for (uint32_t p = 0u; p < BR_SYNTH_PARTS; ++p) if (targets & (1u << p)) {
-                br_part[p].revision++;
-                if (d1 == 74u) br_part[p].sound.timbre = d2;
-                else if (d1 == 71u) br_part[p].sound.color = d2;
-                else if (d1 == 75u) br_part[p].sound.plaits_harmonics = d2;
-                else if (d1 == 76u) br_part[p].sound.plaits_aux = d2;
-                else br_part[p].sound.level = d2;
-                RING_PUBLISH(); br_part[p].revision++;
-            }
-            if (targets & BR_MIDI_DRUM_BITS) {
-                br_part[BR_DRUM_PART].revision++;
-                if (d1 == 7u) {
-                    for (uint32_t lane = 0u; lane < BR_DRUM_LANES; ++lane)
-                        if (targets & (1u << (lane + BR_SYNTH_PARTS))) br_part[BR_DRUM_PART].lane_level[lane] = d2;
-                } else if (d1 == 74u) br_part[BR_DRUM_PART].sound.timbre = d2;
-                else if (d1 == 75u) br_part[BR_DRUM_PART].sound.plaits_harmonics = d2;
-                else if (d1 == 76u) br_part[BR_DRUM_PART].sound.gate = d2 >= 127u ? BR_GATE_OPEN : d2;
-                else br_part[BR_DRUM_PART].sound.color = d2;
-                RING_PUBLISH(); br_part[BR_DRUM_PART].revision++;
-            }
-        }
+            /* An MPE master ends all members of this input, a member only its own. */
+            br_midi_release(owner, mpe && channel == 1u ? BR_MIDI_JACK_BIT : 255u);
+        } else br_midi_cc_knob(d1, d2, targets);
     }
     br_ui.redraw = 1;
 }
@@ -4575,7 +4924,7 @@ static void br_leds_mode(uint32_t save_mode)
     if (punch_active != punch_previous) { punch_previous = punch_active; punch_started = fm1_ms; }
     uint32_t punch_phase = ((fm1_ms - punch_started) / 100u) % 3u;
     uint32_t k, kit = br_is_kit(br_part[br_ui.part].sound.preset);
-    uint32_t grid = (br_ui.page == BR_PAGE_SEQ && !br_ui.screen[BR_PAGE_SEQ]) || br_retrig_page();
+    uint32_t grid = (br_ui.page == BR_PAGE_SEQ && !br_ui.screen[BR_PAGE_SEQ]) || br_retrig_page() || br_plock_keys();
     br_clamp_ui_lane();
     for (k = 0; k < 14u; k++) {
         uint32_t page_button = button[br_ui.page];
@@ -4584,9 +4933,9 @@ static void br_leds_mode(uint32_t save_mode)
         if (br_ui.page == BR_PAGE_ROUTE) page_button = br_ui.screen[BR_PAGE_ROUTE] < 2u ? (uint32_t)BTN_LFO : 0xffu;
 #endif
         fm1_led_level_t level = k == page_button ? FM1_LED_BRIGHT : FM1_LED_DIM;
-        if ((k == BTN_OCT_DOWN || k == BTN_OCT_UP) &&
-            ((br_ui.page == BR_PAGE_MIX && !br_ui.screen[BR_PAGE_MIX]) || br_gate_page())) level = FM1_LED_BRIGHT;
-        else if ((k == BTN_OCT_DOWN || k == BTN_OCT_UP) && grid) {
+        uint32_t oct = k == BTN_OCT_DOWN || k == BTN_OCT_UP;
+        if (oct && ((br_ui.page == BR_PAGE_MIX && !br_ui.screen[BR_PAGE_MIX]) || br_gate_page())) level = FM1_LED_BRIGHT;
+        else if (oct && grid) {
             if (br_step_press_pending()) {
                 uint32_t part = br_ui.step_press_part;
                 uint32_t lane = br_ui.step_press_kit ? br_ui.step_press_lane : 0u;
@@ -4596,13 +4945,11 @@ static void br_leds_mode(uint32_t save_mode)
             } else level = br_part[br_ui.part].length > BR_BANK_STEPS ?
                 FM1_LED_BRIGHT : FM1_LED_OFF;
         }
-        else if ((k == BTN_OCT_DOWN || k == BTN_OCT_UP) &&
-                 br_ui.page == BR_PAGE_SEQ && br_ui.screen[BR_PAGE_SEQ]) level = FM1_LED_OFF;
+        else if (oct && ((br_ui.page == BR_PAGE_SEQ && br_ui.screen[BR_PAGE_SEQ]) ||
 #ifdef BR_PATTERN_SONG
-        else if ((k == BTN_OCT_DOWN || k == BTN_OCT_UP) && br_ui.page == BR_PAGE_PS)
-            level = FM1_LED_OFF;
+                         br_ui.page == BR_PAGE_PS ||
 #endif
-        else if ((k == BTN_OCT_DOWN || k == BTN_OCT_UP) && !br_page_plays_keys()) level = FM1_LED_OFF;
+                         !br_page_plays_keys())) level = FM1_LED_OFF;
         else if (k == BTN_PLAY) level = br_playing ? FM1_LED_MID : br_count_in ? FM1_LED_DIM : FM1_LED_OFF;
         else if (k == BTN_REC) level = br_recording ? FM1_LED_BRIGHT : FM1_LED_DIM;
         else if (k == BTN_SAVE) {
@@ -4611,17 +4958,17 @@ static void br_leds_mode(uint32_t save_mode)
             if (es_frozen_pending) level = FM1_LED_BRIGHT;
 #endif
         }
-        else if (!kit && k == BTN_OCT_UP && br_ui.octave > 0) level = FM1_LED_BRIGHT;
-        else if (!kit && k == BTN_OCT_DOWN && br_ui.octave < 0) level = FM1_LED_BRIGHT;
-        else if (!kit && k == BTN_OCT_DOWN && br_ui.octave == 2) level = FM1_LED_OFF;
-        else if (!kit && k == BTN_OCT_UP && br_ui.octave == -2) level = FM1_LED_OFF;
+        else if (!kit && oct) {   /* lit in the direction of the shift; the far button dark at the end of the range */
+            int32_t shift = k == BTN_OCT_UP ? br_ui.octave : -br_ui.octave;
+            if (shift > 0) level = FM1_LED_BRIGHT;
+            else if (shift == -2) level = FM1_LED_OFF;
+        }
 #if BR_PRODUCT_SMK37
         if (k == BTN_EDIT && br_smk_chord_on) level = FM1_LED_BRIGHT;     /* CHORD is lit while Chord mode is on */
 #endif
         if (save_mode) {
             if (k == BTN_SAVE) level = FM1_LED_BRIGHT;
-            else if (k == BTN_OCT_UP) level = FM1_LED_OFF;
-            else if (k == BTN_HOME) level = FM1_LED_OFF;
+            else if (k == BTN_OCT_UP || k == BTN_HOME) level = FM1_LED_OFF;
             else if (k == BTN_OCT_DOWN) level = save_mode == 1u ? FM1_LED_OFF : FM1_LED_BRIGHT;
         }
         if (!save_mode && ((k == BTN_ARP && br_arp_on && br_ui.part != BR_DRUM_PART) || (k == BR_HOLD_BUTTON && br_hold_on)))
@@ -4672,10 +5019,11 @@ static void br_leds_mode(uint32_t save_mode)
                 uint32_t active = place < br_part[br_ui.part].length && (kit ?
                     ((BR_STEP_HIT(br_part[br_ui.part].step[place]) >> br_ui.lane) & 1u) :
                     (br_part[br_ui.part].step[place] & BR_STEP_ON) != 0u);
-                /* Step grid: on BRIGHT, beat starts (1 5 9 13) MID, other steps DIM, past the length OFF. */
+                /* Step grid: on BRIGHT, steps with parameter locks HALF, beat starts (1 5 9 13) MID, other steps
+                 * DIM, past the length OFF. */
                 level = active ? (retrig ? FM1_LED_MID : FM1_LED_BRIGHT) :
                     retrig || place >= br_part[br_ui.part].length ? FM1_LED_OFF :
-                    place & 3u ? FM1_LED_DIM : FM1_LED_MID;
+                    br_plock_apply(BR_PLOCK_LIVE, BR_PLOCK_KEY(br_ui.part, place), 0) ? FM1_LED_HALF : place & 3u ? FM1_LED_DIM : FM1_LED_MID;
                 if (retrig && active && ((br_retrig_editing() && place == br_ui.retrig_step) ||
                     (br_playing && place == br_step_pos[br_ui.part]))) level = FM1_LED_BRIGHT;
             }
@@ -4772,7 +5120,7 @@ static uint32_t br_pitch_depth_control(uint32_t k)
     if (br_sound_mod_page()) return 0u;
     if (br_ui.page == BR_PAGE_LFO && k == 3u && br_ui.screen[BR_PAGE_LFO] < BR_LFOS)
         return m->lfo[br_ui.screen[BR_PAGE_LFO]].target == BR_TARGET_PITCH;
-    return br_ui.page == BR_PAGE_ROUTE && k == 2u && !br_gate_page() &&
+    return br_ui.page == BR_PAGE_ROUTE && k == 2u && !br_kit_page() &&
            br_part[br_ui.part].mod.route[BR_ROUTES + br_patch_slot()].target == BR_TARGET_PITCH;
 }
 /* LFO rate (Hz Q20, the engine's own value): seconds per cycle below 0.1 Hz,
@@ -4901,9 +5249,21 @@ static void br_step_length_text(char *text, uint32_t length)
 }
 
 static int br_widget_is(const char *a, const char *b);
+/* The FX readout and the moving orbit use the same 44.1 kHz phase step. */
+static __attribute__((noinline)) uint32_t br_mod_rate_hz_q20(uint32_t rate)
+{
+    return (uint32_t)((uint64_t)br_mod_rate_inc(rate) * 11025u >> 10);
+}
+/* "+2" "0" "-3" */
+static void br_signed_text(char *text, int32_t value)
+{
+    text[0] = value > 0 ? '+' : 0; text[1] = 0;
+    br_number(text + (value > 0), value);
+}
 static void br_control_text(uint32_t k, br_control_t *c, char *text)
 {
     uint32_t page = br_ui.screen[br_ui.page];
+    if (br_shape_page() && k) { br_signed_text(text, c->value); return; }
     uint32_t kit = br_seq_step_edit() ? br_ui.step_press_kit : br_is_kit(br_part[br_ui.part].sound.preset);
 #if BR_PRODUCT_SMK37
     if (br_smk_chord_page() && !k) {           /* VOICING: "+2" "0" "-3" */
@@ -4949,9 +5309,6 @@ static void br_control_text(uint32_t k, br_control_t *c, char *text)
     } else if (br_ui.page == BR_PAGE_HOME && !page && kit && k == 3u) {
         if (c->value >= (int32_t)BR_GATE_OPEN) br_text_copy(text, "OPEN", 24);
         else br_time_text(text, br_gate_samples((uint32_t)c->value));
-    } else if (br_ui.page == BR_PAGE_HOME && !page && kit && !k &&
-               (br_part[br_ui.part].sound.preset == BR_KIT_808 || br_part[br_ui.part].sound.preset == BR_KIT_909)) {
-        br_number(text, c->value); br_text_append(text, " ST", 24);
     } else if (br_gate_page() && (k == 1u || k == 2u)) {
         if (k == 1u) {
             br_number(text, (c->value * 100 + 63) / 127); br_text_append(text, "%", 24);
@@ -5025,7 +5382,7 @@ static void br_control_text(uint32_t k, br_control_t *c, char *text)
     else if (k == 1u && ((br_ui.page == BR_PAGE_LFO && !br_sound_mod_page()) ||
                          (br_ui.page == BR_PAGE_FX && page == BR_FX_MOD)))   /* LFO RATE, MOD RATE: Hz Q20 */
         br_rate_text(text, br_ui.page == BR_PAGE_LFO ? br_lfo_rate_hz_q20((uint32_t)c->value << 8) :
-                     (uint32_t)((uint64_t)br_mod_rate_inc((uint32_t)c->value) * 11025u >> 10));
+                     br_mod_rate_hz_q20((uint32_t)c->value));
     else if (br_ui.page == BR_PAGE_FX && page == BR_FX_MOD && k == 2u &&   /* CHORUS / VIBRATO DEPTH: cents */
              (br_part[br_ui.part].fx.mod_engine == BR_MOD_CHORUS || br_part[br_ui.part].fx.mod_engine == BR_MOD_VIBRATO)) {
         br_number(text, (int32_t)br_mod_depth_cents(br_part[br_ui.part].fx.mod_engine, (uint32_t)c->value,
@@ -5065,7 +5422,7 @@ static uint32_t br_target_control_id(uint32_t k)
     uint32_t page = br_ui.screen[br_ui.page];
     if (br_ui.page == BR_PAGE_LFO && k == 2u && page < BR_LFOS) return m->lfo[page].target;
     if (br_ui.page == BR_PAGE_ENV && page == 2u && k == 1u) return m->target;   /* ENV/SETUP TARGET (D36) */
-    if (br_ui.page == BR_PAGE_ROUTE && k == 1u && !br_gate_page() && !br_sound_mod_page())
+    if (br_ui.page == BR_PAGE_ROUTE && k == 1u && !br_kit_page() && !br_sound_mod_page())
         return br_part[br_ui.part].mod.route[BR_ROUTES + br_patch_slot()].target;
     return BR_TARGET_COUNT;
 }
@@ -5073,7 +5430,7 @@ static uint32_t br_target_control_id(uint32_t k)
 /* Patch sources use the same artwork as the controls that produce them. */
 static uint32_t br_source_control_id(uint32_t k)
 {
-    if (br_ui.page != BR_PAGE_ROUTE || k != 0u || br_gate_page() || br_sound_mod_page())
+    if (br_ui.page != BR_PAGE_ROUTE || k != 0u || br_kit_page() || br_sound_mod_page())
         return BR_SOURCE_COUNT;
     uint32_t source = br_part[br_ui.part].mod.route[BR_ROUTES + br_patch_slot()].source;
     return br_source_ui_value(br_source_ui_ordinal(source));
@@ -5235,7 +5592,6 @@ static uint32_t br_control_widget(uint32_t k, const br_control_t *c)
     }
     if (br_ui.page == BR_PAGE_MIX && page == 3u) return BR_WIDGET_TRACK_PAN;
     if (br_ui.page == BR_PAGE_MIX && page == 4u && !k) return BR_WIDGET_COMP_SOURCE;
-    if (br_ui.page == BR_PAGE_MIX && page == 9u) return k > 1u ? BR_WIDGET_PATCH_OFF : BR_WIDGET_CHOICE;
     if (br_ui.page == BR_PAGE_MIX && (page == 7u || page == 8u))
         return page == 7u && k == 3u ? BR_WIDGET_CHOICE : BR_WIDGET_MIDI_CHANNEL;
     if (br_widget_is(c->label, "BPM") || br_widget_is(c->label, "MIDI BPM")) return BR_WIDGET_BPM;
@@ -5331,7 +5687,7 @@ static uint32_t br_widget_marked(uint32_t kind)
         kind == BR_WIDGET_BPM;
 }
 
-static uint32_t br_widget_phase(uint32_t kind)
+static __attribute__((noinline)) uint32_t br_widget_phase(uint32_t kind)
 {
     /* Motion lives in the display loop; silent controls settle to a stable
      * picture. Eight updates per second limit LCD traffic while playing. */
@@ -5345,11 +5701,15 @@ static uint32_t br_widget_phase(uint32_t kind)
          * fast, to 2.5 turns a second at 10 Hz, so that ten pictures a second still read as forward motion.
          * The phase moves once per 100 ms tick, which keeps the screen traffic as before. */
         static uint32_t tick, turn_q20;
-        uint32_t now = fm1_ms / 100u, hz_q20 = (uint32_t)((uint64_t)br_mod_rate_inc(br_part[br_ui.part].fx.mod_rate) * 11025u >> 10);
-        uint32_t ticks = now - tick;
-        if (hz_q20 > (1u << 20)) hz_q20 = (1u << 20) + (hz_q20 - (1u << 20)) / 6u;
-        if (ticks > 10u) ticks = 1u;                                    /* the page was away: no jump */
-        tick = now; turn_q20 += hz_q20 / 10u * ticks;
+        uint32_t now = fm1_ms / 100u, ticks = now - tick;
+        tick = now;
+        if (!br_playing && br_quiet_part[br_ui.part]) turn_q20 = 0u;
+        else if (ticks) {
+            uint32_t hz_q20 = br_mod_rate_hz_q20(br_part[br_ui.part].fx.mod_rate);
+            if (hz_q20 > (1u << 20)) hz_q20 = (1u << 20) + (hz_q20 - (1u << 20)) / 6u;
+            if (ticks > 10u) ticks = 1u;                               /* the page was away: no jump */
+            turn_q20 += hz_q20 / 10u * ticks;
+        }
         return (turn_q20 >> 13) & 127u;                                 /* 128 phase steps a turn */
     }
     return (fm1_ms / 100u) & 127u;
@@ -5411,20 +5771,11 @@ static uint32_t br_active_knob(void)
         fm1_ms - br_ui.edit_time < 1200u ? br_ui.edit_key - key : 4u;
 }
 
-/* On FM-1 only the control pictures and curves use the pixel grid. Labels
- * share the HD surface beneath them, including a selected mixer strip. */
-#define BR_PIXEL_BADGES (BR_PIXEL_ICONS && !BR_PRODUCT_FM1)
-
 /* HD chrome surfaces. Every caller draws onto a freshly cleared canvas, so
  * anti-aliased edges are blended exactly once per redraw and per strip. */
 /* Raised chip: lighter top, darker bottom, bright top line, dark base line. */
 static void hdc_chip(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint16_t face)
 {
-#if BR_PIXEL_BADGES
-    (void)r;
-    px_badge(x, y, w, h, face, 1, h >= 14 ? 2 : 1);
-    return;
-#endif
     hd__rrect(x, y, w, h, r, hd_lighten(face, 40u), hd_darken(face, 44u),
               hd_lighten(face, 120u), hd_darken(face, 120u), 0);
 }
@@ -5433,7 +5784,7 @@ static void hdc_chip(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint
 static void hdc_gloss(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint16_t face)
 {
     hdc_chip(x, y, w, h, r, face);
-#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+#if BR_PIXEL_ICONS
     /* An inset glint fades into the face before the midpoint. Its rounded
      * corners stay inside the rim even on the shorter LFO and patch chips. */
     hd_rrect_grad(x + 2, y + 1, w - 4, h / 2 - 1, r - 2, hd_lighten(face, 138u), face);
@@ -5474,11 +5825,7 @@ static void hdp_path(const int32_t *px, const int32_t *py, uint32_t n, uint32_t 
  * blend with the selected strip, the header tint or the black canvas. */
 static void hdp_badge(int32_t x, int32_t y, int32_t w, uint16_t color, const char *text)
 {
-#if BR_PIXEL_BADGES
-    px_badge(x, y, w, 20, color, 2, 1);
-#else
     hdc_gloss(x, y, w, 20, 5, color);
-#endif
     hdp_badge_text(x, w, y + 3, text);
 }
 /* A small globe in dark line work (q8 centre on a pixel centre, radius a
@@ -5505,14 +5852,7 @@ static void br_draw_knob_badge(uint32_t k, int32_t center, int32_t y, uint32_t a
     int32_t width = br_widget_text_width(labels[k]) + 12;
     int32_t x = center - width / 2;
     if (active) hdc_chip(x, y, width, 11, 5, BR_ACC);
-#if BR_PIXEL_BADGES
-    else {
-        static const uint16_t tone[5] = {RGB(56, 64, 68), RGB(34, 40, 44), RGB(24, 29, 32), RGB(16, 20, 22), RGB(8, 10, 12)};
-        px_badge_tones(x, y, width, 11, 1, 1, tone);
-    }
-#else
     else hd__rrect(x, y, width, 11, 5, RGB(34, 40, 44), RGB(14, 18, 20), RGB(56, 64, 68), RGB(8, 10, 12), 0);
-#endif
     br_widget_text(x + 6, y + 2, labels[k], active ? C_BLACK : RGB(168, 177, 180));
 }
 
@@ -5569,9 +5909,7 @@ static uint32_t br_control_route_badges(uint32_t k)
         if (br_home_filter_page())
             target = k == 0u ? BR_TARGET_FILTER : k == 1u ? BR_TARGET_RESONANCE : BR_TARGET_OFF;
         else if (!page) {
-            if (kit && (preset == BR_KIT_808 || preset == BR_KIT_909))
-                target = !k ? BR_TARGET_PITCH : BR_TARGET_OFF;
-            else if (!k) target = BR_TARGET_TIMBRE;
+            if (!k) target = BR_TARGET_TIMBRE;
             else if (br_is_plaits(preset) || preset == BR_KIT_PLAITS)
                 target = k == 1u ? BR_TARGET_HARMONICS : k == 2u ? BR_TARGET_COLOR :
                     k == 3u && !kit ? BR_TARGET_OUTPUT : BR_TARGET_OFF;
@@ -5681,31 +6019,17 @@ static void br_draw_route_badges(int32_t center, int32_t y, uint32_t bits, uint3
 /* An unused knob has an icon slot, but no knob badge or value. */
 static void br_draw_empty_param(int32_t x, int32_t y, int32_t size)
 {
-#if BR_PIXEL_BADGES
-    /* The 1.0a empty slot: a dotted box and a cross, in cells. */
-    for (int32_t at = 0; at < size; at += 4) {
-        pa_dot(x + at, y, BR_LINE);
-        pa_dot(x + at, y + size - 2, BR_LINE);
-        pa_dot(x, y + at, BR_LINE);
-        pa_dot(x + size - 2, y + at, BR_LINE);
-    }
-    for (int32_t at = -6; at <= 6; at += 2) {
-        pa_dot(x + size / 2 - 1 + at, y + size / 2 - 1 + at, BR_DIM);
-        pa_dot(x + size / 2 - 1 + at, y + size / 2 - 1 - at, BR_DIM);
-    }
-#else
     /* A quiet rounded outline and a thin cross centred where the cells' was. */
     int32_t cx = (x + size / 2) * 256, cy = (y + size / 2) * 256;
     hd_rrect_frame(x, y, size, size, size / 6, BR_LINE);
     hd_line_q8(cx - 1536, cy - 1536, cx + 1536, cy + 1536, 320u, RGB(96, 104, 108));
     hd_line_q8(cx - 1536, cy + 1536, cx + 1536, cy - 1536, 320u, RGB(96, 104, 108));
-#endif
 }
 
 /* The knob badge, the picture, then the value, label and route badges.
  * Short bands at each end of the FM-1 picture keep a change in the
  * outermost glow from sending ten full rows over the LCD link. */
-#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+#if BR_PIXEL_ICONS
 static const uint8_t br_card_band[] = {0, 12, 18, 23, 33, 42, 52, 62, 68, 72, 86, 103, 134};
 #else
 static const uint8_t br_card_band[] = {0, 12, 22, 32, 42, 52, 62, 72, 86, 103, 134};
@@ -5723,7 +6047,7 @@ static uint32_t br_band_crc[4u * BR_CARD_BANDS];
 typedef struct { uint32_t hash; uint8_t phase, mark[HD_MARKS][4], dirty[BR_DIRTY][4]; } br_anim_t;
 static br_anim_t br_anim[6];
 static void (*br_art)(void);
-#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+#if BR_PIXEL_ICONS
 static void br_card_marks(void);
 #endif
 /* Owe box b: merged into an owed box it touches, else in a free slot, else merged into the last one. */
@@ -5752,7 +6076,7 @@ static void br_anim_marks(uint8_t box[HD_MARKS][4], int32_t w, int32_t h)
     for (i = 0; i < HD_MARKS; ++i) {
         int32_t *m = hd_mark.b[i];
         box[i][0] = 0xffu;
-#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+#if BR_PIXEL_ICONS
         /* Restore the four LCD pixels beyond both positions of the
          * moving edge. Keep the box inside the 60 x 60 picture. */
         if (br_art == br_card_marks && m[0] <= m[2] && m[1] <= m[3]) {
@@ -5967,7 +6291,7 @@ static void br_card_labels(void)
     if (route_badges && badge_y > max_badge_y) badge_y = max_badge_y;
     br_draw_route_badges(30 + (badge_y + (int32_t)br_badge_count(route_badges) * 10 > 126 ? (br_cc.k == 1u ? -8 : br_cc.k == 2u ? 8 : 0) : 0), badge_y, route_badges, br_ui.part, BR_BACKGROUND);
 }
-#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+#if BR_PIXEL_ICONS
 /* Four physical pixels of light. Dim artwork starts one shade
  * lower and still needs all four steps. Keep the three outer
  * levels in the channel ranges used by the overlap masks below. */
@@ -5985,7 +6309,7 @@ static const uint16_t br_card_hue[BR_LIGHT_CYAN + 1u][BR_BLOOM_RADIUS + 1u] = {
 static void br_card_art(void)
 {
     if (!br_cc.c->label[0]) { br_draw_empty_param(10, 22, 40); return; }
-#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+#if BR_PIXEL_ICONS
     if (br_cc.kind == BR_WIDGET_HARMONICS && cv_h) {
         /* Keep black gaps between the partials. Light the floor only,
          * before the bars draw their own moving reflections over it. */
@@ -6018,7 +6342,7 @@ static void br_card_art(void)
         br_widget_draw(BR_WIDGET_ADSR, 0, BR_PARAM_ICON_Y, 60, 96u, 4u, br_cc.env, 0u);
     else if (br_home_voice_page()) br_voice_icon(br_cc.k, br_cc.c, br_cc.q);
     else br_widget_draw(br_cc.kind, 0, BR_PARAM_ICON_Y, 60, br_cc.q, br_cc.variant, br_cc.env, br_cc.phase);
-#if !BR_PIXEL_ICONS || !BR_PRODUCT_FM1
+#if !BR_PIXEL_ICONS
     int32_t top = -cv_oy;
     if (cv_h && (top < 11 || top + (int32_t)cv_h > 72)) br_card_labels();
 #endif
@@ -6041,7 +6365,7 @@ static void br_card_dots(uint32_t k)
         } else hd_circle_q8((x + 2) * 256, cy, 512, 0, RGB(58, 66, 70));
     }
 }
-#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+#if BR_PIXEL_ICONS
 /* Use the emitting pixel, not the selected track. An LFO target can
  * show a gold send, a blue pan control and a red rate head on track 1.
  * Compare all three channels in the same six-bit range. */
@@ -6210,7 +6534,7 @@ static uint32_t br_draw_control(uint32_t k, const br_control_t *c, uint32_t kind
     int32_t range = c->high - c->low;
     const volatile br_sound_t *s = &br_part[br_ui.part].sound;
     const volatile br_mod_config_t *m = &br_part[br_ui.part].mod;
-#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+#if BR_PIXEL_ICONS
     uint16_t *tile = 0;
     br_art = br_fixed_light(kind) ? br_card_art : br_card_marks;
 #else
@@ -6234,7 +6558,7 @@ static uint32_t br_draw_control(uint32_t k, const br_control_t *c, uint32_t kind
     if (source != BR_SOURCE_COUNT)
         q = source == BR_SOURCE_OFF ? 0u : 96u;
     variant = br_control_widget_variant(k, c, kind);
-#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+#if BR_PIXEL_ICONS
     /* The BIT step moves four times per cycle. A stationary depth bead
      * needs no phase updates. Use the exact phases the picture draws. */
     if (kind == BR_WIDGET_HEAT && variant == BR_HEAT_BIT) phase &= 96u;
@@ -6271,7 +6595,7 @@ static uint32_t br_draw_control(uint32_t k, const br_control_t *c, uint32_t kind
     br_cc.phase = phase; br_cc.route = route_badges; br_cc.label = label_color;
     /* HOME takes the place of an animated card in this column. Retire
      * that card's marks even though the HOME image itself holds still. */
-    if (BR_PIXEL_ICONS && BR_PRODUCT_FM1 && br_ui.page == BR_PAGE_HOME) {
+    if (BR_PIXEL_ICONS && br_ui.page == BR_PAGE_HOME) {
         if (which) br_anim[k].hash = h ^ br_pass.epoch;
         marked = 0u;
     }
@@ -6284,7 +6608,7 @@ bands:
             band = which ? band + 1u : band == 3u ? 0u : band + BR_PICTURE_BANDS + 1u;
             offset = br_card_band[band];
             uint32_t *crc = &br_band_crc[k * BR_CARD_BANDS + band];
-#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+#if BR_PIXEL_ICONS
             if (which) {
                 /* Draw the icon once per pass in the free end of cv_store. Each band still
                  * gets its own input check and checksum. Never keep a tile across a yield. */
@@ -6298,6 +6622,7 @@ bands:
                         !(kind == BR_WIDGET_COMP_SOURCE && variant >= BR_COMP_TRACK_1))
                         br_light_icon(kind);
                 }
+                cv_w = 60u;  /* the previous band may have been trimmed */
                 cv_px = tile + (offset - BR_PARAM_ICON_Y) * 60u;
                 cv_h = br_card_band[band + 1u] - offset;
                 br_crc_blit(k * 60u, BR_PARAM_STANDARD_BODY_Y + offset, crc);
@@ -6306,7 +6631,7 @@ bands:
 #endif
             cv_begin(60, br_card_band[band + 1u] - offset, BR_BACKGROUND);
             cv_oy = -(int32_t)offset;
-#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+#if BR_PIXEL_ICONS
             if (c->label[0]) br_card_labels();
 #else
             br_card_art();
@@ -6342,8 +6667,7 @@ static uint32_t br_hash_text(const char *s)
 
 static const char *br_engine_name(uint32_t preset)
 {
-    if (preset == BR_KIT_808) return "80S";
-    if (preset == BR_KIT_909) return "90S";
+    (void)preset;   /* (the sample kits are retired) */
     return "PLAITS";
 }
 static const char *br_sound_name(uint32_t preset)
@@ -6363,12 +6687,15 @@ static const char *br_header_title(void)
         return screen<5u?titles[screen]:"FX";
     }
     case BR_PAGE_MIX: {
-        static const char *const titles[]={"MIXER","GLOBAL / FILTER","TEMPO","GLOBAL / PAN","COMPRESSOR","COMP TIME","GLOBAL / HEAT"};
+        static const char *const titles[]={
+            "MIXER","GLOBAL / FILTER","TEMPO","GLOBAL / PAN","COMPRESSOR","COMP TIME","GLOBAL / HEAT",
 #if !BR_CAP_DIN_MIDI
-        return screen<7u?titles[screen]:screen==7u?"USB MIDI 1":screen==8u?"USB MIDI 2":screen==9u?"USB OUT":"";
+            "USB MIDI 1","USB MIDI 2"
 #else
-        return screen<7u?titles[screen]:screen==7u?"MIDI 1":screen==8u?"MIDI 2":screen==9u?"USB OUT":"";
+            "MIDI 1","MIDI 2"
 #endif
+        };
+        return screen<sizeof titles/sizeof titles[0]?titles[screen]:"";
     }
     case BR_PAGE_SEQ: return "SEQUENCER";
 #ifdef BR_PATTERN_SONG
@@ -6380,6 +6707,7 @@ static const char *br_header_title(void)
     case BR_PAGE_LFO: return screen == 2u ? "GLOBAL LFO" : screen ? "LFO 2" : "LFO 1";
     case BR_PAGE_ROUTE:
         if(br_gate_page())return "KIT LEVEL";
+        if(br_shape_page())return "KIT SHAPE";
         if(br_sound_mod_page())return "MOD DEPTHS";
         return screen==0u?"PATCH 1":"PATCH 2";
     default: return "";
@@ -6488,11 +6816,7 @@ static void br_track_badge(int32_t x, int32_t y, uint32_t part, uint32_t compact
 static void br_global_badge(int32_t x, int32_t y)
 {
     /* Same footprint as the track badge, with a globe instead of T1..T4. */
-#if BR_PIXEL_BADGES
-    px_badge(x, y, 30, 20, BR_GLOBAL_ACC, 2, 1);
-#else
     hdc_gloss(x, y, 30, 20, 5, BR_GLOBAL_ACC);
-#endif
     hdp_globe(bw_q8(x + 15), bw_q8(y + 10), 7 * 256);
     return;
     br_art_rect(x + 2, y, 26, 20, BR_GLOBAL_ACC);
@@ -6505,11 +6829,14 @@ static void br_global_badge(int32_t x, int32_t y)
                 cv_rect(x + 8 + (int32_t)col * 2, y + 3 + (int32_t)row * 2, 2, 2, C_BLACK);
 }
 
+/* Keep the header animation key and the artwork on identical phase steps.
+ * The TEMPO card has its own compact 16-step encoding. */
+#define BR_ARM_STEP 2u
 static void br_metronome_icon(int32_t x)
 {
     x &= ~1;
     uint32_t phase = br_playing ? br_transport_phase : 64u;
-    int32_t swing = br_playing ? br_metronome_swing(phase & ~7u, br_global_beat) : 0;
+    int32_t swing = br_playing ? br_metronome_swing(phase & ~(BR_ARM_STEP - 1u), br_global_beat) : 0;
     int32_t arm = x + 7 + swing * 5 / 32;
     {   /* Smooth body, plinth and a sub-pixel arm that follows the swing. */
         static const int32_t px[4] = {2, 6, 9, 13}, py[4] = {17, 2, 2, 17};
@@ -6517,7 +6844,17 @@ static void br_metronome_icon(int32_t x)
         uint16_t ink = br_playing ? C_WHITE : BR_DIM;
         int32_t tx = (x + 7) * 256 + 128 + swing * 40, ox = (x + 7) * 256 + 128;
         for (i = 0; i < 4; ++i) { bx[i] = x + px[i]; by[i] = py[i]; }
-        if (cv_h) {                         /* (an empty strip only asks where the arm is: br_anim_marks) */
+        /* Cache the shaded static pixels under the moving arm, before the
+         * arm itself is drawn. Only a complete header chunk can seed it. */
+        static uint16_t plate[20][16], background;
+        static uint8_t valid;
+        int32_t dx = cv_ox - x, dy = -cv_oy;
+        if (cv_h && valid && background == cv_background && dx >= 0 && dy >= 0 &&
+            dx + cv_w <= 16u && dy + cv_h <= 20u) {
+            for (unsigned j = 0; j < cv_h; ++j)
+                memcpy(cv_px + j * cv_w, &plate[dy + j][dx], 2u * cv_w);
+        } else
+        if (cv_h) {                         /* an empty strip only measures the moving arm */
 #if BR_PIXEL_ICONS
             /* Solid one-pixel rows under the antialiased outline. A moving
              * arm shouldn't rasterize a four-sided polygon on every tick. */
@@ -6528,6 +6865,12 @@ static void br_metronome_icon(int32_t x)
             for (i = 0; i < 3; ++i)
                 hd_line_q8(bx[i] * 256 + 128, by[i] * 256 + 128, bx[i + 1] * 256 + 128, by[i + 1] * 256 + 128, 352u, BR_GLOBAL_ACC);
             hd_rrect_grad(x + 1, 16, 14, 4, 1, hd_lighten(BR_GLOBAL_ACC, 60u), hd_darken(BR_GLOBAL_ACC, 60u));
+            if (dx <= 0 && !dy && cv_w >= (uint32_t)(16 - dx) && cv_h >= 20u) {
+                for (unsigned j = 0; j < 20; ++j)
+                    memcpy(plate[j], cv_px + j * cv_w - dx, sizeof plate[j]);
+                background = cv_background;
+                valid = 1u;
+            }
         }
         BW_MARK(hd_line_q8(ox, 14 * 256, tx, 2 * 256, 320u, ink);           /* the arm swings: a mark */
                 hd_circle_q8(ox + (tx - ox) * 3 / 4, 5 * 256, 400, 0, ink));
@@ -6625,6 +6968,17 @@ static void br_draw_shift_cue(int32_t y)
     br_widget_text(x + 27, y + 8, "SHIFT NOTES", C_WHITE);
 }
 
+#if BR_PRODUCT_SMK37
+static void br_draw_chord_entry_cue(int32_t y, uint32_t active)
+{
+    const char *text = active ? "SAVE AND EXIT CHORD ENTRY" : "+ LIT PAD: CHORD ENTRY";
+    int32_t ink = br_widget_text_width("CHORD"), w = ink + 10;
+    int32_t x = (240 - w - 5 - br_widget_text_width(text)) / 2;
+    hdc_key(x, y + 4, w, 16);
+    hdc_key_text(x + 5, y + 8, "CHORD", C_WHITE);
+    br_widget_text(x + w + 5, y + 8, text, C_WHITE);
+}
+#else
 /* The FM-1 Chord Entry key (the top-right black key): a dark pill with a light line down its middle. */
 #define BR_CE_PILL_W 24
 static void br_ce_pill(int32_t x, int32_t y)
@@ -6641,6 +6995,7 @@ static void br_draw_chord_entry_cue(int32_t y, uint32_t active)
     br_ce_pill(x, y + 5);
     br_widget_text(x + BR_CE_PILL_W + 5, y + 8, text, C_WHITE);
 }
+#endif
 
 #if BR_POLY_UI
 static uint32_t br_is_poly_cue(const char *text)
@@ -6877,17 +7232,13 @@ static uint32_t br_seq_pages(void)
     return br_ui.page == BR_PAGE_SEQ && !br_ui.screen[BR_PAGE_SEQ] && br_part[br_ui.part].length > BR_BANK_STEPS;
 }
 /* The sequencer grid's bottom cue alternates every 3 s: SHIFT NOTES (0), the bank paging (when it can page)
- * and, on an FM-1 tonal track, how to start Chord Entry. br_seq_cue_phase is the slot, br_seq_cue_kind what it
+ * and, on a tonal track, how to start Chord Entry. br_seq_cue_phase is the slot, br_seq_cue_kind what it
  * shows (0 SHIFT NOTES, 1 STEP BANK, 2 CHORD ENTRY). */
 #define BR_SEQ_CUE_MS 3000u
 static uint32_t br_seq_cue_chord(void)
 {
-#if BR_PRODUCT_SMK37
-    return 0u;
-#else
     return br_ui.page == BR_PAGE_SEQ && !br_ui.screen[BR_PAGE_SEQ] && br_ui.part < BR_SYNTH_PARTS &&
            !br_is_kit(br_part[br_ui.part].sound.preset) && !br_ui.chord_entry;
-#endif
 }
 static uint32_t br_seq_cue_phase(void)
 {
@@ -6904,10 +7255,10 @@ static uint32_t br_seq_cue_kind(void)
 static const char *br_oct_hint(void)
 {
     uint32_t kit = br_is_kit(br_part[br_ui.part].sound.preset);
-#if !BR_PRODUCT_SMK37
     if (br_ui.chord_entry) return "SAVE AND EXIT CHORD ENTRY";
-#endif
     if (br_retrig_page()) return "HOLD STEP: EDIT";
+    if (br_plock_keys()) return BR_PRODUCT_SMK37 ? "PAD + KNOB: LOCK" : "STEP + KNOB: LOCK";
+    if (br_shape_page()) return BR_PRODUCT_SMK37 ? "K1-K4 SOUND   K5 LANE" : "SELECT: LANE";
     if (br_sound_mod_page()) return "SCALES ALL MODULATION";   /* LFO DEPTHS: what the page is for */
     if (br_ui.page == BR_PAGE_PATTERN && br_ui.part != BR_DRUM_PART)
         return br_arp_on ? "HOLD [ARP] ARP OFF" : "HOLD [ARP] ARP ON";
@@ -7037,6 +7388,20 @@ static void hds_well(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r);
 struct br_env_view {
     uint32_t env[4], focus;
 };
+/* All parameter icons have the same 60-pixel cell. Move the canvas for
+ * the two graphs that share a strip with an icon, so every widget can
+ * compute its geometry at the ordinary card origin. Positions are even
+ * and preserve the two-pixel drawing grid. Restore before drawing bloom. */
+static void br_strip_widget(uint32_t kind, int32_t x, int32_t y, uint32_t q,
+                            uint32_t variant, const uint32_t env[4])
+{
+    int32_t ox = cv_ox, oy = cv_oy;
+    cv_ox -= x;
+    cv_oy += y - BR_PARAM_ICON_Y;
+    br_widget_draw(kind, 0, BR_PARAM_ICON_Y, 60u, q, variant, env, 0u);
+    cv_ox = ox;
+    cv_oy = oy;
+}
 static void br_curve_art(const struct br_env_view *v, uint32_t comp, uint32_t k)
 {
     if (!comp) {
@@ -7047,8 +7412,8 @@ static void br_curve_art(const struct br_env_view *v, uint32_t comp, uint32_t k)
         hd_line(13, 76, 227, 76, RGB(22, 26, 28));
         bw_adsr_graph(9, 48, 222, 56, v->env, v->focus);
     } else if (k == 3u) {
-        br_widget_draw(BR_WIDGET_MIX, 180, 46, 60, v->env[3], BR_BLEND_OSC, 0, 0u);
-#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+        br_strip_widget(BR_WIDGET_MIX, 180, 46, v->env[3], BR_BLEND_OSC, 0);
+#if BR_PIXEL_ICONS
         /* The last two rows are below the icon. */
         br_light_icon(BR_WIDGET_MIX);
 #endif
@@ -7084,49 +7449,62 @@ static void br_curve_art(const struct br_env_view *v, uint32_t comp, uint32_t k)
     }
 }
 
-/* A 60 x 62 column has 15 groups of four pixels across and 16 down.
- * Fold each small tile into both its row and its column. These 31 sums
- * and the epoch fit in the same space as the old 32 large tile sums.
- * Keep the window tight even when the curve's light crosses a tile edge. */
+/* The ENV and compressor graphs occupy the same four 60x62
+ * columns. Each band has independent row and column hashes so
+ * two distant edits need not send the pixels between them. A new layout
+ * always paints the entire column through the normal black-span map. */
 static void br_curve_blit(uint32_t k)
 {
-    static struct { uint32_t row[16], col[15], epoch; } old[4];
-    uint32_t cols[15] = {0};
-    uint32_t x0 = 60u, y0 = 62u, x1 = 0u, y1 = 0u;
+    enum { groups = 4, height = 16 };
+    static struct {
+        uint32_t row[16], col[groups][15], epoch;
+    } old[4];
     uint32_t full = old[k].epoch != br_pass.epoch;
+    uint16_t *base = cv_px;
     old[k].epoch = br_pass.epoch;
-    for (uint32_t y = 0; y < 62u; y += 4u) {
-        uint32_t end = y + 4u > 62u ? 62u : y + 4u, row = 0u;
-        for (uint32_t i = 0; i < 15u; ++i) {
-            uint32_t h = 2166136261u;
-            for (uint32_t r = y; r < end; ++r) {
-                const uint16_t *p = cv_px + r * 60u + i * 4u;
-                h = (h ^ p[0]) * 16777619u;
-                h = (h ^ p[1]) * 16777619u;
-                h = (h ^ p[2]) * 16777619u;
-                h = (h ^ p[3]) * 16777619u;
+    for (uint32_t group = 0; group < groups; ++group) {
+        uint32_t cols[15] = {0};
+        uint32_t x0 = 60u, y0 = 62u, x1 = 0u, y1 = 0u;
+        for (uint32_t y = group * height; y < group * height + height; y += 4u) {
+            uint32_t end = y + 4u > 62u ? 62u : y + 4u, row = 0u;
+            for (uint32_t i = 0; i < 15u; ++i) {
+                uint32_t h = 2166136261u;
+                for (uint32_t r = y; r < end; ++r) {
+                    const uint16_t *p = base + r * 60u + i * 4u;
+                    h = (h ^ p[0]) * 16777619u;
+                    h = (h ^ p[1]) * 16777619u;
+                    h = (h ^ p[2]) * 16777619u;
+                    h = (h ^ p[3]) * 16777619u;
+                }
+                row = ((row << 7) | (row >> 25)) ^ h;
+                cols[i] = ((cols[i] << 11) | (cols[i] >> 21)) ^ h;
             }
-            row = ((row << 7) | (row >> 25)) ^ h;
-            cols[i] = ((cols[i] << 11) | (cols[i] >> 21)) ^ h;
+            if (old[k].row[y / 4u] != row) {
+                old[k].row[y / 4u] = row;
+                if (y < y0) y0 = y;
+                y1 = end;
+            }
         }
-        if (full || old[k].row[y / 4u] != row) {
-            old[k].row[y / 4u] = row;
-            if (y < y0) y0 = y;
-            y1 = end;
+        for (uint32_t i = 0; i < 15u; ++i) {
+            if (old[k].col[group][i] != cols[i]) {
+                old[k].col[group][i] = cols[i];
+                if (4u * i < x0) x0 = 4u * i;
+                x1 = 4u * i + 4u;
+            }
         }
+        if (full || (!x1 && !y1)) continue;
+        /* If either axis misses a change, send that entire dimension. */
+        if (!x1) { x0 = 0; x1 = 60u; }
+        if (!y1) { y0 = group * height; y1 = group == 3u ? 62u : y0 + 16u; }
+        uint32_t x = k * 60u + x0, y = 86u + y0;
+        cv_px = base + 60u * y0;
+        cv_w = 60u;
+        br_canvas_crop(x0, 0u, x1 - x0, y1 - y0);
+        br_queue_canvas(x, y, 0u);
     }
-    for (uint32_t i = 0; i < 15u; ++i) {
-        if (full || old[k].col[i] != cols[i]) {
-            old[k].col[i] = cols[i];
-            if (4u * i < x0) x0 = 4u * i;
-            x1 = 4u * i + 4u;
-        }
-    }
-    if (!x1 && !y1) return;
-    /* A difference on just one axis means the other checksum missed it. */
-    if (!x1 || !y1) { cv_blit(k * 60u, 86u); return; }
-    br_canvas_crop(x0, y0, x1 - x0, y1 - y0);
-    cv_blit(k * 60u + x0, 86u + y0);
+    if (full) { cv_blit(k * 60u, 86u); return; }
+    br_send_windows();
+    BR_UI_CLOCK_SERVICE();
 }
 
 /* Both ENV pages and COMP TIME. Layout changes clear the gap above the badges.
@@ -7207,14 +7585,12 @@ static void br_draw_envelope(uint32_t force) { br_draw_curve(force, 0u); }
 static void br_draw_comp_time(uint32_t force) { br_draw_curve(force, 1u); }
 
 /* Each PERFORM graph combines the two neighboring knob controls. */
-static void br_perform_filter_graph(int32_t x, int32_t y, uint32_t position, uint32_t resonance)
+static void br_filter_points(int32_t *qx, int32_t *qy, uint32_t position, uint32_t resonance)
 {
-    int32_t left=x+5, right=x+107, top=y+5, base=y+57;
+    int32_t left=9, right=111, top=BR_PARAM_ICON_Y+5, base=BR_PARAM_ICON_Y+57;
     int32_t cutoff=position<63u ? (int32_t)position*127/62 :
         ((int32_t)position-65)*127/62;
-    /* The same response at sub-pixel precision, washed like the function graphs. */
-    int32_t qx[33], qy[33];
-    /* (no floor line: the chart's well has a lit bottom lip) */
+    /* The response at sub-pixel precision. The well supplies the bottom lip. */
     for (int32_t i=0;i<=32;++i) {
         int32_t frequency=i*127/32, level=90;
         if(position!=63u && position!=64u) {
@@ -7229,37 +7605,8 @@ static void br_perform_filter_graph(int32_t x, int32_t y, uint32_t position, uin
         if(level>127)level=127;
         qx[i]=bw_q8(left)+i*(right-left)*8; qy[i]=bw_q8(base)-level*(base-top)*256/127;
     }
-#if BR_PIXEL_ICONS
-    pa_under(qx, qy, 33u, bw_q8(base + 2), BR_ACC, PA_BANDS | PA_SOFT | PA_GLOW);
-    pa_path(qx, qy, 33u, BR_ACC);
-#else
-    bw_area(qx,qy,0,bw_q8(base),33u,BR_ACC,52,0);           /* a lighter wash: this panel is large */
-    bw_path(qx,qy,33u,448u,BR_ACC);
-#endif
-    return;
-    int32_t px=left, py=top;
-    bw_line(left,base,right,base,512u,BR_LINE);
-    for (int32_t i=0;i<=64;++i) {
-        int32_t frequency=i*127/64, level;
-        if(position==63u || position==64u) level=90;
-        else {
-            int32_t distance=frequency-cutoff, magnitude=distance<0?-distance:distance;
-            int32_t response=distance*96/(magnitude+5);
-            int32_t strength=position<63u ? 63-(int32_t)position : (int32_t)position-64;
-            int32_t filtered=(response+96)*90/192;
-            if(position<63u)filtered=90-filtered;
-            /* Fade smoothly from bypass while the cutoff enters the graph. */
-            if(strength>8)strength=8;
-            filtered+=(int32_t)resonance*32/(127*(1+magnitude*magnitude/90));
-            level=90+(filtered-90)*strength/8;
-        }
-        if(level>127)level=127;
-        int32_t nx=left+i*(right-left)/64, ny=base-level*(base-top)/127;
-        if(i)bw_line(px,py,nx,ny,512u,BR_ACC);
-        px=nx;py=ny;
-    }
 }
-
+#define BR_FILTER_STRIPS BR_PIXEL_ICONS
 
 static void br_draw_page_route_badge(uint32_t force, uint32_t part);
 /* A recessed slot: dark shaded top (inner shadow), lit bottom lip. */
@@ -7280,23 +7627,130 @@ struct br_perform_view {
     const uint32_t *env[2];
     uint32_t chart[2];           /* filter position and resonance, latched by br_chart_values */
 };
-/* Every band fits one 60-pixel column. Draw only its half of the
- * graph, its own icon, or the badge or caption in that column. */
+static void br_filter_grid(void)
+{
+    hds_well(5,BR_PARAM_ICON_Y,111,62,6);
+    for (int32_t i = 1; i < 4; ++i)
+        hd_line(9+i*102/4,BR_PARAM_ICON_Y+5,9+i*102/4,BR_PARAM_ICON_Y+57,RGB(22,26,28));
+    hd_line(9,BR_PARAM_ICON_Y+31,111,BR_PARAM_ICON_Y+31,RGB(22,26,28));
+}
+
+#if BR_FILTER_STRIPS
+/* The filter path goes strictly left to right. Each two-pixel column
+ * therefore has one continuous run of ink. Its ends and the adjacent
+ * runs determine every pixel of the four-step halo, edge and fill. */
+static void br_filter_strips(const struct br_perform_view *v)
+{
+    enum { first = 4, count = 52, bottom = (BR_PARAM_ICON_Y + 59) / 2 };
+    static struct { uint32_t epoch; uint16_t accent; uint8_t lo[count], hi[count]; } old;
+    enum { capacity = sizeof cv_windows / sizeof cv_windows[0] };
+    struct strip { int16_t left, right, top, end; } strips[capacity + 1];
+    _Static_assert(CV_MAX >= 120u * 62u, "complete filter must fit the canvas");
+    int32_t qx[33], qy[33];
+    int16_t lo[count], hi[count];
+    unsigned n = 0;
+    br_filter_points(qx, qy, v->chart[0], v->chart[1]);
+    pa_profile(qx, qy, 33u, BR_ACC, lo, hi, first, count);
+    if (!br_pass.on || old.epoch != br_pass.epoch || old.accent != BR_ACC) {
+        strips[n++] = (struct strip){0, 120, BR_PARAM_ICON_Y, BR_PARAM_ICON_Y + 62};
+    } else {
+        for (int i = 0; i < count; ++i) {
+            int left = 2 * (first + i), right = left + 2;
+            int top = bottom * 2, end = 0;
+            if (lo[i] != old.lo[i]) {
+                top = 2 * (lo[i] < old.lo[i] ? lo[i] : old.lo[i]) - BR_BLOOM_RADIUS;
+                end = 2 * (lo[i] > old.lo[i] ? lo[i] : old.lo[i]);
+            }
+            if (hi[i] != old.hi[i]) {
+                /* A change to the lower edge also moves the dither bands. */
+                if (!end) top = 2 * (1 + (hi[i] < old.hi[i] ? hi[i] : old.hi[i]));
+                end = bottom * 2;
+            } else {
+                /* The first cell below the line is always soft. Only a
+                 * neighbour extending farther can change this column. */
+                for (int k = i - 1; k <= i + 1; k += 2) {
+                    if (k < 0 || k >= count || (lo[k] == old.lo[k] && hi[k] == old.hi[k])) continue;
+                    int last = hi[k] > old.hi[k] ? hi[k] : old.hi[k];
+                    if (last < hi[i] + 2) continue;
+                    if (2 * (hi[i] + 2) < top) top = 2 * (hi[i] + 2);
+                    if (2 * (last + 1) > end) end = 2 * (last + 1);
+                }
+            }
+            if (top >= end) continue;
+            /* Bridge gaps costing fewer than 45 pixels. If the LCD
+             * queue fills, merge the pair that adds the fewest pixels. */
+            strips[n++] = (struct strip){left, right, top, end};
+            unsigned best = n;
+            int cost = n > capacity ? 120 * 62 : 45;
+            for (unsigned j = 1; j < n; ++j) {
+                const struct strip *a = &strips[j - 1], *b = &strips[j];
+                int t = a->top < b->top ? a->top : b->top;
+                int e = a->end > b->end ? a->end : b->end;
+                int extra = (b->right - a->left) * (e - t)
+                          - (a->right - a->left) * (a->end - a->top)
+                          - (b->right - b->left) * (b->end - b->top);
+                if (extra < cost) { best = j; cost = extra; }
+            }
+            if (best < n) {
+                struct strip *a = &strips[best - 1], *b = &strips[best];
+                a->right = b->right;
+                if (b->top < a->top) a->top = b->top;
+                if (b->end > a->end) a->end = b->end;
+                --n;
+                for (unsigned j = best; j < n; ++j) strips[j] = strips[j + 1];
+            }
+        }
+    }
+    if (!n) return;
+    old.epoch = br_pass.epoch; old.accent = BR_ACC;
+    for (int i = 0; i < count; ++i) { old.lo[i] = lo[i]; old.hi[i] = hi[i]; }
+    /* Reserve all strips together. No cv_begin can reuse a queued strip. */
+    unsigned size = 0;
+    for (unsigned j = 0; j < n; ++j)
+        size += (strips[j].right - strips[j].left) * (strips[j].end - strips[j].top);
+    cv_begin(size, 1u, BR_BACKGROUND);
+    uint16_t *next = cv_px;
+    for (unsigned j = 0; j < n; ++j) {
+        int x = strips[j].left, y = strips[j].top;
+        cv_px = next; cv_w = strips[j].right - x; cv_h = strips[j].end - y;
+        next += cv_w * cv_h;
+        cv_ox = x; cv_oy = -y;
+        br_filter_grid();
+        pa_shade(lo, hi, first, count, bottom, BR_ACC, PA_BANDS | PA_SOFT | PA_GLOW);
+        for (int c = x / 2; c < strips[j].right / 2; ++c)
+            if (c >= first && c < first + count) pa_cells(c, lo[c - first], c, hi[c - first], BR_ACC);
+        cv_ox = cv_oy = 0;
+        br_queue_canvas(x, BR_PARAM_STANDARD_BODY_Y + y, 0u);
+    }
+    br_send_windows();
+    BR_UI_CLOCK_SERVICE();
+}
+#endif
+
+/* Only the fallback renderer splits the graph between two cards.
+ * Icons, knob numbers and captions always use their own column. */
 static __attribute__((noinline)) void br_perform_art(const struct br_perform_view *v, uint32_t k, uint32_t band)
 {
     int32_t x = (int32_t)k * 60, center = x + 30;
     if (band == 1u || band == 2u) {
         if (k < 2u) {
-            hds_well(5,BR_PARAM_ICON_Y,111,62,6);
-            for (int32_t i = 1; i < 4; ++i)
-                hd_line(9+i*102/4,BR_PARAM_ICON_Y+5,9+i*102/4,BR_PARAM_ICON_Y+57,RGB(22,26,28));
-            hd_line(9,BR_PARAM_ICON_Y+31,111,BR_PARAM_ICON_Y+31,RGB(22,26,28));
-            br_perform_filter_graph(4,BR_PARAM_ICON_Y,v->chart[0],v->chart[1]);
+#if !BR_FILTER_STRIPS
+            int32_t qx[33], qy[33], base = BR_PARAM_ICON_Y + 57;
+            br_filter_grid();
+            br_filter_points(qx, qy, v->chart[0], v->chart[1]);
+#if BR_PIXEL_ICONS
+            pa_under(qx, qy, 33u, bw_q8(base + 2), BR_ACC, PA_BANDS | PA_SOFT | PA_GLOW);
+            pa_path(qx, qy, 33u, BR_ACC);
+#else
+            bw_area(qx,qy,0,bw_q8(base),33u,BR_ACC,52,0);
+            bw_path(qx,qy,33u,448u,BR_ACC);
+#endif
+#endif
         } else if (v->label[k][0]) {
             uint32_t icon = k - 2u;
-            br_widget_draw(v->kind[icon], x, BR_PARAM_ICON_Y, 60, v->q[icon], v->variant[icon],
-                           v->env[icon], 0u);
-#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+            br_strip_widget(v->kind[icon], x, BR_PARAM_ICON_Y, v->q[icon],
+                            v->variant[icon], v->env[icon]);
+#if BR_PIXEL_ICONS
             br_light_icon(v->kind[icon]);
 #endif
         } else br_draw_empty_param(x + 10, BR_PARAM_ICON_Y + 10, 40);
@@ -7309,13 +7763,10 @@ static __attribute__((noinline)) void br_perform_art(const struct br_perform_vie
         if (v->route[k]) br_draw_route_badges(center,98,v->route[k],v->p,BR_BACKGROUND);
     }
 }
-/* The filter chart is the dearest picture on the LCD link (about 15 kB, a whole 120 x 62 well), so while its
- * knob keeps turning it is redrawn at most every BR_CHART_MS (8 times a second); the value text under the knob
- * follows every frame. It shows the values of its last redraw (br_chart_shown) until the interval is over and
- * then jumps to the current ones: when the knob stops, the final picture is drawn within one interval. A forced
- * or unsliced draw (a new layout, br_draw, tests) and another page or track always show the current values. */
-#define BR_CHART_MS 125u
-static struct { uint32_t at; uint16_t ctx; uint8_t position, resonance; } br_chart_shown;
+/* Let the readout follow every turn. Coalesce only the curve while
+ * spinning quickly. Wake up for the last value even on a quiet page. */
+#define BR_CHART_MS (br_motion_hold ? 50u : 16u)
+static struct { uint32_t at; uint16_t ctx; uint8_t position, resonance, pending; } br_chart_shown;
 static void br_chart_values(struct br_perform_view *v, uint32_t force)
 {
     uint32_t position = v->chart[0], resonance = v->chart[1];
@@ -7325,6 +7776,7 @@ static void br_chart_values(struct br_perform_view *v, uint32_t force)
         br_chart_shown.position = (uint8_t)position; br_chart_shown.resonance = (uint8_t)resonance;
         br_chart_shown.at = fm1_ms;
     }
+    br_chart_shown.pending = position != br_chart_shown.position || resonance != br_chart_shown.resonance;
     br_chart_shown.ctx = ctx;
     v->chart[0] = br_chart_shown.position; v->chart[1] = br_chart_shown.resonance;
 }
@@ -7364,12 +7816,30 @@ static void br_draw_perform(uint32_t force)
         uint32_t part=r>>2, n=count[part];
         k=r&3u;
         if(force) previous[r]=~hash[r]^br_pass.epoch;   /* (drawn whole) */
+        if (part == 2u && k < 2u) {
+#if BR_FILTER_STRIPS
+            if (!k && br_region(&previous[r], hash[r], force)) br_filter_strips(&v);
+#else
+            if (br_region(&previous[r], hash[r], force)) {
+                cv_begin(60u, 62u, BR_BACKGROUND);
+                cv_ox = (int32_t)k * 60; cv_oy = -BR_PARAM_ICON_Y;
+                br_perform_art(&v, k, 1u);
+                cv_oy = cv_ox = 0;
+                br_curve_blit(k);
+            }
+#endif
+            continue;
+        }
         while((band=br_roll(&previous[r],&next[r],hash[r],n))<n) {
             band+=first[part];
             uint32_t y = band_y[band], end = band_y[band + 1u];
-#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
-            /* Use two overlapping cell rows across the icon split.
-             * The filter chart keeps its original 31-row halves. */
+#if BR_PIXEL_ICONS
+            /* Keep the label and routes below the first value row out
+             * of a cutoff or resonance turn. A wrapped value still
+             * updates both checksums. */
+            if (k < 2u && band == 3u) end = BR_PARAM_VALUE_Y + 10;
+            if (k < 2u && band == 4u) y = BR_PARAM_VALUE_Y + 10;
+            /* Use two overlapping cell rows across the icon split. */
             if (k >= 2u && band == 1u) --end;
             if (k >= 2u && band == 2u) --y;
             uint32_t skip = k >= 2u && band == 2u ? BR_BLOOM_RADIUS : 0u;
@@ -7382,7 +7852,7 @@ static void br_draw_perform(uint32_t force)
 #endif
             cv_ox = (int32_t)(k * 60u);
             br_perform_art(&v, k, band);
-#if BR_PIXEL_ICONS && BR_PRODUCT_FM1
+#if BR_PIXEL_ICONS
             cv_px += 60u * skip;
             cv_h = end - y;
 #endif
@@ -7477,28 +7947,28 @@ static void br_draw_seq_control(uint32_t k, const br_control_t *c, const char *v
         return;
     }
 #endif
-    if (br_retrig_page()) {
-#if BR_PRODUCT_SMK37
-        if (k >= 2u) {                  /* SOUND and LANE: the choice, in words */
-            br_widget_text((54 - br_widget_text_width(value)) / 2, 36, value, C_WHITE);
-            br_widget_text((54 - br_widget_text_width(c->label)) / 2, 45, c->label, BR_DIM);
-            return;
-        }
-#endif
+    if ((BR_PRODUCT_SMK37 && br_retrig_page() && k == 2u) || (br_shape_page() && !k)) {
+        /* SOUND (the SMK-37's KIT SHAPE: LANE): which of the four, as pips. */
+        for (int32_t i = 0; i < 4; ++i) hd_rrect(14 + i * 7, 9, 5, 14, 1, i == c->value ? BR_ACC : BR_LINE);
+    } else if (br_retrig_page()) {
         uint32_t count = !k ? (uint32_t)c->value + 1u : 4u;
         int32_t gap = !k ? 3 : 3 + (int32_t)c->value;
         if (count > 8u) count = 8u;
         if (k && gap > 8) gap = 8;
         int32_t left = 27 - ((int32_t)count - 1) * gap / 2;
-        for (uint32_t i = 0; i < count; ++i) {
+        for (uint32_t i = 0; k < 2u && i < count; ++i) {   /* (the SMK-37's LANE, k 3: its number, in words) */
             int32_t x = left + (int32_t)i * gap;
             hd_rrect(x, 8, 2, 16, 1, i ? BR_ACC : C_WHITE);
         }
+    } else if (br_shape_page()) {       /* PITCH, DECAY, TONE: the step tiles' keys, bar and lollipop */
+        pgd_seq_tile(k - 1u, k == 1u ? 60 + c->value : k == 2u ? 1 + (int32_t)(q >> 3) : c->value, q, 1);
+    } else
+    pgd_seq_tile(k, c->value, q, c->low);   /* D21, instrument_widgets_params_d.c */
+    if (br_retrig_page()) {
         br_widget_text((54 - br_widget_text_width(value)) / 2, 36, value, C_WHITE);
         br_widget_text((54 - br_widget_text_width(c->label)) / 2, 45, c->label, BR_DIM);
         return;
     }
-    pgd_seq_tile(k, c->value, q, c->low);   /* D21, instrument_widgets_params_d.c */
     {   /* Value over label on every tile, as the Retrigger page does; a value too wide for the tile drops
          * its unit word (LENGTH) or takes the short condition code. */
         char text[24];
@@ -7570,6 +8040,24 @@ static void sq_chips(int32_t y, const char *const text[3], const uint16_t face[3
         x += cw + 6;
     }
 }
+/* The page's four knobs as small tiles in a row under the lanes (the drum grid, RETRIGGER, KIT SHAPE). */
+static void br_draw_seq_controls(uint32_t force)
+{
+    static uint32_t controls_old[4];
+    uint32_t k, h;
+    for (k = 0; k < 4u; ++k) {
+        br_control_t c = br_control(k);
+        char value[24];
+        br_control_text(k, &c, value);
+        h = br_hash_text(value) ^ br_hash_text(c.label) ^ br_ui.part ^
+            br_ui.cursor << 8 ^ br_ui.lane << 16 ^ (k == br_active_knob() ? 0x80000000u : 0u);
+        if (br_region(&controls_old[k], h * 131u + (uint32_t)c.value + ((uint32_t)c.low << 12) + ((uint32_t)c.high << 20), force)) {
+            br_draw_seq_control(k, &c, value);
+            cv_blit(4u + k * 60u, 158u);
+        }
+    }
+}
+
 static void br_draw_drum_grid(uint32_t force)
 {
     /* No ruler. Lanes stack from row 36 in kit order; the selected lane opens in place as two rows of eight
@@ -7627,13 +8115,13 @@ static void br_draw_drum_grid(uint32_t force)
                 uint32_t vel = hit ? br_step_velocity_get(p, step, lane) : 0u;
                 uint32_t note = hit ? br_step_note_get(p, step, lane) : 60u;
                 uint32_t cond = hit ? br_step_condition_get(p, step, lane) : BR_STEP_COND_ALWAYS;
-                uint32_t count = hit ? br_seq_kit_retrig[step][lane] & 7u : 0u;
+                uint32_t setting = hit ? br_seq_kit_retrig[step][lane] : 0u, count = setting & 7u;
                 uint32_t f = enabled | hit << 1 | (editing && step == edit_step) << 2 | (br_playing && step == br_step_pos[p]) << 3;
                 int32_t x0 = col ? sq_col_x(col) : 0, x = sq_col_x(col) - x0, w = col ? sq_col_w(col) : 34, ly = 8 + (int32_t)row * 31;
                 if (hit && ((BR_STEP_ACC(word) >> lane) & 1u)) f |= SQ_ACC;
                 if (cover == 16u && col != 7u && next < length && !((BR_STEP_HIT(br_part[p].step[next]) >> lane) & 1u) &&
                     br_step_length_coverage(p, next, lane, 1u)) f |= SQ_BRIDGE;
-                h = (((((step * 257u + (f & ~SQ_PLAY)) * 131u + vel) * 131u + note) * 149u + cond) * 9u + count) * 17u + cover;
+                h = (((((step * 257u + (f & ~SQ_PLAY)) * 131u + vel) * 131u + note) * 149u + cond) * 257u + setting) * 17u + cover;
                 h = (h * 8u + p) * 5u + lane;
                 uint32_t rows = br_cell_rows(&cell_old[cell], &br_cell_cap[cell], f & SQ_PLAY, h, 31u, force);
                 if (!rows) continue;
@@ -7652,6 +8140,10 @@ static void br_draw_drum_grid(uint32_t force)
                         br_widget_text(x + 3, 5, text, C_WHITE);
                     }
                     if (f & SQ_ACC) br_widget_text(x + 23 - br_widget_text_width(">"), 5, ">", C_WHITE);
+                    if (setting & BR_STEP_SOUND_MASK) {   /* its own sound: which of the lane's four, as pips */
+                        uint32_t own = br_drum_step_choice(br_drum_lane_choice(br_part[p].sound.drum_voice_mask, lane), setting);
+                        for (uint32_t i = 0; i <= own; ++i) hd_rrect(x + 21, 13 + (int32_t)i * 3, 2, 2, 0, C_WHITE);
+                    }
                     sq_cond_short(text, cond);
                     tw = br_widget_text_width(text);
                     if (tw > 20 && cond == 100u) { text[3] = 0; tw = br_widget_text_width(text); }   /* 100% -> 100 */
@@ -7690,21 +8182,48 @@ static void br_draw_drum_grid(uint32_t force)
         }
         y += lh + 2;
     }
-    {
-        static uint32_t controls_old[4];
-        uint32_t k;
-        for (k = 0; k < 4u; ++k) {
-            br_control_t c = br_control(k);
-            char value[24];
-            br_control_text(k, &c, value);
-            h = br_hash_text(value) ^ br_hash_text(c.label) ^ br_ui.part ^
-                br_ui.cursor << 8 ^ br_ui.lane << 16 ^ (k == br_active_knob() ? 0x80000000u : 0u);
-            if (br_region(&controls_old[k], h * 131u + (uint32_t)c.value + ((uint32_t)c.low << 12) + ((uint32_t)c.high << 20), force)) {
-                br_draw_seq_control(k, &c, value);
-                cv_blit(4u + k * 60u, 158u);
-            }
+    br_draw_seq_controls(force);
+    br_draw_status(force);
+}
+
+/* KIT SHAPE: the four drum lanes as rows over the page's knob tiles, the open lane lit as on the sequencer.
+ * Each row reads above the knobs: the lane's sound, then its PITCH, DECAY and TONE in small squares, tinted
+ * by how far each is from neutral. */
+static void br_draw_kit_shape(uint32_t force)
+{
+    static uint32_t lane_old[BR_DRUM_LANES], gap_old;
+    const volatile br_sound_t *kit = &br_part[BR_DRUM_PART].sound;
+    uint32_t lane, k;
+    for (lane = 0; lane < BR_DRUM_LANES; lane++) {
+        uint32_t open = lane == br_ui.lane, h = br_drum_voice_id(kit->drum_voice_mask, lane) * 2u + open;
+        int32_t value[3];
+        value[0] = br_drum_lane_shape(kit->drum_lane_tune, lane);
+        value[1] = br_drum_lane_shape(kit->drum_lane_decay, lane);
+        value[2] = br_drum_lane_shape(kit->drum_lane_tone, lane);
+        for (k = 0; k < 3u; ++k) h = h * 131u + (uint32_t)(value[k] + 64);
+        if (!br_region(&lane_old[lane], h * 131u + br_ui_accent, force)) continue;
+        cv_begin(240, 30, BR_BACKGROUND);
+        if (open) {
+            hd_rrect(0, 0, 240, 28, 5, RGB(14, 17, 20));
+            hd_rrect(0, 2, 2, 24, 1, BR_ACC);
         }
+#if BR_PRODUCT_SMK37
+        char knob[3] = {'K', (char)('1' + lane), 0};
+        br_widget_text(6, 10, knob, open ? BR_ACC : BR_DIM);
+#endif
+        br_widget_text(BR_PRODUCT_SMK37 ? 24 : 6, 10, br_drum_voice_label(kit->drum_voice_mask, lane), open ? C_WHITE : BR_DIM);
+        for (k = 0; k < 3u; ++k) {
+            char text[8];
+            int32_t v = value[k], far = v < 0 ? -v : v, x = 78 + (int32_t)k * 60;
+            hd_rrect(x, 3, 26, 22, 4, !v ? RGB(32, 38, 41) :
+                hd_mix(BR_CARD, BR_ACC, (uint32_t)(96 + far * 121 / (k ? BR_DRUM_LANE_STEP_MAX : BR_DRUM_LANE_TUNE_MAX))));
+            br_signed_text(text, v);
+            br_widget_text(x + (26 - br_widget_text_width(text)) / 2, 11, text, v || open ? C_WHITE : BR_DIM);
+        }
+        cv_blit(0, 36u + lane * 30u);
     }
+    if (br_region(&gap_old, 1u, force)) br_background_rect(0, 156, 240, 2);
+    br_draw_seq_controls(force);
     br_draw_status(force);
 }
 
@@ -8026,9 +8545,6 @@ static void br_draw_mixer(uint32_t force)
 /* The four FX strip labels sit on the same rounded face as track names. */
 static void br_fx_icon(int32_t x, int32_t y, uint32_t k, uint16_t color)
 {
-#if BR_PIXEL_BADGES
-    px_send_icon(x, y, k, color);
-#else
     int32_t px[13], py[13];
     uint32_t i;
     /* The gloss has a second bright row. Leave it and the matching
@@ -8068,7 +8584,6 @@ static void br_fx_icon(int32_t x, int32_t y, uint32_t k, uint16_t color)
             hdp_path(px, py, (uint32_t)n, 448u, C_BLACK);
         }
     }
-#endif
 }
 
 static void br_draw_fx_send(uint32_t force)
@@ -8136,6 +8651,9 @@ static void br_draw_tonal_steps(uint32_t force)
         uint32_t f = enabled | on << 1 | (br_ui.step_edit_active && at == br_ui.step_press_step) << 2 |
                      (br_playing && at == br_step_pos[p]) << 3;
         int32_t w = sq_col_w(col);
+#if BR_PRODUCT_SMK37
+        if (br_ui.chord_entry && at == br_ui.chord_entry_step) f |= SQ_HELD;
+#endif
         if (cover == 16u && col != 7u && next < length && !(br_part[p].step[next] & BR_STEP_ON) &&
             br_step_length_coverage(p, next, 0u, 0u)) f |= SQ_BRIDGE;
         if (on && (word & BR_STEP_TIE)) f |= SQ_TIE;
@@ -8178,12 +8696,26 @@ static void br_draw_tonal_steps(uint32_t force)
     }
     {   /* Caption: what the knobs edit (new steps, or the held step), and whether the track is muted or armed. */
         uint32_t held = br_ui.step_edit_active, muted = br_part[p].sound.mute != 0u;
-        char step[12], number[8];
+        char step[BR_PRODUCT_SMK37 ? 20 : 12], number[8];
         const char *text[3] = {0, 0, 0};
         uint16_t face[3] = {BR_ACC, BR_LINE, BR_LINE};
         h = (((held ? br_ui.step_press_step + 1u : 0u) * 2u + muted) * 2u + br_recording) * 8u + p;
+#if BR_PRODUCT_SMK37
+        if (br_ui.chord_entry)
+            h |= ((br_ui.chord_entry_step + 1u) << 16) | ((uint32_t)(br_ui.octave + 2) << 24);
+#endif
         if (br_region(&old_chip, h, force)) {
             k = 0u;
+#if BR_PRODUCT_SMK37
+            if (br_ui.chord_entry) {
+                br_text_copy(step, "STEP ", sizeof step); br_number(number, (int32_t)br_ui.chord_entry_step + 1);
+                br_text_append(step, number, sizeof step);
+                br_text_append(step, "  OCT ", sizeof step);
+                br_signed_text(number, br_ui.octave);
+                br_text_append(step, number, sizeof step);
+                text[k] = step; face[k++] = C_WHITE;
+            } else
+#endif
             if (held) {
                 br_text_copy(step, "STEP ", sizeof step); br_number(number, (int32_t)br_ui.step_press_step + 1);
                 br_text_append(step, number, sizeof step);
@@ -8194,7 +8726,8 @@ static void br_draw_tonal_steps(uint32_t force)
             cv_begin(240, 36, BR_BACKGROUND);
 #if BR_PRODUCT_SMK37
             {   /* SMK-37: the chips sit higher; under them, which controls set pitch and which set steps. */
-                const char *hint = "KEYS SET PITCH   PADS SET STEPS";
+                const char *hint = br_ui.chord_entry ? "KEYS SET CHORD   K5-K8 NEW STEPS" :
+                                                       "KEYS SET PITCH   PADS SET STEPS";
                 sq_chips(4, text, face);
                 br_widget_text((240 - br_widget_text_width(hint)) / 2, 27, hint, BR_DIM);
             }
@@ -8222,7 +8755,7 @@ static uint32_t br_page_route_badge(void)
 {
     if (br_ui.page == BR_PAGE_LFO && br_ui.screen[BR_PAGE_LFO] < 2u)
         return br_ui.screen[BR_PAGE_LFO];
-    if (br_ui.page == BR_PAGE_ROUTE && !br_gate_page() && !br_sound_mod_page() && br_patch_slot() < 2u)
+    if (br_ui.page == BR_PAGE_ROUTE && !br_kit_page() && !br_sound_mod_page() && br_patch_slot() < 2u)
         return 2u + br_patch_slot();
     return 6u;
 }
@@ -8582,6 +9115,14 @@ static void br_sel_art(void)
         br_widget_text_2x(12, at, v->line[row], selected ? C_BLACK : C_WHITE);
     }
 }
+static void br_sel_count_text(char out[16], uint32_t part, uint32_t cursor)
+{
+    char total[12];
+    br_number(out, (int32_t)cursor + 1);
+    br_number(total, part == BR_DRUM_PART ? BR_KIT_BANK_COUNT : BR_BANK_COUNT);
+    br_text_append(out, "/", 16u);
+    br_text_append(out, total, 16u);
+}
 static void br_draw_sel(uint32_t force)
 {
     static uint32_t old[BR_SEL_ROWS + 2u];
@@ -8592,8 +9133,7 @@ static void br_draw_sel(uint32_t force)
     v.chip = br_sel.knob_ms && fm1_ms - br_sel.knob_ms < 400u;
     if (p == BR_DRUM_PART) br_text_copy(v.head, "DRUM KITS", sizeof v.head);
     else br_text_copy(v.head, br_bank_category(v.cur), sizeof v.head);
-    br_number(v.count, (int32_t)v.cur + 1);
-    br_text_append(v.count, p == BR_DRUM_PART ? (BR_KIT_BANK_COUNT == 12u ? "/12" : "/3") : "/128", sizeof v.count);
+    br_sel_count_text(v.count, p, v.cur);
     for (uint32_t row = 0u; row < BR_SEL_ROWS; ++row) br_sel_row_text(v.line[row], v.top + row);
     common = (((br_sel.shown && !br_sel.loaded) * 4u + p) * 31u + br_part[p].sound.preset) * 31u + br_ui_accent;
     br_view = &v; br_art = br_sel_art;
@@ -8651,7 +9191,7 @@ static void br_repaint_layout_background(uint32_t layout, uint32_t keep_dots, ui
             } else br_background_rect(0, 194, 240, 14);
         }
         if (!shared) br_background_rect(0, 208, 240, 8);
-    } else if (layout == 1u || layout == 11u) {
+    } else if (layout == 1u || layout == 11u || layout == 17u) {   /* lanes over the knob row */
         br_background_rect(0, 32, 240, 4u);
         br_background_rect(0, 210, 240, 6);
         for (k = 0; k < 4u; ++k) {
@@ -8672,9 +9212,14 @@ static void br_repaint_layout_background(uint32_t layout, uint32_t keep_dots, ui
 #if BR_PRODUCT_SMK37 || BR_ARR_UI
 #if BR_ARR_UI
     } else if (layout == 12u && br_draw_layout_old == 13u) {
+#if BR_PRODUCT_SMK37
+        /* Labels and pads repaint 42..87 and 90..135. The ribbon ends at 87. */
+        br_background_rect(0, 34, 240, 8);
+#else
         /* The pattern row repaints 60..95; clear the exposed ribbon and ruler. */
-        br_background_rect(0, 34, 240, BR_PRODUCT_SMK37 ? 32u : 26u);
+        br_background_rect(0, 34, 240, 26);
         br_background_rect(0, 96, 240, 12);
+#endif
     } else if (layout == 13u && br_draw_layout_old == 12u) {
         /* The ribbon and ruler repaint everything except this four-row gap. */
         br_background_rect(0, 88, 240, 4);
@@ -8888,22 +9433,7 @@ static void br_draw_smk_patterns(uint32_t force)
             br_widget_text(x + (width - br_widget_text_width(n)) / 2, 12, n,
                            used || slot == br_ps_state.active ? C_WHITE : BR_DIM);
         }
-        cv_blit(0, 66u + row * 38u);
-        continue;
-        for (uint32_t col = 0; col < 8u; ++col) {
-            uint32_t slot = row * 8u + col;
-            if (slot >= FM1_PATTERN_COUNT) break;
-            int32_t x = 3 + (int32_t)col * 30;
-            uint16_t fill = (br_ps_state.used & (1u << slot)) ? BR_CARD : BR_BACKGROUND;
-            uint16_t edge = slot == br_ps_state.active ? BR_ACC :
-                slot == br_ps_state.queued ? BR_GLOBAL_ACC : BR_LINE;
-            char n[8];
-            br_art_rect(x, 0, 25, 30, edge);
-            br_art_rect(x + 1, 1, 23, 28, fill);
-            br_number(n, (int32_t)slot + 1);
-            br_widget_text(x + (25 - br_widget_text_width(n)) / 2, 11, n, C_WHITE);
-        }
-        cv_blit(0, 66u + row * 38u);
+        cv_blit(0, BR_ARR_UI ? 56u + row * 48u : 66u + row * 38u);
     }
 #if !BR_ARR_UI
     if (!br_band(&old, &next, key, 2u, force)) return;
@@ -8930,7 +9460,7 @@ static void br_header_art(void)
             (br_ui.page == BR_PAGE_FX && br_fx_global_effect_page(br_ui.screen[BR_PAGE_FX])))
             br_global_badge(6, 2);
 #if BR_PRODUCT_SMK37
-        else br_track_badge(6, 2, br_gate_page() ? BR_DRUM_PART : p, 0);
+        else br_track_badge(6, 2, br_kit_page() ? BR_DRUM_PART : p, 0);
 #else
         else br_track_badge(6, 2, p, 0);
 #endif
@@ -8980,14 +9510,14 @@ static void br_draw_top(uint32_t force)
     h = br_hash_text(br_top.name) ^ (p << 20) ^ (br_part[p].sound.preset << 24) ^ br_top.save;
     h = (h * 31u + br_ui.page) * 31u + br_ui.screen[br_ui.page];   /* (badge, chip: no swing redraws them any more) */
 #if BR_PRODUCT_SMK37
-    h = h * 31u + br_gate_page();
+    h = h * 31u + br_kit_page();
 #endif
 #if BR_FROZEN_SAVE
     h = h * 13u + es_frozen_pending;
 #endif
     br_art = br_header_art;               /* (the title ends by x 190: columns 192.. show the tempo and battery) */
     br_top_part(&br_anim[4], &top_old, &top_next, top_crc, h,
-                br_playing ? 1u + (((br_transport_phase >> 3) & 15u) << 1 | (br_global_beat & 1u)) : 0u, 0u, 24u, force,
+                br_playing ? 1u + (((br_transport_phase & 127u) / BR_ARM_STEP) << 1 | (br_global_beat & 1u)) : 0u, 0u, 24u, force,
                 &top_right, ((br_bpm * 31u + (uint32_t)(br_top.battery + 1)) * 2u + br_playing) * 8u + p);   /* (p: the background) */
     if (br_ui.page == BR_PAGE_MIX && !br_top.save) {
         h = 0x47504c4fu ^ (br_playing << 31);
@@ -9058,6 +9588,7 @@ static void br_draw_body(void)
         br_ui.screen[BR_PAGE_MIX] == 4u ? 1u : br_ui.screen[BR_PAGE_MIX] == 5u ? 2u : 0u;
     uint32_t tonal = br_ui.page == BR_PAGE_SEQ && !br_ui.screen[BR_PAGE_SEQ] && !br_is_kit(br_part[p].sound.preset);
     uint32_t gates = br_gate_page();
+    uint32_t shape = br_shape_page();
     br_audio_kit_meter_enable(gates);
     br_fx_meter_enable(br_ui.page == BR_PAGE_MIX && !br_ui.screen[BR_PAGE_MIX]);
     uint32_t envelope = br_ui.page == BR_PAGE_ENV && br_ui.screen[BR_PAGE_ENV] < 2u;
@@ -9065,6 +9596,7 @@ static void br_draw_body(void)
     uint32_t reverb_screen;
     uint32_t layout = sel ? 7u : matrix ? (br_retrig_page() ? 11u : 1u) : fxsend ? 8u : mixer ? 2u : tonal ? 3u : gates ? 10u : envelope ? 5u : perform ? 6u : 0u;
     if (br_home_voice_page() && br_is_kit(br_part[p].sound.preset)) layout = 14u;
+    if (shape) layout = 17u;
 #if BR_PRODUCT_SMK37
     if (br_arp_cue_page()) layout = 15u;
     if (br_smk_chord_page()) layout = 16u;
@@ -9074,6 +9606,9 @@ static void br_draw_body(void)
 #elif defined(BR_PATTERN_SONG) && BR_PRODUCT_SMK37
     if (br_ui.page == BR_PAGE_PS) layout = 12u;
 #endif
+    /* Only PATTERNS and ARRANGE belong to the arranger. KIT SHAPE (17)
+     * has its own rows and knob tiles, including the old mixer M/S area. */
+    uint32_t arranger = BR_ARR_UI && (layout == 12u || layout == 13u);
     uint32_t geometry_changed = br_draw_layout_old != layout;
     uint32_t layout_changed = geometry_changed;   /* (a change of track repaints what depends on it, by the regions' hashes) */
     if (br_draw_layout_old == 0xffffffffu) br_top_epoch += 0x9e3779b9u;   /* the whole screen, the top too */
@@ -9114,10 +9649,13 @@ static void br_draw_body(void)
     reverb_screen = br_ui.page == BR_PAGE_FX && br_fx_global_effect_page(br_ui.screen[BR_PAGE_FX]);
     br_ui_accent = br_ui.page == BR_PAGE_MIX || br_ui.page == BR_PAGE_PUNCH || reverb_screen ||
         (br_ui.page == BR_PAGE_LFO && br_ui.screen[BR_PAGE_LFO] == BR_LFOS) ? BR_GLOBAL_ACC : br_track_color(p);
+#if BR_PRODUCT_SMK37
+    if (gates || shape) br_ui_accent = br_track_color(BR_DRUM_PART);
+#endif
     {   /* Changes of layout: wipe what the new layout does not paint, then draw everything once (a new
          * epoch). The wipes come before any region and may take several passes; the old layout's state
          * (br_draw_layout_old and the rest) is kept until every wipe is out. */
-        uint32_t dots = (layout == 0u || layout == 5u || layout == 6u || layout == 14u || (BR_ARR_UI && layout >= 12u)) && br_screen_count() > 1u;   /* only centered
+        uint32_t dots = (layout == 0u || layout == 5u || layout == 6u || layout == 14u || arranger) && br_screen_count() > 1u;   /* only centered
                                          * parameter layouts have an unobstructed eight-pixel strip here */
 #if BR_PRODUCT_SMK37
         if (layout == 16u) dots = 0u;       /* the CHORD screen has no page dots */
@@ -9183,7 +9721,7 @@ static void br_draw_body(void)
     }
 #endif
 #if BR_ARR_UI
-    if (layout >= 12u) { br_arr_draw(force); br_ui.redraw = 0; return; }
+    if (arranger) { br_arr_draw(force); br_ui.redraw = 0; return; }
 #endif
 #if defined(BR_PATTERN_SONG) && BR_PRODUCT_SMK37
     if (layout == 12u) {
@@ -9212,6 +9750,11 @@ static void br_draw_body(void)
     }
     if (matrix) {
         br_draw_drum_grid(force);
+        br_ui.redraw = 0;
+        return;
+    }
+    if (shape) {
+        br_draw_kit_shape(force);
         br_ui.redraw = 0;
         return;
     }
@@ -9309,9 +9852,9 @@ static void br_draw_body(void)
             h = h * 31u + (uint32_t)c.value;
             if (a) {
                 animated = 1u;
-                phase = a == BR_PARAM_ANIM_GLOBAL_LFO ? br_badge_global_lfo_phase :
-                        a >= BR_PARAM_ANIM_LFO1 ? br_badge_lfo_phase[p][a - BR_PARAM_ANIM_LFO1]
-                                                : br_widget_phase(BR_WIDGET_TIMBRE);   /* the evolving 8 Hz clock */
+                /* A clocked picture already has its own phase from br_widget_phase(kind). */
+                if (a == BR_PARAM_ANIM_GLOBAL_LFO) phase = br_badge_global_lfo_phase;
+                else if (a >= BR_PARAM_ANIM_LFO1) phase = br_badge_lfo_phase[p][a - BR_PARAM_ANIM_LFO1];
             }
         }
         if (br_ui.page == BR_PAGE_HOME) animated = 0u;   /* HOME's pictures hold still */
@@ -9329,6 +9872,7 @@ static void br_draw_body(void)
 static uint32_t br_intro_until;
 static void br_draw(void)
 {
+    br_chart_shown.pending = 0;
     if (br_intro_until) {                      /* the first two seconds: the name, then the instrument */
         uint32_t left = br_intro_until - fm1_ms;
         if ((int32_t)left > 0) {
@@ -9372,10 +9916,7 @@ static uint32_t br_draw_pass_with(void (*draw)(void))
 {
     br_pass.on = 1u; br_pass.sent = 0u; br_pass.more = 0u; br_pass.drawn = 0u; br_pass.t0 = BR_DRAW_NOW();
     if (cv_held) {
-        uint32_t rows = BR_PASS_BYTES / 2u / cv_w;
-        if (rows > cv_held) rows = cv_held;
-        cv_send_held(rows);
-        br_pass.sent = rows * cv_w * 2u;
+        br_flush_canvas();
         br_pass.drawn = 1u;
         /* A short tail can share a pass with the next region. Honor the
          * input, elapsed time and byte limits before resuming the frame. */

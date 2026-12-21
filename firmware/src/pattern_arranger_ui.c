@@ -292,14 +292,18 @@ static uint32_t br_arr_rec(void)
 /* The cue line when no message shows, and what the screen reader says for the OCT- hint. */
 static const char *br_arr_hint(void)
 {
+#if BR_PRODUCT_SMK37
+    if (!BR_ARR_VIEW) return (fm1_ms >> 12) & 1u ? "HOLD [PADS 1-11] TO CHAIN" : "[PADS 1-11] QUEUE NEXT";
+#else
     if (!BR_ARR_VIEW) return (fm1_ms >> 12) & 1u ?
         "HOLD [PATTERN KEYS] TO CHAIN" : "[PATTERN KEYS] QUEUE NEXT";
+#endif
     if (BR_ARR_BLOCK) return (fm1_ms >> 12) & 1u ? "[SEQ] BACK TO ARRANGE" :
         BR_PRODUCT_SMK37 ? "[PADS 1-7] MUTE T1-3 D1-4" : "[WHITE KEYS] MUTE T1-3 D1-4";
-    if (br_arr_gap() && br_arr_at() < br_ps_state.song_length) return "[PATTERN KEY] INSERT";
-    if (!br_ps_state.song_length) return "[PATTERN KEY] INSERT";
+    if (br_arr_gap() && br_arr_at() < br_ps_state.song_length) return BR_PRODUCT_SMK37 ? "[PAD 1-11] INSERT" : "[PATTERN KEY] INSERT";
+    if (!br_ps_state.song_length) return BR_PRODUCT_SMK37 ? "[PAD 1-11] INSERT" : "[PATTERN KEY] INSERT";
     switch ((fm1_ms >> 12) & 3u) {
-    case 0u: return "[PATTERN KEY] CHANGE";
+    case 0u: return BR_PRODUCT_SMK37 ? "[PAD 1-11] CHANGE" : "[PATTERN KEY] CHANGE";
     case 3u: return "[SEQ] BLOCK SETTINGS";
     default: return "[OCT-] + [REC] REMOVE";
     }
@@ -419,25 +423,39 @@ static int32_t br_arr_pattern_x(uint32_t pattern)
 /* Pattern slots, with no arrangement summary. */
 static void br_arr_patterns(const br_arf_t *f)
 {
+    unsigned i;
 #if !BR_PRODUCT_SMK37
     const fm1_pattern_song *s = &br_ps_state;
-    unsigned i;
     /* Clear the former position line after switching from the arrangement view. */
     if (br_arr_open(f, 1u, 0u, 240, 18)) cv_blit(0, 116);
-#endif
-#if BR_PRODUCT_SMK37
-    br_draw_smk_patterns(f->force);
-#else
     if (br_arr_open(f, 3u, br_chain.revision, 240, 14)) {
+#else
+    br_draw_smk_patterns(f->force);
+    /* Keep both label rows independent of the pad fill and playback cursor. */
+    for (unsigned row = 0; row < 2u; ++row) {
+        if (!br_arr_open(f, 1u + row, br_chain.revision, 240, 14)) continue;
+#endif
         const uint8_t *patterns = br_chain.held && br_chain.gesture ? br_chain.draft_pattern : br_chain.pattern;
         const uint8_t *repeats = br_chain.held && br_chain.gesture ? br_chain.draft_repeats : br_chain.repeats;
         unsigned count = br_chain.held && br_chain.gesture ? br_chain.draft_count : br_chain.count;
         for (i = 0; i < count; ++i) {
             char label[16];
             int32_t numbers[2] = {(int32_t)i + 1, repeats[i]};
-            br_arr_fmt(label, repeats[i] > 1u ? "%x%" : "%", numbers);
+#if BR_PRODUCT_SMK37
+            if (patterns[i] / 8u != row) continue;
+#endif
+            /* The keyboard's HD face has an uppercase multiplier. */
+            br_arr_fmt(label, repeats[i] > 1u ? (BR_PRODUCT_SMK37 ? "%X%" : "%x%") : "%", numbers);
+#if BR_PRODUCT_SMK37
+            br_arr_centre(14 + 30 * (patterns[i] % 8), 4, label, BR_GLOBAL_ACC);
+#else
             br_arr_centre(br_arr_pattern_x(patterns[i]) + 9, 3, label, BR_DIM);
+#endif
         }
+#if BR_PRODUCT_SMK37
+        cv_blit(0, 42u + row * 48u);
+    }
+#else
         cv_blit(0, 44);
     }
     if (!br_arr_open(f, 2u, s->used | s->active << 16 | s->queued << 24 | br_ui_accent * 31u, 240, 36)) return;

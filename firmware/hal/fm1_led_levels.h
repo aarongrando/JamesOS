@@ -8,7 +8,8 @@ typedef enum {
     FM1_LED_OFF = 0,
     FM1_LED_DIM = 1,
     FM1_LED_MID = 2,
-    FM1_LED_BRIGHT = 3
+    FM1_LED_HALF = 3,      /* between MID and BRIGHT (FM-1; the SMK-37's LEDs are on or off) */
+    FM1_LED_BRIGHT = 4
 } fm1_led_level_t;
 
 /* Physical key matrix: rows are indexed by the packed GPIO row bit, columns

@@ -2,6 +2,7 @@
 /* SMK-37 controls in JamesOS's foreground, where edits are serialized with audio. */
 #include "smk37_punch_pads.h"
 #include "smk37_fader_logic.h"
+#include "smk37_wheel_logic.h"
 
 /* ARRANGE's second screen, BLOCK (pattern_arranger_ui.c), is showing: the pads are its mute keys. */
 #if defined(BR_PATTERN_SONG) && BR_ARR_UI
@@ -10,10 +11,14 @@
 #define BR_SMK_BLOCK_SCREEN 0u
 #endif
 
-static void br_smk_outer_keys(void)
+/* The low five keys and high five keys surround the 27 mapped to the FM-1 scan. */
+static br_kb_mask_t br_smk_key_mask(uint32_t middle, uint16_t outer)
 {
-    uint16_t held;
-    uint16_t pressed = smk_outer_snapshot(&held);
+    return (outer & 31u) | (middle << SMK_KEY_F3) | ((br_kb_mask_t)(outer >> 5) << 32);
+}
+
+static void br_smk_outer_keys(uint16_t held, uint16_t pressed)
+{
     uint32_t part = br_ui.part;
     int kit = br_is_kit(br_part[part].sound.preset);
     for (uint32_t i = 0; i < 10u; ++i) {
@@ -26,12 +31,7 @@ static void br_smk_outer_keys(void)
         if (br_ui.held_note[slot] && (!(held & bit) || (pressed & bit)))
             br_key_up(slot);
         if (!(pressed & bit)) { br_note_played_end(); continue; }
-        if (br_seq_grid_page() && !kit && !br_step_press_pending()) {
-            br_ui.note[part] = note;
-            br_ui.seq_default[part][0].note = (uint8_t)note;
-            br_ui.redraw = 1;
-        }
-        br_play_key(slot, (held & bit) != 0u, part, note, fm1_in.key_vel[physical]);
+        br_play_key(slot, (held & bit) != 0u, part, note, smk_key_velocity[physical]);
         br_note_played_end();
     }
 }
@@ -68,10 +68,12 @@ static void br_smk_faders(uint32_t buttons)
 static void br_smk_drum_pads(uint16_t pressed, uint16_t held, const uint8_t velocity[SMK_NPAD])
 {
     static uint16_t playing_pads, generation[BR_DRUM_LANES];
-    static uint8_t sent[BR_DRUM_LANES];
+    /* Snapshot the whole scan once. Retiring released pads inside the
+     * first lane's loop used to hide releases on the other three lanes. */
+    uint16_t before = playing_pads;
+    playing_pads = (uint16_t)((before | pressed) & held);
     for (uint32_t lane = 0; lane < BR_DRUM_LANES; ++lane) {
         uint32_t mask = 0x1111u << lane, note = br_drum_lane_note(lane);
-        uint16_t before = playing_pads;
         uint16_t hits = pressed & mask;
         uint32_t last = 0u, last_valid = 0u;   /* the lane's latest pad change: when its note ends */
         for (uint32_t pad = lane; pad < SMK_NPAD; pad += BR_DRUM_LANES) {
@@ -82,78 +84,49 @@ static void br_smk_drum_pads(uint16_t pressed, uint16_t held, const uint8_t velo
             br_engine_note_on(BR_DRUM_PART, note, velocity[pad]);
             generation[lane] = br_record_note_begin(BR_DRUM_PART, note, velocity[pad], 1u, lane, 0u);
             br_note_played_end();
-            if (br_midi_channels[BR_SYNTH_PARTS + lane]) {
-                midi_send(0x90u | BR_DRUM_PART, note, velocity[pad]);
-                sent[lane] = 1u;
-            }
+            br_smk_midi_pad(lane, velocity[pad]);
         }
-        playing_pads = (uint16_t)((playing_pads | hits) & held);
         if (((before | hits) & mask) && !(playing_pads & mask)) {
             br_note_played(last, BR_NOTE_NOW());
             br_engine_note_off(BR_DRUM_PART, note);
             if (generation[lane]) br_record_note_finish(BR_DRUM_PART, note, generation[lane]);
             br_note_played_end();
-            if (sent[lane]) midi_send(0x80u | BR_DRUM_PART, note, 0u);
-            sent[lane] = 0u;
+            br_smk_midi_pad(lane, 0u);
             generation[lane] = 0u;
         }
     }
 }
 
 /* SMK wheel travel is much narrower than the ADC range. Learn the pitch
- * centre after ADC startup, with a dead band and independent end stops. */
+ * centre after ADC startup, with a dead band and independent end stops
+ * (smk37_wheel_logic.h: a stop moves only to a reading that held, and the
+ * mod wheel's rest stop comes back). */
 static void br_smk_expression(void)
 {
-    static int32_t center, low, high;
-    static int32_t mod_low = 474, mod_high = 629;
+    static smk_pitch_wheel_t pitch_wheel;
+    static smk_mod_wheel_t mod_wheel = SMK_MOD_WHEEL_INIT;
     static uint32_t next, previous = BR_PARTS;
-    static int32_t bend_sent = 8192, mod_sent, pedal_sent;
     if (fm1_in.frames < 300u || (int32_t)(fm1_ms - next) < 0) return;
-    next = fm1_ms + 8u;
+    next = fm1_ms + SMK_WHEEL_POLL_MS;
     int32_t pedal = fm1_in.pedal < 640u ? 127 : 0;
     br_smk_pedal_set(pedal != 0);
     int32_t pitch = fm1_in.wheel[0], mod = fm1_in.wheel[1];
     if (!pitch || !mod) return;
-    if (!center) {
-        center = pitch;
-        low = pitch - 80;
-        high = pitch + 80;
-    }
-    if (pitch < low) low = pitch;
-    if (pitch > high) high = pitch;
-    if (mod < mod_low) mod_low = mod;
-    if (mod > mod_high) mod_high = mod;
-    int32_t delta = pitch - center;
-    int32_t bend = delta > 12 ? (delta - 12) * 8191 / (high - center - 12) :
-        delta < -12 ? (delta + 12) * 8192 / (center - low - 12) : 0;
-    int32_t amount = br_clip((mod_high - mod - 12) * 127 / (mod_high - mod_low - 12), 0, 127);
+    int32_t bend = smk_pitch_wheel_step(&pitch_wheel, pitch);
+    int32_t amount = (int32_t)smk_mod_wheel_step(&mod_wheel, mod);
     uint32_t p = br_ui.part;
     if (p != previous && previous < BR_SYNTH_PARTS) {
         br_smk_bend_q7[previous] = 0;
         br_smk_mod_wheel[previous] = 0;
-        if (br_midi_channels[previous]) {
-            midi_send(0xE0u | previous, 0u, 64u);
-            midi_send(0xB0u | previous, 1u, 0u);
-            midi_send(0xB0u | previous, 64u, 0u);
-        }
     }
     br_smk_wheel_move(p, (uint32_t)amount);   /* the track's wheel and the global one (instrument_ui.c) */
-    if (p < BR_SYNTH_PARTS) {
-        br_smk_bend_q7[p] = bend / 32; /* +/- two semitones, Q7 */
-        bend += 8192;
-        if (br_midi_channels[p]) {
-            if (bend != bend_sent || p != previous) midi_send(0xE0u | p, bend & 127, bend >> 7);
-            if (amount != mod_sent || p != previous) midi_send(0xB0u | p, 1u, amount);
-            if (pedal != pedal_sent || p != previous) midi_send(0xB0u | p, 64u, pedal);
-        }
-        bend_sent = bend;
-        mod_sent = amount;
-        pedal_sent = pedal;
-    }
+    if (p < BR_SYNTH_PARTS) br_smk_bend_q7[p] = bend / 32; /* +/- two semitones, Q7 */
+    br_smk_midi_expression(p, (uint32_t)(bend + 8192), (uint32_t)amount, (uint32_t)pedal);
     previous = p;
 }
 
-static void br_smk_controls(uint32_t buttons, uint32_t released, uint32_t *keys, uint32_t *edges)
+static void br_smk_controls(uint32_t buttons, uint32_t released, uint32_t *keys, uint32_t *edges,
+                            uint16_t outer_held, uint16_t outer_edges)
 {
     static uint32_t seq_key_held;
     static uint16_t editor_pads;
@@ -173,8 +146,12 @@ static void br_smk_controls(uint32_t buttons, uint32_t released, uint32_t *keys,
         if (br_punch_key(&br_punch_ks, BR_PUNCH_SHIFT_KEY, 0u)) br_punch_changed();
     }
     if (es.mode) {
+        if (br_ui.chord_entry) br_chord_entry_end();
+        br_plock_key = br_plock_pin = 0u;
+        br_smk_outer_keys(0u, 0u);
+        br_smk_kb_seq(0u, 0u, 0);
         br_smk_chord_pads(0, 0);                       /* the chord pads let go (LOCK's latch stays) */
-        br_smk_seq_keys(&seq_key_held, 0u, 0u, 0u, fm1_in.key_vel + SMK_KEY_F3);
+        br_smk_seq_keys(&seq_key_held, 0u, 0u, 0u, smk_key_velocity + SMK_KEY_F3);
         br_smk_drum_pads(0, held, velocity);
         smk_punch_pads_update(&punch_pads, 0, held, 0);
         br_punch_ks.active = 0; br_punch_ks.mode = 0;
@@ -193,7 +170,8 @@ static void br_smk_controls(uint32_t buttons, uint32_t released, uint32_t *keys,
         if (direction) br_smk_track_turn(direction);
     }
     br_smk_faders(buttons);
-    br_smk_outer_keys();
+    if (br_ui.chord_entry && !br_smk_entry_valid()) br_chord_entry_end();
+    br_smk_outer_keys(outer_held, outer_edges);
     br_smk_expression();
     uint32_t mode = br_seq_grid_page() || br_retrig_page();
 #ifdef BR_PATTERN_SONG
@@ -204,7 +182,8 @@ static void br_smk_controls(uint32_t buttons, uint32_t released, uint32_t *keys,
     previous_mode = (uint8_t)(mode | BR_SMK_BLOCK_SCREEN << 2);
     /* PADS (HOME screen 4): DRUMS plays the drum track from every page whose pads are free, PUNCH is the
      * punch effects. A change of job lets go of everything first: one pass with no pad held. */
-    uint32_t route = smk_pad_route(mode, 0u, br_punch_page(), br_smk_pad_mode, br_smk_chord_active());
+    br_smk_lock_pads(pressed, held);
+    uint32_t route = smk_pad_route(mode || br_plock_keys(), 0u, br_punch_page(), br_smk_pad_mode, br_smk_chord_active());
     if (route != previous_route) { br_smk_drum_pads(0, 0, velocity); previous_route = (uint8_t)route; }
     /* CHORD: the pads are the chord's; any other route lets every chord pad go (no stuck pad on return). */
     br_smk_chord_pads(route == SMK_PADROUTE_CHORD ? pressed : 0, route == SMK_PADROUTE_CHORD ? held : 0);
@@ -229,7 +208,7 @@ static void br_smk_controls(uint32_t buttons, uint32_t released, uint32_t *keys,
         br_ui.redraw = 1u;
     }
     if (!mode) {
-        br_smk_seq_keys(&seq_key_held, 0u, 0u, 0u, fm1_in.key_vel + SMK_KEY_F3);
+        br_smk_seq_keys(&seq_key_held, 0u, 0u, 0u, smk_key_velocity + SMK_KEY_F3);
         br_smk_kb_seq(0u, 0u, 0);
         return;
     }
@@ -238,10 +217,11 @@ static void br_smk_controls(uint32_t buttons, uint32_t released, uint32_t *keys,
         uint32_t p = br_ui.part;
         int kit = br_is_kit(br_part[p].sound.preset);
         br_smk_seq_keys(&seq_key_held, *keys, *edges, br_seq_grid_page() && !kit,
-                        fm1_in.key_vel + SMK_KEY_F3);
+                        smk_key_velocity + SMK_KEY_F3);
         /* Tonal track: the keys held together are a chord group that a held or tapped step pad takes, and
          * otherwise the note or chord new steps get (br_smk_kb_seq). */
-        if (!kit) br_smk_kb_seq(*keys, *edges, fm1_in.key_vel + SMK_KEY_F3);
+        if (!kit) br_smk_kb_seq(br_smk_key_mask(*keys, outer_held), br_smk_key_mask(*edges, outer_edges),
+                                smk_key_velocity);
         else {
             br_smk_kb_seq(0u, 0u, 0);
             if (!br_step_press_pending() && !br_retrig_editing())
@@ -251,7 +231,7 @@ static void br_smk_controls(uint32_t buttons, uint32_t released, uint32_t *keys,
         (void)p;
         *keys = *edges = 0;
     }
-    if (mode != 1u) { br_smk_seq_keys(&seq_key_held, 0u, 0u, 0u, fm1_in.key_vel + SMK_KEY_F3); br_smk_kb_seq(0u, 0u, 0); }
+    if (mode != 1u) { br_smk_seq_keys(&seq_key_held, 0u, 0u, 0u, smk_key_velocity + SMK_KEY_F3); br_smk_kb_seq(0u, 0u, 0); }
     editor_pads = (uint16_t)((editor_pads | pressed) & held);
     for (uint32_t pad = 0; pad < SMK_NPAD; ++pad) {
         uint32_t bit = 1u << pad;
@@ -268,7 +248,7 @@ static void br_smk_pad_lights(void)
     static uint32_t next;
     if ((int32_t)(fm1_ms - next) < 0) return;
     next = fm1_ms + 25u;
-    int grid = br_seq_grid_page() || br_retrig_page();
+    int grid = br_seq_grid_page() || br_retrig_page() || br_plock_keys();
     uint32_t part = br_ui.part;
     int kit = br_is_kit(br_part[part].sound.preset);
     for (uint32_t pad = 0; pad < SMK_NPAD; ++pad) {
@@ -292,8 +272,11 @@ static void br_smk_pad_lights(void)
             int valid = step < br_part[part].length;
             int on = valid && br_step_active(part, step, br_ui.lane, (uint32_t)kit);
             int cursor = valid && (step == br_ui.cursor || (br_playing && step == br_step_pos[part]));
-            if (cursor) padled_set(pad, 24u, 12u, 2u);
+            if (br_ui.chord_entry && step == br_ui.chord_entry_step) padled_set(pad, 24u, 24u, 24u);
+            else if (cursor) padled_set(pad, 24u, 12u, 2u);
             else if (on) padled_set(pad, kit ? 19u : 1u, kit ? 3u : 18u, kit ? 13u : 12u);
+            else if (valid && br_plock_apply(BR_PLOCK_LIVE, BR_PLOCK_KEY(part, step), 0))
+                padled_set(pad, kit ? 10u : 1u, kit ? 2u : 9u, kit ? 7u : 6u);
             else padled_set(pad, 0u, valid ? 2u : 0u, valid ? 3u : 0u);
         } else if (!es.mode && br_smk_chord_active()) {
             /* CHORD: types white-ish, extensions orange, LOCK blue, KEY green, voicing cyan; pads 4..7 dark.

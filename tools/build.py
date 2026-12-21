@@ -41,10 +41,12 @@ LDR = OUT / "loader"
 sys.path.insert(0, str(SRC / "tools"))
 import fm1pkg_make  # noqa: E402
 import lz4blk  # noqa: E402
+import ram_code  # noqa: E402
 import check_runtime_ram  # noqa: E402
 
 APP_XIP = 0x02000120                # app.bin offset 0 in the XIP map; the SPL jumps here
 APP_SLOT = fm1pkg_make.APP_SLOT
+PACK_RAM_CODE = "-DFM1_PACK_RAM_CODE=1"
 LOADER_LOAD = 0x01C0A800
 LOADER_NAME = b"usb_hid_ota.bin"    # the file name the SPL looks for
 DOCKER_IMAGE = os.environ.get("JIELI_DOCKER_IMAGE", "debian:bookworm-slim")
@@ -61,9 +63,9 @@ BRAIDS_CPP = [
 APP_C = [FW / "src" / "audio_fixed8_plan_unit.c"]
 PATTERN_TARGET_EXPERIMENT = False
 PATTERN_DEVICE_CANDIDATE = False
-PATTERN_PROJECT_UI_TARGET_EXPERIMENT = False
+DSP_OPT = "O3"
 POLY_RECORDED = False               # FM-1 with polyphony: build-settings.json records "polyphony": true
-POLY_SIZE_CONSTRAINED = False       # = firmware/product.h BR_POLY_SIZE_CONSTRAINED (FM-1 with polyphony)
+POLY_SIZE_CONSTRAINED = False       # = firmware/product.h BR_POLY_SIZE_CONSTRAINED
 DSP_C = []
 HAL_C = [FW / "hal" / "fm1_cpu1_snapshot.c",
          FW / "hal" / "fm1_cpu1_worker_target.c",
@@ -92,10 +94,9 @@ def plaits_relative(src):
 
 # Exact allowlist of Plaits translation units compiled at -Os (selector FM1_PLAITS_COLD_TU_OS).
 PLAITS_COLD_TU_OS_SOURCES = frozenset(PLAITS_MANIFEST["cold_tu_os"]["sources"])
-# Size-constrained polyphony (FM-1 with polyphony only, = product.h BR_POLY_SIZE_CONSTRAINED):
+# Size-constrained polyphony (both instruments, = product.h BR_POLY_SIZE_CONSTRAINED):
 # Plaits translation units compiled at -Os instead of the DSP level so the HD image fits the
 # app slot. Only the -O level changes (floating-point flags stay those of the DSP build).
-# Every other configuration (FM-1 without polyphony, SMK-37) is unaffected.
 POLY_SIZE_OS_SOURCES = frozenset(PLAITS_MANIFEST["poly_size_os"]["sources"])
 LINE = re.compile(r"^\s*([0-9a-f]+):\s+((?:[0-9a-f]{2} )+)\s*\t(.*)$")
 
@@ -141,7 +142,7 @@ TARGETS = {
         "app_slot": 0x97400,                        # XIP LENGTH substituted into app.ld
         "polyphony": True,                          # the instrument build: -DBR_CAP_POLY=1
         "poly_split_outputs": False,                # no polyphony keys in build-settings.json (as JamesOS-K)
-        "poly_size_constrained": False,             # 36 KB free: keeps its code generation
+        "poly_size_constrained": True,              # same cold code and engine profile as FM-1
         "out_suffix": "smk37",                      # build/<dir>-smk37: never mixes with FM-1 outputs
         "scanner_helpers": "SMK_SCANNER_HELPERS",
         "smk37_layout": True,
@@ -316,10 +317,15 @@ def tc(tool, *args):
         i = cmd.index("-o"); name = cmd[i + 1].replace("/", "__")
         v = cmd[:i] + ["-o", str(Path(vdir, name + ".tmp.o"))] + cmd[i + 2:] + ["-mllvm", "-verify-machineinstrs"]
         rv = subprocess.run(v, cwd=SRC, capture_output=True, text=True)
-        bad = rv.returncode or "Bad machine code" in rv.stderr
-        Path(vdir, name + (".FAIL" if bad else ".ok")).write_text(f"rc={rv.returncode}\n" + (rv.stderr if bad else ""))
+        diagnostics = rv.stdout + rv.stderr
+        bad = rv.returncode or "Bad machine code" in diagnostics
+        marker = Path(vdir, name + (".FAIL" if bad else ".ok"))
+        marker.write_text(f"rc={rv.returncode}\n" + (diagnostics if bad else ""))
+        if bad:
+            sys.stderr.write(diagnostics)
+            raise SystemExit(f"build: LLVM machine verifier failed for {cmd[i + 1]} (see {marker})")
         # Schedule Plaits R3 instructions only after the machine verifier passes.
-        if not bad and Path(cmd[i + 1]).name.startswith("plaits_upstream_plaits_dsp_") and name.endswith(".cc.o"):
+        if Path(cmd[i + 1]).name.startswith("plaits_upstream_plaits_dsp_") and name.endswith(".cc.o"):
             source, = [Path(arg) for arg in cmd if arg.endswith(".cc")]
             subprocess.run([sys.executable, "-B", "firmware/plaits/build/r3_schedule.py",
                             Path(cmd[0]).parents[2] / "llvm/bin", cmd[i + 1], source.stem], cwd=SRC, check=True)
@@ -356,6 +362,17 @@ def configured_macro(source_path, name, default=0):
         if product:
             return int(product.group(1))
     return check_runtime_ram._macro(SRC, source_path, name, default)
+
+
+def master_finish_stream_enabled():
+    """Resolve the same master finish for --print-config and the linked RAM checks."""
+    # instrument_fx.c requires fusion even when the streaming master is off.
+    if configured_macro("firmware/src/instrument.h", "BR_AUDIO_FUSION_ONLY_BUILD", None) != 1:
+        raise SystemExit("the inline master finish requires BR_AUDIO_FUSION_ONLY_BUILD=1")
+    stream = configured_macro("firmware/src/instrument_fx.c", "BR_FX_FINISH_MASTER_STREAM", None)
+    if stream not in (0, 1):
+        raise SystemExit("BR_FX_FINISH_MASTER_STREAM must be exactly zero or one")
+    return bool(stream)
 
 
 # ---- update loader
@@ -471,7 +488,15 @@ PLAITS_SCHEDULE = {
 }
 
 
+def kit_r3_schedule():
+    return PATTERN_DEVICE_CANDIDATE and llvm_toolchain()
+
+
 def plaits_source_dsp_flags(dsp_flags, relative, cold_tu_os_enabled):
+    # The kit wrapper fits its per-key dispatch into fewer flash
+    # lines at O2. Keep engine flags and floating-point options intact.
+    if relative == PLAITS_KIT_CPP.name and kit_r3_schedule():
+        return [*dsp_flags, "-O2", "-mllvm", "-post-RA-scheduler"]
     prefix = "upstream/plaits/dsp/"
     if relative.startswith(prefix) and llvm_toolchain():
         options = PLAITS_SCHEDULE.get(relative[len(prefix):])
@@ -492,7 +517,7 @@ def plaits_source_dsp_flags(dsp_flags, relative, cold_tu_os_enabled):
 # under the 4,320 B of comb kernel it replaced.
 RV2_CORE_RAM_LIMIT = 3072
 # RAM bound of the DRIVE per-sample loop (br_fx_drive_run, all three shapers and the mix);
-# measured 1,362 B on fm1. Its block setup, br_fx_drive_block, stays in XIP flash.
+# measured 1,362 B on fm1. The separate block setup is bounded in CONTROL_RAM_LIMITS.
 DRIVE_RUN_RAM_LIMIT = 1400
 # RAM bounds of the Plaits kit drum loops (AnalogBassDrum::RenderRam and
 # SquareNoise::RenderRam, both call-free); their callers stay in XIP flash.
@@ -512,7 +537,7 @@ XIP_MAP = re.compile(r"XIP    \(rx\)  : ORIGIN = 0x02000120, LENGTH = (0x[0-9A-F
 
 
 def app_linker_script():
-    """firmware/app.ld for FM-1; for another target the same script with its XIP length."""
+    """Derive the target's load layout without changing the application slot."""
     source = FW / "app.ld"
     text = source.read_text()
     found = XIP_MAP.findall(text)
@@ -520,8 +545,17 @@ def app_linker_script():
         raise ValueError("unexpected XIP map in firmware/app.ld")
     if TARGET["app_slot"] != fm1pkg_make.APP_SLOT:
         text = XIP_MAP.sub(f"XIP    (rx)  : ORIGIN = 0x02000120, LENGTH = 0x{TARGET['app_slot']:X}\n", text)
+    if PACK_RAM_CODE in CFLAGS:
+        # Keep the linked instructions in the ELF for all the usual audits.
+        # Only .text and .data have direct flash loads. Their end is the
+        # start of the packed RAM code, added after linking.
+        if text.count("> RAMTEXT AT > XIP") != 2:
+            raise ValueError("unexpected RAM code load layout")
+        text = text.replace("> RAMTEXT AT > XIP", "> RAMTEXT")
+        text += "\n_ram_pack_start = LOADADDR(.data) + SIZEOF(.data);\n"
+        text += "_app_slot_end = ORIGIN(XIP) + LENGTH(XIP);\n"
     if ram_code_limit() == 0x01C06000:
-        if TARGET["app_slot"] == fm1pkg_make.APP_SLOT:
+        if TARGET["app_slot"] == fm1pkg_make.APP_SLOT and PACK_RAM_CODE not in CFLAGS:
             return source
         GEN.mkdir(parents=True, exist_ok=True)
         target = GEN / f"app-{TARGET['out_suffix']}.ld"
@@ -563,9 +597,9 @@ def llvm_tu_flags(cmd):
 
 
 def foreground_size_flags():
-    # Share repeated R3 instruction sequences across the FM-1 foreground
+    # Share repeated R3 instruction sequences across the foreground
     # and within each pattern unit. Keep DSP and the loader unchanged.
-    if PATTERN_DEVICE_CANDIDATE and not TARGET["smk37_layout"] and llvm_toolchain():
+    if PATTERN_DEVICE_CANDIDATE and llvm_toolchain():
         return ["-mllvm", "-enable-machine-outliner=always",
                 "-mllvm", "-outliner-benefit-threshold=10"]
     return []
@@ -574,8 +608,15 @@ def foreground_size_flags():
 def app_size_link_flags():
     # Fit Plaits and deferred QuickSave together by sharing identical sections
     # across objects. Keep functions with significant addresses distinct.
-    if PATTERN_DEVICE_CANDIDATE and not TARGET["smk37_layout"] and llvm_toolchain():
-        return ["--icf=safe"]
+    if PATTERN_DEVICE_CANDIDATE and llvm_toolchain():
+        flags = ["--icf=safe"]
+        if control_ram_enabled() and not TARGET["smk37_layout"]:
+            # Keep the normal vector and runtime prefix through fm1_midi_out_pending.
+            # The remaining entries spread frequently interleaved audio routines
+            # over flash cache sets. LLD uses symbol names, including the exact
+            # Plaits specializations. Unlisted sections keep their input order.
+            flags.append("--symbol-ordering-file=tools/fm1_audio.order")
+        return flags
     return []
 
 
@@ -599,7 +640,8 @@ def build_app(optimization, dsp_optimization):
             ("cc", "-c", FW / "hal" / "fm1_vec.S", "-o", OUT / "fm1_vec.o"),
             ("cc", "-c", FW / "hal" / "fm1_isr.S", "-o", OUT / "fm1_isr.o"),
             ("cc", *flags, *foreground_size_flags(), "-DBR_SPLIT_AUDIO=1", "-c", FW / "src" / "dinghy.c", "-o", OUT / "dinghy.o"),
-            ("cc", *dsp_flags, "-DBR_SPLIT_AUDIO=1", "-c", FW / "src" / "instrument_audio_unit.c",
+            ("cc", *dsp_flags, "-DBR_SPLIT_AUDIO=1", f"-DBR_CONTROL_RAM={int(bool(control_ram_enabled()))}",
+             "-c", FW / "src" / "instrument_audio_unit.c",
              "-o", OUT / "instrument_audio_unit.o")]
     for src in APP_C:
         app_flags = [*flags, *foreground_size_flags(), "-Oz", "-DBR_SPLIT_AUDIO=1"] if PATTERN_TARGET_EXPERIMENT and src.stem.startswith("pattern_") else flags
@@ -661,8 +703,11 @@ def build_app(optimization, dsp_optimization):
     def symv(name):
         return int(re.search(r"^([0-9a-f]+) .*\s" + name + r"$", syms, re.M).group(1), 16)
     img = bytearray((OUT / "text.bin").read_bytes())
-    # RAM code/data follow .text at their load addresses; startup copies them by words.
-    for sect, lname in (("ramtext.bin", "_rt_load"), ("ramaudio.bin", "_ra_load"), ("data.bin", "_data_load")):
+    # The early clock leaf at the start of .data is always copied directly.
+    loads = [("data.bin", "_data_load")]
+    if PACK_RAM_CODE not in CFLAGS:
+        loads = [("ramtext.bin", "_rt_load"), ("ramaudio.bin", "_ra_load"), *loads]
+    for sect, lname in loads:
         load = symv(lname)
         if load % 4:
             raise SystemExit(f"{lname} {load:#x} is not word aligned")
@@ -672,6 +717,26 @@ def build_app(optimization, dsp_optimization):
                 raise SystemExit(f"{lname} overlaps the image")
             img += b"\xff" * (load - APP_XIP - len(img))
             img += blob
+    if PACK_RAM_CODE in CFLAGS:
+        start = symv("_ram_pack_start")
+        if start != APP_XIP + len(img) or start % 4 or symv("_app_slot_end") != APP_XIP + APP_SLOT:
+            raise SystemExit("packed RAM code outside the expected load layout")
+        rt_bytes = (OUT / "ramtext.bin").read_bytes()
+        ra_bytes = (OUT / "ramaudio.bin").read_bytes()
+        if (len(rt_bytes) != symv("_rt_end") - symv("_rt_start") or
+                len(ra_bytes) != symv("_ra_end") - symv("_ra_start") or
+                symv("_rt_end") != symv("_ra_start")):
+            raise SystemExit("RAM code length differs from the linked range")
+        if not APP_XIP <= symv("fm1_unpack_ram_code") < symv("_etext"):
+            raise SystemExit("RAM code decoder must run from flash")
+        raw = rt_bytes + ra_bytes
+        packed = ram_code.pack(raw)
+        img += packed
+        if len(img) > APP_SLOT:
+            raise SystemExit(f"packed image exceeds the application slot by {len(img) - APP_SLOT} B")
+        if ram_code.unpack(img[start - APP_XIP:], len(raw)) != raw:
+            raise SystemExit("packed RAM code differs from the linked instructions")
+        print(f"RAM code: {len(raw)} B packed into {len(packed)} B including header")
     img += b"\xff" * (-len(img) % 4)
     (OUT / "dinghy.bin").write_bytes(img)
     return bytes(img), syms, dis, rt, ra
@@ -686,6 +751,34 @@ def ram_text_calls(disassembly):
                                      instruction.group(3).split("<", 1)[0]):
             calls.append(line)
     return calls
+
+
+def check_chord_headers(symbols, image):
+    """Compare the linked C++ state size with the two C buffers before packaging."""
+    size_symbol = "plaits_state_header_bytes"
+    buffers = ("br_chord_header0", "br_chord_header1")
+    records = {}
+    for line in symbols.splitlines():
+        fields = line.split()
+        if fields and fields[-1] in (*buffers, size_symbol):
+            name = fields[-1]
+            if name in records or len(fields) < 5 or "O" not in fields:
+                raise ValueError(f"duplicate or invalid object {name}")
+            records[name] = int(fields[0], 16), fields[-3], int(fields[-2], 16)
+    if missing := {size_symbol, *buffers} - records.keys():
+        raise ValueError("missing " + ", ".join(sorted(missing)))
+    address, section, size = records[size_symbol]
+    offset = address - APP_XIP
+    if section != ".text" or size != 4 or not 0 <= offset <= len(image) - size:
+        raise ValueError(f"invalid {size_symbol} in flash")
+    required, = struct.unpack_from("<I", image, offset)
+    if not required or required % 8:
+        raise ValueError(f"invalid Plaits header length {required}")
+    for name in buffers:
+        address, section, capacity = records[name]
+        if section != ".bss" or address % 8 or capacity < required:
+            raise ValueError(f"{name} at {address:#x} in {section} has {capacity} bytes, "
+                             f"needs {required} aligned to 8 in BSS")
 
 
 def check_mboot_clock_image(symbols, listing, image):
@@ -855,16 +948,53 @@ def fixed8_solver_xip_check(symbols):
     return errors
 
 
-def center_wow_xip_check(symbols, listing):
-    """Check guarded flash WOW and preserve the ordinary RAM master entry."""
+# Distribution firmware places shared delay, half-rate modulation, master range
+# and BIT in flash to make room for frequently visited routines.
+CONTROL_RAM_LIMITS = {
+    "br_audio_build_fusion_jobs": 864,
+    "br_global_lfo_advance": 704, "br_smooth_sends": 224, "br_send_walk": 96,
+    "br_gf_apply": 512, "br_fx_drive_block": 768, "br_gd_prepare_send": 960,
+    "br_gr_block": 1792, "br_audio_source_graph_layout": 768, "br_master_ladder_heat": 448,
+}
+CONTROL_FLASH_LIMITS = {
+    "br_fx_stage_mod_rate2_block": 704,
+    "br_master_bit_process": 768, "br_master_bit_quantize": 80,
+    "br_fx_stage_delay_block": 896, "br_fx_delay_rate2_step": 2304,
+    "br_fx_reverb_compress16": 64, "br_fx_reverb_decompress16": 64,
+}
+
+
+def control_placement():
+    ram, flash = CONTROL_RAM_LIMITS.copy(), CONTROL_FLASH_LIMITS.copy()
+    if TARGET["smk37_layout"]:
+        flash["br_gr_block"] = ram.pop("br_gr_block")
+    return ram, flash
+
+
+def control_ram_enabled():
+    fx = "firmware/src/instrument_fx.c"
+    return (PATTERN_DEVICE_CANDIDATE and llvm_toolchain()
+            and not configured_macro("firmware/src/instrument_diagnostic.c", "FM1_DEVELOPMENT_DIAGNOSTICS", 1)
+            and master_finish_stream_enabled() and configured_macro(fx, "BR_FX_MASTER_CENTER_WOW_XIP")
+            and configured_macro(fx, "BR_FX_GLOBAL_DELAY") and configured_macro(fx, "BR_FX_PREPARE_FLASH", 1)
+            and configured_macro(fx, "BR_FX_MASTER_PREPARE_FLASH", 1))
+
+
+def center_wow_xip_check(symbols, listing, control_ram=False):
+    """Check guarded flash WOW and the product-specific master entry."""
     errors = []
     sections = {}
     for line in symbols.splitlines():
         fields = line.split()
         if len(fields) >= 6 and fields[2] == "F":
             sections.setdefault(fields[-1], []).append(fields)
-    for name, section, limit in (("br_master_fx_process_range", ".ram_audio", 3072),
-                                 ("br_master_center_wow_xip", ".text", 3072)):
+    limits = [("br_master_fx_process_range", ".text" if control_ram else ".ram_audio", 3072),
+              ("br_master_center_wow_xip", ".text", 3072)]
+    if control_ram:
+        ram, flash = control_placement()
+        limits.extend((name, ".ram_audio", limit) for name, limit in ram.items())
+        limits.extend((name, ".text", limit) for name, limit in flash.items())
+    for name, section, limit in limits:
         rows = sections.get(name, [])
         if len(rows) != 1 or rows[0][3] != section:
             errors.append(f"center WOW XIP requires unique {name} in {section}")
@@ -882,6 +1012,21 @@ def center_wow_xip_check(symbols, listing):
             errors.append(f"center WOW XIP missing listing for {name}")
             return ""
         return match.group(0)
+    if control_ram:
+        for name in ("br_master_bit_quantize", "br_fx_reverb_compress16", "br_fx_reverb_decompress16"):
+            if re.search(r"\b(?:call\w*|syscall)\b|\bgoto\s+\w", body(name)):
+                errors.append(f"{name} must be a call-free XIP leaf")
+        # The linker may truncate a direct branch between flash and RAM.
+        # Audit both directions for the functions placed by this profile.
+        moved = set(CONTROL_FLASH_LIMITS) | set(CONTROL_RAM_LIMITS)
+        for caller, code in re.findall(r"(?ms)^(\w+):(.*?)(?=^\s*\.size\s+\1\s*,)", listing):
+            if caller not in sections:
+                continue
+            for callee in re.findall(r"\b(?:call\w*|goto)\s+(\w+)", code):
+                if caller not in moved and callee not in moved:
+                    continue
+                if callee in sections and sections[caller][0][3] != sections[callee][0][3]:
+                    errors.append(f"direct branch crosses RAM/flash regions: {caller} to {callee}")
     entry = body("br_master_fx_process_range")
     xip = body("br_master_center_wow_xip")
     calls = re.findall(r"(?m)^\s*call\s+(\S+)", xip)
@@ -899,12 +1044,19 @@ def center_wow_xip_check(symbols, listing):
     if ("br_master_center_wow_xip" not in entry or
             "br_master_center_wow_xip" in entry_calls or
             not any(re.fullmatch(r"r(?:[0-9]|1[0-5])", c) for c in entry_calls)):
-        errors.append("center WOW RAM entry must invoke the XIP routine indirectly")
+        errors.append("center WOW entry must invoke the XIP routine indirectly")
     return errors
 
 
 def check(img, syms, dis, rt, ra):
-    errors, notes = [], []
+    errors, notes = check_runtime_ram.retained_layout_errors(syms), []
+    if not errors:
+        notes.append("NOINIT retained record addresses and sizes match the append-only layout")
+    if PATTERN_DEVICE_CANDIDATE and configured_macro("firmware/src/instrument.h", "BR_CHORD_VOICE"):
+        try:
+            check_chord_headers(syms, img)
+        except ValueError as exc:
+            errors.append(f"chord voice storage: {exc}")
     if configured_macro("firmware/product.h", "FM1_MBOOT_RUNTIME_396"):
         # -D decodes even an output .data section marked DATA by the vendor linker.
         listing = tc("common/bin/objdump", "-D", "-j", ".data", OUT / "dinghy.elf")
@@ -969,7 +1121,6 @@ def check(img, syms, dis, rt, ra):
         "br_fx_pan_stereo", "br_fx_drive", "br_fx_mod_delay_q8", "br_fx_mod",
         "br_fx_delay_samples_ram", "br_fx_delay", "br_fx_progress_get",
         "br_fx_delay_note_samples", "br_fx_delay_long_decimate", "br_fx_delay_storage_reset",
-        "br_fx_process_pipeline",
         # Silent-finish fast path: the compressor rest check outlines the gain step.
         "br_comp_next_mix_gain", "br_fx_comp_at_rest", "br_fx_finish_inputs_silent",
         "fm1_cpu1_worker_start_stub", "fm1_cpu1_worker_main",
@@ -1044,10 +1195,6 @@ def check(img, syms, dis, rt, ra):
             errors.append(f"feedback leaf must be unique, <={leaf_limit} bytes, and call-free: " + codec_symbol)
         else:
             notes.append(f"feedback leaf: exact symbol, <={leaf_limit} bytes, call-free: " + codec_symbol)
-    fusion_only = check_runtime_ram._macro(
-        SRC, "firmware/src/instrument.h", "BR_AUDIO_FUSION_ONLY_BUILD", 0)
-    if fusion_only not in (0, 1):
-        errors.append("BR_AUDIO_FUSION_ONLY_BUILD must be exactly zero or one")
     required_ram_audio = {fields[-1] for fields in renderer_functions} | {
         "br_fx_process_ram", "br_fx_process_track_job", "br_fx_process_track_job_cpu1",
         "br_fx_worker_track_batch", "fm1_cpu1_worker_start_stub", "fm1_cpu1_worker_main",
@@ -1076,8 +1223,7 @@ def check(img, syms, dis, rt, ra):
         errors.extend(xip_errors)
         if not xip_errors:
             notes.append("fixed-eight solver: unique XIP .text function; RAM selector disabled")
-    finish_stream = check_runtime_ram._macro(
-        SRC, "firmware/src/instrument_fx.c", "BR_FX_FINISH_MASTER_STREAM", 0)
+    control_ram = control_ram_enabled()
     range_symbol = "br_master_fx_process_range"
     wow_xip = configured_macro("firmware/src/instrument_fx.c", "BR_FX_MASTER_CENTER_WOW_XIP", 0)
     if wow_xip not in (0, 1):
@@ -1151,6 +1297,12 @@ def check(img, syms, dis, rt, ra):
             baseline_ram_names.add('br_fx_run_cpu0_batch')
         # The product's own approved key-scanning helpers live in RAM too (the SMK-37's are smk__*).
         baseline_ram_names |= set(getattr(check_runtime_ram, TARGET["scanner_helpers"]))
+        if control_ram:
+            ram, flash = control_placement()
+            baseline_ram_names -= {range_symbol, *flash}
+            baseline_ram_names.update(ram)
+            expected_ram_audio.update(ram)
+            required_ram_audio.update(ram)
         extra_ram = ram_audio_names - baseline_ram_names
         if extra_ram:
             errors.append(f"center WOW XIP adds RAM functions beyond 3339: {sorted(extra_ram)}")
@@ -1158,18 +1310,19 @@ def check(img, syms, dis, rt, ra):
             wow_listing = (OUT / "instrument_audio_unit.s").read_text()
         except OSError:
             wow_listing = ""
-        wow_errors = center_wow_xip_check(syms, wow_listing)
+        wow_errors = center_wow_xip_check(syms, wow_listing, control_ram)
         errors.extend(wow_errors)
         if not wow_errors:
             notes.append("center WOW XIP: bounded flash kernel and indirect RAM fallback")
     elif any(fields and fields[-1] == "br_master_center_wow_xip"
              for fields in (line.split() for line in syms.splitlines())):
         errors.append("center WOW XIP routine present while selector is disabled")
-    if finish_stream not in (0, 1):
-        errors.append("BR_FX_FINISH_MASTER_STREAM must be exactly zero or one")
-    if finish_stream:
-        if not fusion_only:
-            errors.append("stream master requires the approved fusion/inline configuration")
+    if control_ram:
+        if any(line.split()[-1:] == ["br_master_fx_process_frame"] for line in syms.splitlines()):
+            errors.append("stream master must inline the frame kernel into the XIP range helper")
+        notes.append("Controls and SAT in RAM, bounded master range, BIT and delay in XIP, reverb driver in " +
+                     ("XIP" if TARGET["smk37_layout"] else "RAM"))
+    elif master_finish_stream_enabled():
         expected_ram_audio.add(range_symbol)
         required_ram_audio.add(range_symbol)
         range_fields = [f for f in ram_audio_functions if f[-1] == range_symbol]
@@ -1212,7 +1365,7 @@ def check(img, syms, dis, rt, ra):
             if (len(rows) != 1 or rows[0][3] != ".text" or
                     int(rows[0][-2], 16) > cold_limit or cold_symbol in ram_audio_names):
                 errors.append(f"cold master setup must be unique bounded XIP code: {cold_symbol}")
-        notes.append("master setup: bounded XIP control/coefficient preparation; sample kernels remain in RAM")
+        notes.append("master setup: bounded XIP control/coefficient preparation")
     fx_prepare_flash = check_runtime_ram._macro(
         SRC, "firmware/src/instrument_fx.c", "BR_FX_PREPARE_FLASH", 1)
     if fx_prepare_flash not in (0, 1):
@@ -1349,9 +1502,7 @@ def check(img, syms, dis, rt, ra):
         else:
             notes.append(f"Plaits drum RAM loop: {drum_symbol} {int(drum_fields[0][-2], 16)} B of <= "
                          f"{drum_limit}, compiler body call-free")
-    if not fusion_only:
-        required_ram_audio.add("br_fx_process_pipeline")
-    elif any("br_audio_pipeline_frames" in line for line in syms.splitlines()):
+    if any("br_audio_pipeline_frames" in line for line in syms.splitlines()):
         errors.append("fusion-only build unexpectedly retains experimental pipeline frame buffers")
     if len(renderer_functions) != 8 or not ram_audio_names.issubset(expected_ram_audio) or not (
             required_ram_audio.issubset(ram_audio_names)):
@@ -1449,7 +1600,7 @@ def build_settings(a, capture, runtime_ram_settings, report):
     """build-settings.json; report is the package validation (None: no package)."""
     per_source_optimization = {
         **{str(src.relative_to(FW)): a.app_opt for src in [FW / "src" / "dinghy.c", *APP_C]},
-        **{str(src.relative_to(FW)): a.dsp_opt for src in [FW / "src" / "instrument_audio_unit.c", *DSP_C, *BRAIDS_CPP, *PLAITS_CPP]},
+        **{str(src.relative_to(FW)): DSP_OPT for src in [FW / "src" / "instrument_audio_unit.c", *DSP_C, *BRAIDS_CPP, *PLAITS_CPP]},
         **{str(src.relative_to(FW)): "Os" for src in HAL_C},
         "loader/loader.c": "Os",
     }
@@ -1459,6 +1610,8 @@ def build_settings(a, capture, runtime_ram_settings, report):
         for relative in sorted(POLY_SIZE_OS_SOURCES):
             per_source_optimization["plaits/" + relative] = "Os"
     cold_tu_os_enabled = plaits_cold_tu_os()
+    if kit_r3_schedule():
+        per_source_optimization[str(PLAITS_KIT_CPP.relative_to(FW))] = "O2"
     cold_tu_os_selected_sources = []
     if cold_tu_os_enabled:
         cold_tu_os_selected_sources = sorted(PLAITS_COLD_TU_OS_SOURCES)
@@ -1497,7 +1650,7 @@ def build_settings(a, capture, runtime_ram_settings, report):
         "requested_defines": list(a.define),
         "compiler_flags": list(CFLAGS),
         "sdk_required_sha256": dict(SDK_SHA256),
-        "app_optimization": a.app_opt, "dsp_optimization": a.dsp_opt,
+        "app_optimization": a.app_opt, "dsp_optimization": DSP_OPT,
         "loader_optimization": "Os",
         "per_source_optimization": per_source_optimization,
         "dinghy_and_pattern_size_flags": foreground_size_flags(),
@@ -1587,7 +1740,8 @@ def resolved_config(a, capture, polyphony, package_name, packaged, missing):
         "release": a.release,
         "app_slot": APP_SLOT,
         "app_slot_hex": f"0x{APP_SLOT:X}",
-        "linker_script": "firmware/app.ld" if APP_SLOT == fm1pkg_make.APP_SLOT else
+        "linker_script": "generated from firmware/app.ld with packed RAM code" if PACK_RAM_CODE in CFLAGS else
+                         "firmware/app.ld" if APP_SLOT == fm1pkg_make.APP_SLOT else
                          f"generated from firmware/app.ld with XIP LENGTH = 0x{APP_SLOT:X}",
         "package_layout": "smk37" if TARGET["smk37_layout"] else "fm1",
         "packaged": packaged,
@@ -1607,15 +1761,13 @@ def resolved_config(a, capture, polyphony, package_name, packaged, missing):
 
 def main():
     global PRODUCT, VERSION, OUT, GEN, LDR, PATTERN_TARGET_EXPERIMENT, CHANNEL
-    global PATTERN_PROJECT_UI_TARGET_EXPERIMENT, PATTERN_DEVICE_CANDIDATE
+    global PATTERN_DEVICE_CANDIDATE
     global TARGET, APP_SLOT, POLY_RECORDED, POLY_SIZE_CONSTRAINED
     ap = argparse.ArgumentParser()
     ap.add_argument("--target", choices=sorted(TARGETS), default="fm1",
                     help="product: fm1 (FM-1, default) or smk37 (SMK-37 Pro)")
     ap.add_argument("--print-config", action="store_true",
                     help="print the resolved target configuration as JSON and exit without building")
-    ap.add_argument("--force-incomplete-target", action="store_true",
-                    help="porting only: try to build a target whose sources are not complete yet")
     ap.add_argument("--release", metavar="X.Y", help="release build: version string X.Y (identity from --product)")
     ap.add_argument("--sdk", type=Path, help="JieLi AC79 SDK checkout (default: $AC79_SDK)")
     ap.add_argument("--product", help="private build's numeric package identity: FM-1_<digits> "
@@ -1625,13 +1777,6 @@ def main():
     ap.add_argument("--app-opt", choices=("Oz", "Os", "O2", "O3"), default=None,
                     help="application optimization level; loader always uses Os (default: Oz for the instrument build, "
                          "Os for the link-only experiments)")
-    ap.add_argument("--dsp-opt", choices=("Os", "O2", "O3"), default="O3",
-                    help="sound-engine optimization level (default: O3)")
-    ap.add_argument("--experimental-expired-pwm", action="store_true", help="FM-1 scanner audit mode; implied for --target fm1")
-    ap.add_argument("--experimental-gpio-compact", action="store_true",
-                    help="enable the experimental compact resynchronized GPIO audit")
-    ap.add_argument("--experimental-gpio-shadow", action="store_true",
-                    help="audit exactly the FM-1 noncompact GPIO shadow experiment; not release-qualified")
     ap.add_argument("--runtime-profile", action="store_true",
                     help="allow explicitly instrumented scanner/VCF builds and classify them as diagnostic-only")
     ap.add_argument("--define", action="append", default=[], metavar="NAME=VALUE",
@@ -1649,8 +1794,6 @@ def main():
                     help="REMOVED: the build without polyphony was retired (29 Nov 2026); this flag is an error")
     ap.add_argument("--pattern-target-experiment", action="store_true",
                     help="build-only unshippable pattern owner RAM/link experiment")
-    ap.add_argument("--pattern-project-ui-target-experiment", action="store_true",
-                    help="link gated, policy-unbound project UI; never install")
     ui_opt = ap.add_mutually_exclusive_group()
     ui_opt.add_argument("--ui-hd", action="store_true",
                         help="the HD interface (-DBR_UI_HD=1), the only interface (accepted, changes nothing)")
@@ -1661,7 +1804,7 @@ def main():
     PRINT_CONFIG_NO_TOOLCHAIN = bool(a.print_config)
     # The instrument build (the "device candidate" of every release since 1.0b) is the default. Only the
     # link-only experiments below ask for something else.
-    if not (a.pattern_target_experiment or a.pattern_project_ui_target_experiment):
+    if not a.pattern_target_experiment:
         a.pattern_device_candidate = True
     if a.app_opt is None:
         a.app_opt = "Oz" if a.pattern_device_candidate else "Os"
@@ -1716,16 +1859,21 @@ def main():
                           "FM1_PLAITS_KIT_NATIVE_RATE", "FM1_RAM_CODE_GUARD_CSYNC", "FM1_RAM_CODE_GUARD_READ",
                           "FM1_RAM_CODE_GUARD_WRITE", "FM1_TIMER5_RAM", "FM1_UART1_CON_READ"}
     for define in a.define:
+        if define.split("=", 1)[0] == "FM1_PACK_RAM_CODE":
+            ap.error("FM1_PACK_RAM_CODE is selected by the application load layout")
         if not re.fullmatch(r"[A-Z_][A-Z0-9_]*(=[A-Za-z0-9_]+)?", define):
             ap.error(f"--define {define!r}: expected NAME or NAME=VALUE")
         if define.split("=", 1)[0] in COLLAPSED_SWITCHES:
             ap.error(f"--define {define!r}: this switch was removed from the source; its code is always as built for the units")
         CFLAGS.append("-D" + define)
+    try:
+        master_finish_stream_enabled()
+    except SystemExit as exc:
+        ap.error(str(exc))
     if polyphony:                   # kept on the command line of the instrument build; product.h fixes it at 1
         CFLAGS.append("-DBR_CAP_POLY=1")
     if a.diagnostics == "distribution" and (a.runtime_profile or a.pattern_sector_test or a.pattern_panel_test or
-            (a.pattern_target_experiment and not a.pattern_device_candidate) or
-            (a.pattern_project_ui_target_experiment and not a.pattern_device_candidate)):
+            (a.pattern_target_experiment and not a.pattern_device_candidate)):
         ap.error("distribution diagnostics cannot be combined with profiling or experimental test modes")
     capture = 1 if a.diagnostics == "development" else 0
     CFLAGS.extend([f"-DFM1_FAULT_RAM_CODE_CAPTURE_READ={capture}",
@@ -1742,13 +1890,10 @@ def main():
     if a.pattern_panel_test and not a.pattern_device_candidate:
         ap.error("pattern panel test requires a device candidate")
     if a.pattern_device_candidate:
-        if a.app_opt != "Oz" or a.dsp_opt != "O3":
-            ap.error("pattern device candidate requires explicit --app-opt Oz and default O3 DSP")
+        if a.app_opt != "Oz":
+            ap.error("the instrument build requires --app-opt Oz")
         PATTERN_DEVICE_CANDIDATE = True
         a.pattern_target_experiment = True
-        a.pattern_project_ui_target_experiment = True
-    if a.pattern_project_ui_target_experiment and not a.pattern_target_experiment:
-        ap.error("the pattern UI experiment requires --pattern-target-experiment")
     if a.pattern_target_experiment:
         if a.release and not PATTERN_DEVICE_CANDIDATE:
             ap.error("pattern target experiment cannot be a release")
@@ -1775,11 +1920,9 @@ def main():
             # (firmware/product.h).
             APP_C.append(FW / "src" / "project_delete_gate.c")
             APP_C.append(FW / "src" / "project_delete_protocol.c")
-        if a.pattern_project_ui_target_experiment:
-            PATTERN_PROJECT_UI_TARGET_EXPERIMENT = True
             CFLAGS.append("-DFM1_PATTERN_PROJECT_TARGET=1")
-            if not PATTERN_DEVICE_CANDIDATE:
-                APP_C.append(FW / "src" / "pattern_project_target_bridge.c")
+            if a.target == "fm1" and a.diagnostics == "distribution" and llvm_toolchain():
+                CFLAGS.append(PACK_RAM_CODE)
     if TARGET["out_suffix"]:
         suffix = TARGET["out_suffix"]
         OUT = OUT / suffix if OUT == SRC / "build" else OUT.parent / (OUT.name + "-" + suffix)
@@ -1805,17 +1948,9 @@ def main():
     check_runtime_ram.PINS_STRICT = bool(a.release)
     packaged = not (PATTERN_TARGET_EXPERIMENT and not PATTERN_DEVICE_CANDIDATE) and \
         not (TARGET["package_requires_device_candidate"] and not PATTERN_DEVICE_CANDIDATE)
-    # The FM-1's shipped key scanner (firmware/hal/fm1_input.h defaults) is the shadow-GPIO path with expired
-    # dim pulses skipped. Its linked RAM placement is audited in that mode; the two options are kept so existing
-    # command lines still work, and are implied for the FM-1.
-    if a.target == "fm1" and not a.experimental_gpio_compact:
-        a.experimental_gpio_shadow = a.experimental_expired_pwm = True
-    if a.experimental_expired_pwm and not a.experimental_gpio_shadow:
-        ap.error("--experimental-expired-pwm requires --experimental-gpio-shadow")
-    if a.experimental_gpio_shadow and a.experimental_gpio_compact:
-        raise SystemExit("GPIO experimental audit modes are mutually exclusive")
-    if a.experimental_gpio_compact and a.release:
-        ap.error("the compact GPIO experiment is not eligible for release")
+    # The FM-1 scanner uses noncompact shadow GPIO and skips expired dim pulses.
+    # Always check that exact contract against the linked code, including --define overrides.
+    fm1_scanner = a.target == "fm1"
     if a.release and not packaged:
         # Releases are never device candidates (rule above, both targets), and SMK-37 Pro
         # packages only device candidates: a release would produce no package.
@@ -1825,7 +1960,7 @@ def main():
     if a.print_config:
         print(json.dumps(resolved_config(a, capture, polyphony, name, packaged, missing), indent=2))
         return 0
-    if not TARGET["link_ready"] and not a.force_incomplete_target:
+    if not TARGET["link_ready"]:
         raise SystemExit(
             f"build: --target {a.target} ({TARGET['name']}) cannot be built from this tree yet: its "
             f"firmware sources are not ported (missing: {', '.join(missing) or 'none, but not marked link_ready'}). "
@@ -1845,7 +1980,7 @@ def main():
     (OUT / "package-validation.json").unlink(missing_ok=True)
     (OUT / "runtime-ram-audit.json").unlink(missing_ok=True)
     ota = build_loader()
-    img, syms, dis, rt, ra = build_app(a.app_opt, a.dsp_opt)
+    img, syms, dis, rt, ra = build_app(a.app_opt, DSP_OPT)
     errors, notes = check(img, syms, dis, rt, ra)
     hal_err = mmio_check()
     errors += hal_err
@@ -1855,10 +1990,8 @@ def main():
     except ValueError as exc:
         raise SystemExit(f"invalid runtime audit selector: {exc}")
     selectors = check_runtime_ram.configured_selectors(SRC, runtime_selector_overrides)
-    if (selectors["scanner"] or selectors["vcf"] or a.experimental_gpio_shadow or a.experimental_gpio_compact or a.experimental_expired_pwm or
-        (not TARGET["smk37_layout"] and selectors["skip_expired_pwm"]) or
-        selectors["runtime_irq_profile"] or selectors["runtime_chunk_profile"] or selectors["drum_profile"] or a.runtime_profile or
-        (not TARGET["smk37_layout"] and any(selectors["gpio_shift"].values()))):
+    if (fm1_scanner or selectors["scanner"] or selectors["vcf"] or selectors["runtime_irq_profile"] or
+        selectors["runtime_chunk_profile"] or selectors["drum_profile"] or a.runtime_profile):
         smk37 = TARGET["smk37_layout"]
         if PATTERN_TARGET_EXPERIMENT or TARGET["out_suffix"]:
             # Keep build outputs isolated without letting the linked audit read
@@ -1869,12 +2002,12 @@ def main():
                 (audit_root / "build").symlink_to(OUT, target_is_directory=True)
                 runtime_ram_audit = check_runtime_ram.audit_candidate(
                     audit_root, require_original_gpio=True, runtime_profile=a.runtime_profile, smk37=smk37,
-                    shadow_gpio=a.experimental_gpio_shadow, experimental_gpio_shift=a.experimental_gpio_compact, expired_pwm=a.experimental_expired_pwm, overrides=runtime_selector_overrides)
+                    shadow_gpio=fm1_scanner, expired_pwm=fm1_scanner, overrides=runtime_selector_overrides)
                 runtime_ram_audit["candidate"] = str(SRC)
         else:
             runtime_ram_audit = check_runtime_ram.audit_candidate(
                 SRC, require_original_gpio=True, runtime_profile=a.runtime_profile, smk37=smk37,
-                shadow_gpio=a.experimental_gpio_shadow, experimental_gpio_shift=a.experimental_gpio_compact, expired_pwm=a.experimental_expired_pwm, overrides=runtime_selector_overrides)
+                shadow_gpio=fm1_scanner, expired_pwm=fm1_scanner, overrides=runtime_selector_overrides)
         (OUT / "runtime-ram-audit.json").write_text(
             json.dumps(runtime_ram_audit, indent=2) + "\n")
         errors += runtime_ram_audit["errors"]

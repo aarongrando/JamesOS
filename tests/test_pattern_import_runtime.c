@@ -1,6 +1,21 @@
 #define FM1_CUT_FIXTURE 1
 #include "test_pattern_fixed_runtime.c"
 #include "pattern_codec_source.h"
+#include "project_restore_info.h"
+static void check_restore_info(void) {
+    const uint8_t query[] = {2u, 3u};
+    const uint8_t expected[] = {'P', 'E', 'X', 2, 7, 23, 3};
+    uint8_t reply[8] = {0};
+    uint32_t length = 0;
+    assert(fm1_project_restore_info(NULL, 0, reply, &length));
+    assert(length == 4u && !memcmp(reply, "PEX\1", 4u) && !reply[4]);
+    assert(fm1_project_restore_info(query, 1, reply, &length));
+    assert(length == sizeof expected && !memcmp(reply, expected, length) && !reply[7]);
+    assert(reply[4] < FM1_PROJECT_COMPACT_VERSION);
+    assert(!fm1_project_restore_info(query, 2, reply, &length));
+    assert(!fm1_project_restore_info(query + 1, 1, reply, &length));
+    assert(!fm1_project_restore_info(NULL, 1, reply, &length));
+}
 static uint8_t upload[PPS_MAX_PAYLOAD];
 static br_session_t before_import;
 static fm1_fixed_runtime_port port;
@@ -8,6 +23,49 @@ static int import_may_erase(void *ctx,uint32_t off) {(void)ctx;return pps_owner_
 static void setup(void) {
  memset(&port,0,sizeof port); port.begin=port_begin;port.set_mode=port_mode;port.end=port_end;port.fence=port_fence;port.faulted=port_faulted;port.pair_state=port_state;port.certificate=port_cert;port.activate=port_activate;port.commit_slot=port_slot;port.role[0]=1;port.role[1]=2;port.role[2]=3;port.role[3]=4;port.named_slots=12;port.fixed_partition_auto=1;mutable_port=&port;
  memset(&realpark,0,sizeof realpark);init_runtime_fixture();parkops.may_erase=import_may_erase;assert(fm1_fixed_runtime_bind(&runtime,&port)==PFS_OK);assert(fm1_fixed_bridge_save(&runtime.bridge,0,"OLD")==PFS_OK);
+}
+/* Exercise the actual SAVE staging path. The loan must end before the first
+ * pair scan. On return the source must still work with all scratch poisoned. */
+static void check_crc_buffer(void) {
+    static uint8_t loan[PPS_MAX_PAYLOAD + 2], expected[PPS_MAX_PAYLOAD];
+    const size_t sizes[] = {5, 255, 256, 512, PPS_MAX_PAYLOAD};
+    fm1_project_source other;
+    size_t n, len;
+    setup();
+    assert(fm1_codec_source_fit(fm1_project_source_read, &stream, stream.total,
+                                expected, sizeof expected, &n) == FM1_CODEC_OK);
+    for (unsigned i = 0; i < sizeof sizes / sizeof sizes[0]; ++i) {
+        memset(loan, 0x73, sizeof loan);
+        assert(fm1_project_source_init_buffered(&other, session.b, &source, &src_live, &src_song,
+                valid, NULL, &work, FM1_PROJECT_ENVELOPE_VERSION, loan + 1, sizes[i]) == FM1_PROJECT_OK);
+        assert(loan[0] == 0x73 && loan[1 + sizes[i]] == 0x73);
+        assert(other.direct == stream.direct && other.total == stream.total);
+        memset(loan, 0xca, sizeof loan);
+        assert(fm1_codec_source_fit(fm1_project_source_read, &other, other.total, upload,
+                                    sizeof upload, &len) == FM1_CODEC_OK);
+        assert(len == n && !memcmp(upload, expected, n));
+    }
+    assert(fm1_project_source_init_buffered(&other, session.b, &source, &src_live, &src_song,
+            valid, NULL, &work, FM1_PROJECT_ENVELOPE_VERSION, loan, 4) == FM1_PROJECT_INVALID);
+    assert(fm1_project_source_init_buffered(&other, session.b, &source, &src_live, &src_song,
+            valid, NULL, &work, FM1_PROJECT_ENVELOPE_VERSION, NULL, sizeof loan) == FM1_PROJECT_INVALID);
+}
+static int overlapping_begin(void *ctx, int mode, fm1_project_adapter **a,
+                             const fm1_project_adapter_ops **o, uint32_t *token,
+                             br_pattern_park_io **park, size_t *cap) {
+    int rc = port_begin(ctx, mode, a, o, token, park, cap);
+    if (rc == 1) (*a)->sector = (uint8_t *)(*a)->live;
+    return rc;
+}
+static void check_crc_alias(void) {
+    setup();
+    memset(&runtime, 0, sizeof runtime);
+    port.begin = overlapping_begin;
+    assert(fm1_fixed_runtime_bind(&runtime, &port) == PFS_OK);
+    memcpy(pair_before, pair_flash, sizeof pair_flash);
+    assert(fm1_fixed_bridge_save(&runtime.bridge, 0, "ALIAS") != PFS_OK);
+    assert(!memcmp(pair_flash, pair_before, sizeof pair_flash));
+    assert(!memcmp(&adapter_live, &src_live, sizeof src_live) && !realpark.fenced);
 }
 /* Three new patterns push a six-pattern song over the outer byte limit.
  * Import must be followed by a real LOAD, which re-encodes the working copy. */
@@ -68,6 +126,9 @@ static void check_retry(void) {
 }
 
 int main(void) {
+ check_restore_info();
+ check_crc_buffer();
+ check_crc_alias();
  check_retry();
  static const int cuts[]={0,1,255,256,511,768,1024,1536,2048,3072,4096,8192}; size_t len; char name[PS_NAME_BYTES];
  setup();assert(fm1_codec_source_encode(fm1_project_source_read,&stream,stream.total,upload,sizeof upload,&len)==FM1_CODEC_OK);

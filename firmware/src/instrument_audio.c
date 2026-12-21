@@ -51,8 +51,8 @@ volatile uint32_t br_audio_source_worker_fault;
 /* BR_COLD_SIZE marks a function that runs per event, per step or at most once per part
  * per audio block, never per sample, and is called only from such code (or from another
  * BR_COLD_SIZE / BR_POLY_COLD function): minsize compiles it for size inside this -O3 unit.
- * Unlike BR_POLY_COLD it does not force noinline. Same configuration as BR_POLY_COLD (FM-1
- * with polyphony, product.h); every other build keeps its code generation byte for byte.
+ * Unlike BR_POLY_COLD it does not force noinline. Same configuration as BR_POLY_COLD
+ * (both instruments, product.h).
  * Never apply it to a helper that a render loop or any non-cold caller also calls: the
  * attribute changes how the helper is simplified and inlined into those callers too. */
 #if BR_POLY_SIZE_CONSTRAINED && defined(__clang__)
@@ -91,6 +91,7 @@ static void br_pattern_host_clock_shift(uint64_t shift);
 #define BR_PLAY_FIELD(p, f) (br_pattern_host_snapshot ? br_pattern_host_snapshot->f[p] : br_part[p].f)
 #define BR_PLAY_STEP(p, i) (br_pattern_host_snapshot ? br_pattern_host_snapshot->step[p][i] : br_part[p].step[i])
 #define BR_PLAY_META(name, a, b) (br_pattern_host_snapshot ? br_pattern_host_snapshot->name[a][b] : br_seq_##name[a][b])
+#define BR_PLAY_LOCKS (br_pattern_host_snapshot ? (const uint32_t *)(const void *)br_pattern_host_snapshot->kit_note : BR_PLOCK_LIVE)
 BR_COLD_SIZE static inline int32_t br_play_micro(uint32_t p, uint32_t i, uint32_t l)
 { return !br_pattern_host_snapshot ? br_step_micro_get(p,i,l) : p == BR_DRUM_PART ? br_pattern_host_snapshot->kit_micro[i][l] : br_pattern_host_snapshot->synth_micro[p][i]; }
 BR_COLD_SIZE static inline uint32_t br_play_condition(uint32_t p, uint32_t i, uint32_t l)
@@ -103,6 +104,7 @@ BR_COLD_SIZE static inline uint32_t br_play_pitch(uint32_t p, uint32_t i, uint32
 #define BR_PLAY_FIELD(p, f) br_part[p].f
 #define BR_PLAY_STEP(p, i) br_part[p].step[i]
 #define BR_PLAY_META(name, a, b) br_seq_##name[a][b]
+#define BR_PLAY_LOCKS BR_PLOCK_LIVE
 #define br_play_micro br_step_micro_get
 #define br_play_condition br_step_condition_get
 #define br_play_length br_step_length_get
@@ -150,11 +152,22 @@ BR_COLD_SIZE static inline uint32_t br_play_pitch(uint32_t p, uint32_t i, uint32
 #endif
 #include "instrument_drums.h"
 /* Every track uses Plaits only: the synth tracks its models, the drum track its kit. */
+/* These small audio tables share the ordinary startup data copy.
+ * Keep the generated filter tables in the same section without changing
+ * their generator or the clock leaf at the start of .data. */
+#ifndef BR_CONTROL_RAM
+#define BR_CONTROL_RAM 0
+#endif
+#if BR_CONTROL_RAM
+#define BR_CONTROL_TABLE __attribute__((section(".data.br_control")))
+#else
+#define BR_CONTROL_TABLE
+#endif
 #include "instrument_filter.c"
 #include "instrument_level_smoothing.h"
 static br_level_slew_t br_level_slew[BR_PARTS];
 static br_level_block_t br_level_block[BR_PARTS];
-static void br_level_apply(uint32_t part, int32_t *row, int32_t *key, uint32_t n)
+BR_POLY_COLD static void br_level_apply(uint32_t part, int32_t *row, int32_t *key, uint32_t n)
 {
     const br_level_block_t *b = &br_level_block[part];
     if (!b->active) return;
@@ -208,7 +221,7 @@ static void br_arp_reset(void);
 #define BR_AUDIO_NATIVE_RENDER_MAX 32u
 
 /* Constant Q6 preset calibration, bounded by full-velocity macro sweeps. */
-static const uint16_t br_audio_preset_gain_q6[BR_PRESET_COUNT] = {
+static const BR_CONTROL_TABLE uint16_t br_audio_preset_gain_q6[BR_PRESET_COUNT] = {
     39u, 20u, 51u, 37u, 58u, 18u, 47u, 34u, 58u, 31u, 18u, 31u, 25u,
     83u, 65u, 31u, 40u, 41u, 58u, 46u, 45u, 32u, 52u, 121u, 61u, 25u,
     25u, 27u, 83u, 64u, 94u, 65u, 76u, 64u, 58u, 60u, 58u, 37u, 30u,
@@ -222,11 +235,16 @@ static const uint16_t br_audio_preset_gain_q6[BR_PRESET_COUNT] = {
 #endif
 };
 
-static uint32_t br_audio_preset_gain(uint32_t preset)
+BR_POLY_COLD static uint32_t br_audio_preset_gain(uint32_t preset)
 {
     return preset < BR_PRESET_COUNT ? br_audio_preset_gain_q6[preset] : 64u;
 }
 
+/* Keep the distribution FM-1 queue policy testable on the host without
+ * placing the host's functions in device RAM sections. */
+#ifndef BR_AUDIO_FM1_SCHEDULER
+#define BR_AUDIO_FM1_SCHEDULER BR_CONTROL_RAM
+#endif
 #ifndef BR_AUDIO_SHARED_FX_LONGEST_READY
 #define BR_AUDIO_SHARED_FX_LONGEST_READY 0
 #endif
@@ -599,10 +617,9 @@ static br_audio_fusion_job_history_t br_audio_fusion_job_history[
     BR_AUDIO_FUSION_STAGE_ENABLE_SIGNATURE || \
     BR_AUDIO_FUSION_KEY_OUTPUT_SIGNATURE
 /* A voice signature can include pending/override lane state, which workers
- * consume during rendering. Keep the pre-dispatch key for history commit. */
+ * consume during rendering. Keep the pre-dispatch key for history commit.
+ * Zero means no snapshot. Valid job signatures map a zero hash to one. */
 static uint32_t br_audio_fusion_signature_snapshot[
-    BR_AUDIO_MAX_SOURCE_JOBS];
-static uint8_t br_audio_fusion_signature_snapshot_valid[
     BR_AUDIO_MAX_SOURCE_JOBS];
 #endif
 #endif
@@ -1119,11 +1136,14 @@ _Static_assert(BR_DRUM_PART == 3u && BR_PARTS == 4u && BR_DRUM_LANES == 4u,
 #if defined(FM1_DEVICE)
 static int32_t br_audio_kit_partial[1][BR_AUDIO_KIT_JOB_LANES][BR_BLOCK]
     __attribute__((section(".pool"), aligned(4)));
-static int32_t br_audio_kit_key_partial[1][BR_AUDIO_KIT_JOB_LANES][BR_BLOCK]
-    __attribute__((section(".pool"), aligned(4)));
 #else
 static int32_t br_audio_kit_partial[1][BR_AUDIO_KIT_JOB_LANES][BR_BLOCK];
-static int32_t br_audio_kit_key_partial[1][BR_AUDIO_KIT_JOB_LANES][BR_BLOCK];
+#endif
+#if BR_KIT_KEY_ROWS
+#if defined(FM1_DEVICE)
+__attribute__((section(".pool"), aligned(4)))
+#endif
+static int32_t br_audio_kit_key_partial[BR_KIT_KEY_ROWS][BR_BLOCK];
 #endif
 /* CPU0 audio IRQ is the only peak writer; CPU0 foreground is the only reader
  * and enable writer. CPU1 does not touch this mailbox. Aligned word accesses
@@ -1150,7 +1170,7 @@ BR_AUDIO_API uint32_t br_audio_kit_meter_epoch(void)
     RING_PUBLISH();
     return epoch;
 }
-static void br_audio_kit_meter_capture(uint32_t n, uint32_t mode)
+BR_POLY_COLD static void br_audio_kit_meter_capture(uint32_t n, uint32_t mode)
 {
     static uint32_t was_enabled;
     uint32_t lane;
@@ -1235,7 +1255,6 @@ static br_sound_t br_effective_sound[BR_PARTS];
 static br_fx_config_t br_effective_fx[BR_PARTS];
 static int32_t br_pitch_mod_q7[BR_PARTS];
 static uint32_t br_cached_lane[BR_PARTS][BR_DRUM_LANES];
-static uint32_t br_cached_lane_gate[BR_PARTS][BR_DRUM_LANES];
 #if defined(__ELF__) && !defined(DINGHY_HOST) && !defined(DINGHY_WEB)
 static br_kit_source_controls_t br_audio_kit_source_controls[BR_PARTS]
     __attribute__((section(".pool")));
@@ -1276,7 +1295,7 @@ static br_env_t br_env[BR_PARTS];
 static uint8_t br_model_mono_base[BR_SYNTH_PARTS] = {255u, 255u, 255u};
 static uint8_t br_model_mono_applied[BR_SYNTH_PARTS] = {255u, 255u, 255u};
 static uint8_t br_model_mono_cursor;
-static void br_model_mono_limit(void)
+BR_POLY_COLD static void br_model_mono_limit(void)
 {
     uint32_t turn, p, admitted = 0u, start = br_model_mono_cursor;
     for (p = 0u; p < BR_SYNTH_PARTS; ++p) {
@@ -1358,7 +1377,18 @@ static void br_sync_advance(uint32_t n)
     } else br_sync_pos_q16 += (n << 18) / quarter;
     br_sync_was_playing = (uint8_t)br_playing;
 }
-static void br_global_lfo_advance(uint32_t n)
+/* The distribution FM-1 keeps frequently visited block controls in RAM.
+ * The master range and BIT kernel take their place in flash. Calls across
+ * the two regions need absolute targets on pi32v2. */
+#if BR_CONTROL_RAM
+#define BR_CONTROL_CODE __attribute__((section(".ram_audio.fx"), noinline))
+#define BR_CONTROL_CALL(fn, ...) \
+    ({ __typeof__(&(fn)) volatile control_fn_ = &(fn); control_fn_(__VA_ARGS__); })
+#else
+#define BR_CONTROL_CODE
+#define BR_CONTROL_CALL(fn, ...) fn(__VA_ARGS__)
+#endif
+static BR_CONTROL_CODE void br_global_lfo_advance(uint32_t n)
 {
     uint32_t old = br_global_lfo_state.phase[0];
     br_song_advance();
@@ -1494,7 +1524,7 @@ volatile uint8_t br_seq_kit_retrig[BR_STEPS][BR_DRUM_LANES];
 #ifdef BR_SPLIT_AUDIO
 volatile uint32_t br_kit_mute_mask, br_kit_solo_mask;
 #endif
-volatile uint8_t br_seq_kit_note[BR_STEPS][BR_DRUM_LANES];
+volatile uint8_t br_seq_kit_note[BR_STEPS][BR_DRUM_LANES] __attribute__((aligned(4)));   /* the lock table, read as words */
 volatile uint8_t br_seq_kit_pitch[BR_STEPS][BR_DRUM_LANES];
 volatile int8_t br_seq_synth_micro[BR_SYNTH_PARTS][BR_STEPS];
 /* With the global delay its 4 KiB send buffer takes the pool room these arrays used on the SMK-37, so they go
@@ -1744,7 +1774,7 @@ uint32_t br_engine_pipeline_capture(br_pipeline_frame_t *current,
         uint32_t i;
         for (i = 0; i < BR_BLOCK; ++i) {
             current->bus[p][i] = bus[p][i];
-            current->key[p][i] = br_comp_key[p][i];
+            current->key[p][i] = br_comp_key_row(p)[i];
         }
     }
     br_fx_capture_pipeline_controls(&current->controls);
@@ -1919,13 +1949,10 @@ BR_POLY_COLD static void br_snapshot_source_compressor(void)
     }
 }
 
-#ifndef BR_IDLE_SKIP_KIT_CONTROLS
-#define BR_IDLE_SKIP_KIT_CONTROLS 1
-#endif
-/* The kit source controls of a part are a pure function of the inputs listed in br_kit_controls_key, and
- * br_audio_kit_source_controls[p] is written nowhere else: with equal inputs the stored result is the result. */
-typedef struct { uint32_t k[18]; uint32_t valid; } br_kit_controls_key_t;
-static br_kit_controls_key_t br_kit_controls_key[BR_PARTS];
+/* The only gate inputs are the live kit limit and the four step lengths
+ * in samples. Once the obsolete tempo conversion is gone, computing four
+ * levels and limits is cheaper here than building and comparing a key.
+ * Leave the old per-lane gate words in the saved session untouched. */
 BR_POLY_COLD static void br_prepare_kit_source_controls(void)
 {
     uint32_t p, has_kit = 0u;
@@ -1933,46 +1960,21 @@ BR_POLY_COLD static void br_prepare_kit_source_controls(void)
         if (br_mode[p] == 4u) has_kit = 1u;
     if (!has_kit) return;
     {
-        uint32_t quarter_frames = br_tempo_quarter_frames();
+        uint32_t key_lane = br_comp_source_drum_lane(br_source_compressor.source);
         for (p = 0; p < BR_PARTS; ++p) {
             br_sound_t *sound = &br_effective_sound[p];
-            sound->drum_key_lane = br_comp_source_drum_lane(br_source_compressor.source);
-            if (BR_IDLE_SKIP_KIT_CONTROLS && (br_mode[p] == 4u)) {
-                br_kit_controls_key_t now_key;
-                uint32_t lane;
-                for (lane = 0u; lane < BR_DRUM_LANES; ++lane) {
-                    now_key.k[lane] = br_cached_lane[p][lane];
-                    now_key.k[4u + lane] = br_cached_lane_gate[p][lane];
-                    now_key.k[13u + lane] = br_seq_lane_gate_frames[p][lane];
-                }
-                now_key.k[8] = sound->level; now_key.k[9] = sound->mute; now_key.k[10] = sound->preset;
-                now_key.k[11] = sound->gate; now_key.k[12] = quarter_frames; now_key.k[17] = br_mode[p];
-                now_key.valid = 1u;
-                if (br_kit_controls_key[p].valid &&
-                    br_audio_snapshot_equal(&br_kit_controls_key[p], &now_key, sizeof now_key))
-                    continue;
-                br_kit_controls_key[p] = now_key;
-            }
-            if (br_mode[p] == 4u)
-                br_kit_source_controls_prepare(br_cached_lane[p],
-                    br_cached_lane_gate[p], sound->level, sound->mute,
-                    quarter_frames, &br_audio_kit_source_controls[p]);
-            if (br_mode[p] == 4u) {
+            sound->drum_key_lane = key_lane;
+            if (br_mode[p] != 4u) continue;
+            br_kit_source_controls_prepare(br_cached_lane[p], br_seq_lane_gate_frames[p],
+                sound->level, sound->mute, br_gate_samples(sound->gate),
+                &br_audio_kit_source_controls[p]);
+            {
                 uint32_t q6 = br_audio_preset_gain(sound->preset);
                 uint32_t lane;
                 if (q6 < 64u) {
                     for (lane = 0u; lane < BR_DRUM_LANES; ++lane)
                         br_audio_kit_source_controls[p].level[lane] =
                             (br_audio_kit_source_controls[p].level[lane] * q6 + 32u) >> 6;
-                }
-            }
-            if (br_mode[p] == 4u) {
-                uint32_t lane, kit_limit = br_gate_samples(sound->gate);
-                for (lane = 0u; lane < BR_DRUM_LANES; ++lane) {
-                    uint32_t limit = br_seq_lane_gate_frames[p][lane];
-                    /* Zero is an open gate; the shorter nonzero limit wins. */
-                    if (kit_limit && (!limit || kit_limit < limit)) limit = kit_limit;
-                    br_audio_kit_source_controls[p].gate_frames[lane] = limit;
                 }
             }
         }
@@ -1997,8 +1999,14 @@ static uint32_t br_audio_kit_key_lane_mask(uint32_t slot)
 #endif
 }
 
-static int32_t *br_audio_kit_key_output(uint32_t p, uint32_t slot,
-                                        uint32_t lane_mask)
+/* The job builder can run from RAM and the finalizer from flash. Keep
+ * the selector local to both callers on that profile. */
+#if BR_CONTROL_RAM
+static inline __attribute__((always_inline))
+#else
+static
+#endif
+int32_t *br_audio_kit_key_output(uint32_t p, uint32_t slot, uint32_t lane_mask)
 {
     if (p >= BR_PARTS || slot >= BR_AUDIO_KIT_JOB_LANES) return 0;
     if (!br_pipeline_enabled) {
@@ -2015,10 +2023,18 @@ static int32_t *br_audio_kit_key_output(uint32_t p, uint32_t slot,
             !(lane_mask & (1u << (source - BR_COMP_DRUM_1))))
             return 0;
     }
-    return br_audio_kit_key_partial[0][slot];
+#if !BR_KIT_KEY_ROWS
+    /* The selected lane is the detector source, including its retrigger
+     * tail. The finalizer copies it before clipping the combined kit. */
+    return br_audio_kit_partial[0][slot];
+#else
+    /* Only the selected lane gets a non-null destination. All lane jobs
+     * finish before the finalizer reads it, including on a serial retry. */
+    return br_audio_kit_key_partial[BR_AUDIO_COMPACT_SCRATCH ? 0u : slot];
+#endif
 }
 
-BR_COLD_SIZE static void br_copy_sound(br_sound_t *d, volatile br_sound_t *s)
+BR_POLY_COLD static void br_copy_sound(br_sound_t *d, volatile br_sound_t *s)
 {
     d->preset = s->preset; d->timbre = s->timbre; d->color = s->color;
     d->tune = s->tune; d->level = s->level; d->attack = s->attack;
@@ -2040,7 +2056,7 @@ BR_COLD_SIZE static void br_copy_sound(br_sound_t *d, volatile br_sound_t *s)
     d->drum_key_lane = 0u;
 }
 
-BR_COLD_SIZE static void br_copy_mod(br_mod_config_t *d, volatile br_mod_config_t *s)
+BR_POLY_COLD static void br_copy_mod(br_mod_config_t *d, volatile br_mod_config_t *s)
 {
     uint32_t i;
     d->attack = s->attack; d->decay = s->decay; d->sustain = s->sustain;
@@ -2056,7 +2072,7 @@ BR_COLD_SIZE static void br_copy_mod(br_mod_config_t *d, volatile br_mod_config_
     }
 }
 
-BR_COLD_SIZE static void br_copy_fx(br_fx_config_t *d, volatile br_fx_config_t *s)
+BR_POLY_COLD static void br_copy_fx(br_fx_config_t *d, volatile br_fx_config_t *s)
 {
     d->drive_mode = s->drive_mode; d->drive_gain = s->drive_gain; d->drive_tone = s->drive_tone;
     d->delay_engine = s->delay_engine;
@@ -2065,7 +2081,7 @@ BR_COLD_SIZE static void br_copy_fx(br_fx_config_t *d, volatile br_fx_config_t *
     d->mod_depth = s->mod_depth; d->mod_mix = s->mod_mix;
 }
 
-BR_COLD_SIZE static uint32_t br_mod_has_active_target(const br_mod_config_t *mod,
+BR_POLY_COLD static uint32_t br_mod_has_active_target(const br_mod_config_t *mod,
                                          const br_sound_t *sound)
 {
     uint32_t i;
@@ -2089,7 +2105,7 @@ BR_COLD_SIZE static uint32_t br_mod_has_active_target(const br_mod_config_t *mod
  * is applied as it comes. DRIVE is smoothed per sample inside its own stage. */
 static uint8_t br_send_now[BR_PARTS][3];
 static uint8_t br_send_ready[BR_PARTS];
-BR_COLD_SIZE static uint32_t br_send_walk(uint32_t *value, uint32_t base, uint8_t *now, uint32_t step)
+BR_COLD_SIZE static BR_CONTROL_CODE uint32_t br_send_walk(uint32_t *value, uint32_t base, uint8_t *now, uint32_t step)
 {
     uint32_t cur = *now;
     int32_t delta = (int32_t)*value - (int32_t)base, out;
@@ -2101,7 +2117,7 @@ BR_COLD_SIZE static uint32_t br_send_walk(uint32_t *value, uint32_t base, uint8_
     *value = (uint32_t)(out < 0 ? 0 : out > 127 ? 127 : out);
     return cur != base;
 }
-BR_POLY_COLD static void br_smooth_sends(void)
+BR_POLY_COLD static BR_CONTROL_CODE void br_smooth_sends(void)
 {
     uint32_t p;
     for (p = 0; p < BR_PARTS; ++p) {
@@ -2133,7 +2149,7 @@ volatile uint8_t br_smk_wheel_amount;
 volatile uint8_t br_smk_wheel_target;          /* SMK_WHEEL_FILTER (0) by default */
 #endif
 
-BR_COLD_SIZE static void br_build_effective(uint32_t p)
+BR_POLY_COLD static void br_build_effective(uint32_t p)
 {
 #if BR_CAP_WHEELS
     static uint16_t applied[BR_PARTS];
@@ -2178,14 +2194,14 @@ BR_COLD_SIZE static void br_build_effective(uint32_t p)
 
 /* Fractional steps: a segment of N samples moves pos by ceil(span/N) each
  * sample and lands exactly on its end on or just before sample N. */
-static void br_env_set_decay(br_env_t *e)
+BR_POLY_COLD static void br_env_set_decay(br_env_t *e)
 {
     e->decay_target = br_env_pos(e->sustain);
     e->decay_step = (BR_ENV_POS_TOP - e->decay_target + e->decay - 1u) / e->decay;
 }
 
 /* Release always takes the release time, whatever level it starts from. */
-static void br_env_set_release(br_env_t *e)
+BR_POLY_COLD static void br_env_set_release(br_env_t *e)
 {
     uint32_t start = br_env_pos(e->release_start);
     if (e->release_step_start != e->release_start) {
@@ -2195,7 +2211,7 @@ static void br_env_set_release(br_env_t *e)
     e->release_step = (start + e->release - 1u) / e->release;
 }
 
-BR_COLD_SIZE static void br_env_start_state(br_env_t *e, uint32_t note, uint32_t velocity,
+BR_POLY_COLD static void br_env_start_state(br_env_t *e, uint32_t note, uint32_t velocity,
                                const br_sound_t *s, uint32_t keep_amp)
 {
     uint32_t new_velocity = br_bound(velocity, 127u);
@@ -2227,13 +2243,13 @@ BR_COLD_SIZE static void br_env_start_state(br_env_t *e, uint32_t note, uint32_t
     e->release_step_start = UINT32_MAX;   /* set up at the first release refresh */
 }
 
-BR_COLD_SIZE static void br_env_start(uint32_t p, uint32_t note, uint32_t velocity,
+BR_POLY_COLD static void br_env_start(uint32_t p, uint32_t note, uint32_t velocity,
                          const br_sound_t *s, uint32_t keep_amp)
 {
     br_env_start_state(&br_env[p], note, velocity, s, keep_amp);
 }
 
-static uint32_t br_map_pitch_q7(uint32_t p, uint32_t raw_note)
+BR_POLY_COLD static uint32_t br_map_pitch_q7(uint32_t p, uint32_t raw_note)
 {
     /* Legacy scale and transpose fields remain serialized for project format
      * compatibility, but no longer affect playback. */
@@ -2262,7 +2278,7 @@ BR_POLY_COLD static void br_snapshot(uint32_t p)
     br_sound_t sound;
     br_mod_config_t mod;
     br_fx_config_t fx;
-    uint32_t lane[BR_DRUM_LANES], lane_gate[BR_DRUM_LANES];
+    uint32_t lane[BR_DRUM_LANES];
     for (tries = 0; tries < 2u; ++tries) {
         before = part->revision;
         if (before & 1u) continue;
@@ -2282,9 +2298,6 @@ BR_POLY_COLD static void br_snapshot(uint32_t p)
                     ((kit_mute & (1u << i)) ||
                      (kit_solo && !(kit_solo & (1u << i))));
                 lane[i] = excluded ? 0u : part->lane_level[i];
-                /* Legacy per-lane gate values remain in the session prefix for
-                 * compatibility; trigger length is now explicit per step. */
-                lane_gate[i] = 128u;
             }
         }
         after = part->revision;
@@ -2296,7 +2309,6 @@ BR_POLY_COLD static void br_snapshot(uint32_t p)
             br_cached_fx[p] = fx;
             for (i = 0; i < BR_DRUM_LANES; ++i) {
                 br_cached_lane[p][i] = lane[i];
-                br_cached_lane_gate[p][i] = lane_gate[i];
             }
             br_cached_revision[p] = after;
             br_cached_mod_inactive[p] =
@@ -2483,7 +2495,7 @@ typedef struct { uint32_t due; uint8_t note, velocity, slide, valid; } br_deferr
 static br_deferred_start_t br_deferred_start[BR_SYNTH_PARTS];
 static uint32_t br_start_half, br_start_next_free;
 #ifndef BR_COLD_SYNTH_PAIR
-#define BR_COLD_SYNTH_PAIR BR_PRODUCT_FM1
+#define BR_COLD_SYNTH_PAIR 1
 #endif
 #if BR_COLD_SYNTH_PAIR && BR_CHORD_VOICE
 enum { BR_PAIR_EMPTY = 255u, BR_PAIR_BLOCKED = 254u };
@@ -2627,6 +2639,7 @@ static uint32_t br_chord_voice_sounding(void);
 static void br_chord_voice_step(uint32_t p, uint32_t word, uint32_t velocity);
 static void br_chord_voice_release(uint32_t p, uint32_t note);
 static void br_chord_voice_init(void);
+static uint32_t br_chord_live_held(uint32_t p, uint32_t note);
 static uint32_t br_chord_live_on(uint32_t p, uint32_t note, uint32_t velocity);
 /* Counts rebuilds of each synth track's Plaits state (its whole slot is rewritten): a chord voice using
  * memory that track lent stops before its next render (br_chord_voice_audit). */
@@ -2724,29 +2737,32 @@ BR_POLY_COLD static void br_live_note_on(uint32_t p, uint32_t note, uint32_t vel
     /* POLY track: a new pitch while the track's own voice holds another note goes to a chord voice
      * (velocity bit 7 marks it); the track's voice keeps its note. While the sequencer plays this track its
      * voice is the sequence's, so every held pitch asks for a chord voice (owner, 5 Dec 2026). */
-    if (i == n) {
+    if (i == n || (notes[i].velocity & 0x80u)) {
+        /* A stolen or shed voice leaves the key held until its note-off.
+         * A second input can sound that pitch again if the voice is gone. */
+        if (i < n && br_chord_live_held(p, note)) {
+            if (notes[i].count < 255u) ++notes[i].count;
+            return;
+        }
         uint32_t own = 0u;
         for (uint32_t j = 0u; j < n; ++j) own |= !(notes[j].velocity & 0x80u);
         overlapping = own;                              /* only a note the track's voice holds makes it legato */
-        if ((own || (br_playing && (br_seq_sounded & (1u << p)))) && br_chord_live_on(p, note, velocity)) {
-            notes[n].note = (uint8_t)note; notes[n].velocity = (uint8_t)(velocity | 0x80u); notes[n].count = 1u;
-            br_live_count[p] = (uint8_t)(n + 1u);
-            return;
-        }
-    } else if (notes[i].velocity & 0x80u) {             /* the same pitch again on a chord voice: one more hold */
-        if (notes[i].count < 255u) ++notes[i].count;
-        return;
+        if ((own || (br_playing && (br_seq_sounded & (1u << p)))) && br_chord_live_on(p, note, velocity))
+            velocity |= 0x80u;
     }
 #endif
     entry.note = (uint8_t)note; entry.velocity = (uint8_t)velocity;
-    entry.count = i < n && notes[i].count < 255u ? (uint8_t)(notes[i].count + 1u) : 1u;
+    entry.count = 1u;
     if (i < n) {
-        if (notes[i].count == 255u) entry.count = 255u;
+        entry.count = (uint8_t)br_bound(notes[i].count + 1u, 255u);
         memmove(&notes[i], &notes[i + 1u], (n - i - 1u) * sizeof *notes);
         --n;
     }
     notes[n++] = entry;
     br_live_count[p] = (uint8_t)n;
+#if BR_CHORD_VOICE
+    if (velocity & 0x80u) return;
+#endif
     br_mpe_track_channel[p] = br_live_channel;
     br_start_note(p, note, velocity, overlapping);
 }
@@ -2754,34 +2770,26 @@ BR_POLY_COLD static void br_live_note_on(uint32_t p, uint32_t note, uint32_t vel
 BR_POLY_COLD static void br_live_note_off(uint32_t p, uint32_t note)
 {
     br_live_note_t *notes = br_live_notes[p];
-    uint32_t i, n = br_live_count[p], active;
+    uint32_t i, n = br_live_count[p];
     for (i = 0u; i < n && notes[i].note != note; ++i) {}
     if (i == n) { br_release_note(p, note); return; }
     if (notes[i].count > 1u) { --notes[i].count; return; }
 #if BR_CHORD_VOICE
-    if (notes[i].velocity & 0x80u) {                    /* a note on a chord voice ends alone */
-        memmove(&notes[i], &notes[i + 1u], (n - i - 1u) * sizeof *notes);
-        br_live_count[p] = (uint8_t)(n - 1u);
+    uint32_t chord = notes[i].velocity & 0x80u;
+#endif
+    memmove(&notes[i], &notes[i + 1u], (n - i - 1u) * sizeof *notes);
+    br_live_count[p] = (uint8_t)--n;
+#if BR_CHORD_VOICE
+    if (chord) {                                        /* a note on a chord voice ends alone */
         br_chord_voice_release(p, 0x80u | note);
         return;
     }
-    {   /* POLY: the track's own note ends while chord voices hold others: no older note comes back on it */
-        uint32_t others = 0u;
-        for (uint32_t j = 0u; j < n; ++j) others |= j != i && (notes[j].velocity & 0x80u);
-        if (others) {
-            memmove(&notes[i], &notes[i + 1u], (n - i - 1u) * sizeof *notes);
-            br_live_count[p] = (uint8_t)(n - 1u);
-            br_deferred_start_flush(p);
-            br_release_note(p, note);
-            return;
-        }
-    }
+    /* Only notes assigned to the track's own voice belong in its stack.
+     * A failed chord request may have displaced an older held note. */
+    while (n && (notes[n - 1u].velocity & 0x80u)) --n;
 #endif
-    active = i + 1u == n; /* only release of the newest live note changes priority */
-    memmove(&notes[i], &notes[i + 1u], (n - i - 1u) * sizeof *notes);
-    br_live_count[p] = (uint8_t)--n;
     br_deferred_start_flush(p);
-    if (active && n) br_start_note(p, notes[n - 1u].note, notes[n - 1u].velocity, 1u);
+    if (n && i >= n) br_start_note(p, notes[n - 1u].note, notes[n - 1u].velocity, 1u);
     else br_release_note(p, note);
 }
 
@@ -2825,7 +2833,7 @@ static uint32_t br_midi_out_room(uint32_t keep_free)
 }
 
 /* Returns 0 when the list is full. */
-static uint32_t br_midi_out_add_at(uint32_t packet, uint32_t frame, uint32_t keep_free)
+BR_POLY_COLD static uint32_t br_midi_out_add_at(uint32_t packet, uint32_t frame, uint32_t keep_free)
 {
     uint32_t i = br_midi_out_block_count;
     uint32_t due = br_midi_out_schedule.block_tick + BR_MIDI_OUT_LEAD_TICKS +
@@ -2855,7 +2863,7 @@ static void br_midi_out_note_off(uint32_t source, uint32_t p)
 }
 
 /* Start of a block: the note-offs that found no room before. */
-static void br_midi_out_settle(void)
+BR_POLY_COLD static void br_midi_out_settle(void)
 {
     if (!br_midi_out_owed) return;
     for (uint32_t source = 0u; source < BR_MIDI_OUT_SOURCES; ++source)
@@ -2926,7 +2934,7 @@ static void br_midi_out_kit_hit(uint32_t lane, uint32_t velocity)
  * stopped too so the other gear knows the tempo before START. START goes out
  * with its downbeat pulse as the sequencer starts, STOP as it stops or as
  * the clock output is turned off. Never while following an external clock. */
-static void br_midi_out_clock(uint32_t n)
+BR_POLY_COLD static void br_midi_out_clock(uint32_t n)
 {
     uint32_t quarter = br_tempo_quarter_frames(), frame = 0u, left = n;
     br_midi_out_settle();
@@ -2960,7 +2968,7 @@ static void br_midi_out_clock(uint32_t n)
 
 /* End of a block: its events go to the ring in time order. What the ring has no room for stays at the
  * front of the list, so nothing overtakes it. */
-static void br_midi_out_flush(uint32_t n)
+BR_POLY_COLD static void br_midi_out_flush(uint32_t n)
 {
     uint32_t i, sent = 0u;
     while (sent < br_midi_out_block_count &&
@@ -3162,7 +3170,9 @@ BR_POLY_COLD static void br_midi_apply_transport(uint32_t status)
             br_playing = br_transport_prev = 1u;
         }
     } else if (status == 0xFAu) {
-        if (br_playing || br_midi_paused)
+        /* Stop already silenced the sequence. A restart discards its frozen
+         * position below, but the notes played during the pause are live. */
+        if (br_playing)
             for (p = 0u; p < BR_PARTS; ++p) br_stop_part(p);
         br_transport_reset_position();
         br_playing = br_transport_prev = 1u;
@@ -3191,7 +3201,7 @@ static uint32_t br_clock_prev_f8_valid;
 #define BR_CLOCK_STOP_BSS
 #endif
 static volatile uint32_t br_clock_stop_word BR_CLOCK_STOP_BSS;
-BR_COLD_SIZE static void br_clock_stop_note(uint32_t field)        /* one more in a 4-bit count that stays at 15 */
+BR_POLY_COLD static void br_clock_stop_note(uint32_t field)        /* one more in a 4-bit count that stays at 15 */
 {
     uint32_t word = br_clock_stop_word, shift = 4u * field;
     if (((word >> shift) & 15u) != 15u) br_clock_stop_word = word + (1u << shift);
@@ -3781,11 +3791,15 @@ BR_POLY_COLD static void br_seq_fire_timed(uint32_t p, uint32_t pos, uint32_t ev
             units = BR_PLAY_META(kit_length, pos, lane);
             br_seq_lane_gate_frames[p][lane] = units ?
                 br_seq_length_frames(base_duration, units) : 0u;
-            voice = BR_PLAY_META(kit_note, pos, lane);
+            voice = 255u;   /* the lane's sound, unless the step has its own */
             pitch = br_play_pitch(p, pos, lane);
             {
                 br_retrig_t *r = &br_retrig[lane];
                 uint32_t setting = BR_PLAY_META(kit_retrig, pos, lane);
+                if (setting & BR_STEP_SOUND_MASK) {   /* the step's own sound; its repeats play it too */
+                    uint32_t choices = br_effective_sound[p].drum_voice_mask;
+                    voice = br_drum_lane_voice(lane, br_drum_step_choice(br_drum_lane_choice(choices, lane), setting));
+                }
                 /* An actual hit replaces any earlier repeat, even in this block. */
                 memset(r, 0, sizeof *r);
                 r->count = setting & 7u;
@@ -3987,7 +4001,7 @@ BR_COLD_SIZE static void br_pattern_host_clock_shift(uint64_t shift)
     if (br_pattern_host_publication && !fm1_pattern_bar_external_shift(&br_pattern_host_clock, shift))
         br_pattern_host_error = 1u;
 }
-static void br_pattern_host_begin_block(void)
+BR_POLY_COLD static void br_pattern_host_begin_block(void)
 {
     uint32_t p;
     unsigned old;
@@ -4065,7 +4079,7 @@ static void br_pattern_irq_normalize_internal(void)
     }
     br_pattern_irq_internal_quarter = quarter;
 }
-static void br_pattern_irq_check_external_gap(void)
+BR_POLY_COLD static void br_pattern_irq_check_external_gap(void)
 {
 #if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
     int result;
@@ -4112,6 +4126,51 @@ BR_COLD_SIZE static void br_seq_count_cycle(uint32_t p)
     } else ++br_seq_cycle[p];
 }
 
+/* Parameter locks (instrument.h). Small code: none of this is in a render loop. */
+#if defined(__clang__)
+#define BR_PLOCK_CODE __attribute__((minsize, noinline))
+#else
+#define BR_PLOCK_CODE
+#endif
+BR_PLOCK_CODE volatile uint32_t *br_plock_field(volatile br_sound_t *s, uint32_t part, uint32_t slot)
+{
+    static const uint8_t word[BR_PLOCK_SLOTS] = {
+        offsetof(br_sound_t, timbre) / 4u, offsetof(br_sound_t, plaits_harmonics) / 4u,
+        offsetof(br_sound_t, color) / 4u, offsetof(br_sound_t, plaits_aux) / 4u,
+        offsetof(br_sound_t, filter) / 4u, offsetof(br_sound_t, filter_resonance) / 4u,
+        offsetof(br_sound_t, filter_env_depth) / 4u, offsetof(br_sound_t, filter_keytrack) / 4u
+    };
+    return part == BR_DRUM_PART && slot == 3u ? &s->gate : &s->preset + word[slot];   /* (preset is the first word) */
+}
+/* With a sound: also counts for the foreground's redraw and has the next block take the sound afresh. */
+volatile uint32_t br_plock_fired;
+BR_PLOCK_CODE uint32_t br_plock_apply(const uint32_t *t, uint32_t key, volatile br_sound_t *s)
+{
+    uint32_t i, mask = 0u;
+    if (t[BR_PLOCK_MAX] != BR_PLOCK_MAGIC) return 0u;
+    for (i = 0u; i < BR_PLOCK_MAX; ++i) if ((t[i] & 0xf8ffu) == key) {
+        uint32_t slot = (t[i] >> 8u) & 7u;
+        mask |= 1u << slot;
+        if (s) *br_plock_field(s, key >> 6u, slot) = (uint32_t)(int32_t)(int16_t)(t[i] >> 16u);
+    }
+    if (s && mask) { br_cached_revision[key >> 6u] = 0xFFFFFFFFu; br_plock_fired++; }
+    return mask;
+}
+BR_PLOCK_CODE void br_plock_clear(uint32_t *t, uint32_t key, uint32_t mask)
+{
+    uint32_t i;
+    if (t[BR_PLOCK_MAX] != BR_PLOCK_MAGIC) return;
+    for (i = 0u; i < BR_PLOCK_MAX; ++i) if ((t[i] & mask) == key) t[i] = 0xffffffffu;
+}
+BR_PLOCK_CODE uint32_t br_plock_put(uint32_t *t, uint32_t key, uint32_t slot, uint32_t value)
+{
+    uint32_t i;
+    if (t[BR_PLOCK_MAX] != BR_PLOCK_MAGIC) { memset(t, 255, BR_PLOCK_MAX * 4u); t[BR_PLOCK_MAX] = BR_PLOCK_MAGIC; }
+    key |= slot << 8u;
+    br_plock_clear(t, key, 0xffffu);               /* its earlier value, then the first free entry */
+    for (i = 0u; i < BR_PLOCK_MAX; ++i) if (t[i] == 0xffffffffu) { t[i] = key | value << 16u; return 1u; }
+    return 0u;
+}
 BR_POLY_COLD static void br_seq_step(uint32_t p)
 {
     uint32_t length = br_bound(BR_PLAY_FIELD(p, length), BR_STEPS), pos = br_seq_next[p];
@@ -4168,6 +4227,7 @@ BR_POLY_COLD static void br_seq_step(uint32_t p)
     next = loop_next != 0xffffffffu ? loop_next : pos + 1u < length ? pos + 1u : 0u;
     lanes = br_is_kit(br_cached_sound[p].preset) ? BR_DRUM_LANES : 1u;
     br_step_pos[p] = pos;
+    br_plock_apply(BR_PLAY_LOCKS, BR_PLOCK_KEY(p, pos), &br_part[p].sound);   /* the step's parameter locks */
     br_seq_current_duration[p] = duration; br_seq_micro_unit[p] = unit;
     /* One pair of step words for the whole kit. Only an enabled trigger
      * needs its microtiming metadata. */
@@ -4485,7 +4545,7 @@ static __attribute__((noinline)) int32_t br_env_render_velocity_ramp(
     return osc_sum;
 }
 
-static void br_env_refresh(br_env_t *e, const br_sound_t *s, uint32_t keep_amp)
+BR_POLY_COLD static void br_env_refresh(br_env_t *e, const br_sound_t *s, uint32_t keep_amp)
 {
     uint32_t release_changed = 0u;
     if (!s->amp_mode) e->lpg_gate_remaining = 0u;
@@ -4614,7 +4674,6 @@ BR_AUDIO_API __attribute__((minsize, noinline)) void br_engine_init(void)
         br_send_ready[p] = 0u;
         for (i = 0; i < BR_DRUM_LANES; ++i) {
             br_cached_lane[p][i] = 127u;
-            br_cached_lane_gate[p][i] = 128u;
         }
         br_preset_sound(br_part[p].sound.preset, &br_cached_sound[p]);
         br_snapshot(p);
@@ -4672,7 +4731,7 @@ BR_COLD_SIZE BR_AUDIO_API void br_engine_punch_echo_end(void)
 }
 
 #if BR_CHORD_VOICE
-/* ---- Chord voices (prototype). While the sequencer runs, up to three extra Plaits voices play the
+/* ---- Chord voices. Up to seven extra Plaits voices are shared between live input and the
  * other notes of chord steps (instrument.h BR_STEP_CHORD_MASK).
  *  - voice 0: fixed state in .bss, working space in NOINIT after every retained record (app.ld);
  *  - voice 1: fixed state in .bss, working space lent by a synth track (below);
@@ -4682,14 +4741,12 @@ BR_COLD_SIZE BR_AUDIO_API void br_engine_punch_echo_end(void)
  *    unused; then, ahead of cutting any played note, a playing delay in the order T3,
  *    T2, T1 (never the drums'), whose echo stops until its voice ends. A delay voice starts 3 blocks after
  *    its line is lent (a job of the previous block may still be running the delay).
- * A synth track lends the upper 8 KB of its 16 KB Plaits working space while it runs an engine that
- * needs only 8 KB (every engine but SPEECH, PARTICLES and STRING), has no MODEL modulation, and
- * whole-unit polyphony is off: that half is never touched then (Voice::ActivateEngine frees the space
- * and the engine allocates from its start; whole-unit polyphony runs those engines in 8 KB). The check
+ * A synth track lends the upper 8 KB of its 16 KB Plaits working space when its sounding and selected
+ * models both fit in 8 KB (every engine except SPEECH, PARTICLES and STRING). The check
  * before the block's jobs (br_chord_voice_audit) stops a voice at once if its lender stops lending or
  * its lender's state was rebuilt (br_dsp_generation), before the lender renders again.
- * Each voice plays the track's sound, starts after its step (the n-th extra note at least n blocks later,
- * BR_CHORD_VOICE_STAGGER) and, when it starts cold, takes a block of its own in the same
+ * Each voice plays the track's sound, starts after its step (the n-th extra note at least n blocks later)
+ * and, when it starts cold, takes a block of its own in the same
  * one-cold-start-per-block budget as the tracks' own notes (br_start_next_free), so start-up costs never
  * pile into one block. Cold is the tracks' own rule: a state not built yet, or one silent for
  * plaits_quiet_long (idle voices keep counting, br_chord_voice_audit). It ends with the step's note or
@@ -4749,14 +4806,29 @@ typedef struct {
     uint8_t late_off;                        /* its step's note has ended: it ends `hold` blocks after its start */
     uint32_t asked, hold;                    /* the block it was requested in; how long the step's note lasted */
 } br_chord_voice_t;
-static uint8_t br_chord_header0[PLAITS_SPLIT_HEADER_BYTES] __attribute__((aligned(8)));
-static uint8_t br_chord_header1[PLAITS_SPLIT_HEADER_BYTES] __attribute__((aligned(8)));
+/* Only the two dedicated headers cost BSS. The linked Plaits state takes
+ * 3992 bytes on both units. tools/build.py checks its actual size against
+ * both arrays. Keep the package's larger spacing inside borrowed lines. */
+#if defined(BR_INSTRUMENT_BUILD) && defined(FM1_DEVICE)
+#define BR_CHORD_HEADER_BYTES 4096u
+#else
+#define BR_CHORD_HEADER_BYTES PLAITS_SPLIT_HEADER_BYTES
+#endif
+_Static_assert(BR_CHORD_HEADER_BYTES <= PLAITS_SPLIT_HEADER_BYTES &&
+               PLAITS_SPLIT_HEADER_BYTES <= BR_CHORD_ARENA_BYTES,
+               "a chord header must fit every loan and leave half a delay line free");
+static uint8_t br_chord_header0[BR_CHORD_HEADER_BYTES] __attribute__((aligned(PLAITS_STATE_ALIGN)));
+static uint8_t br_chord_header1[BR_CHORD_HEADER_BYTES] __attribute__((aligned(PLAITS_STATE_ALIGN)));
 #if defined(__ELF__) && !defined(DINGHY_HOST) && !defined(DINGHY_WEB)
 static uint8_t br_chord_arena0[BR_CHORD_ARENA_BYTES] __attribute__((section(".noinit.chord_voice"), aligned(8)));
 #else
 static uint8_t br_chord_arena0[BR_CHORD_ARENA_BYTES] __attribute__((aligned(8)));
 #endif
 static br_chord_voice_t br_chord_voice[BR_CHORD_VOICES];
+/* Published by CPU0 before dispatch. The low three bits count the voices
+ * rendered on this track this block. Higher bits name the engines present.
+ * The count keeps work nonzero even for an invalidated model. */
+static uint32_t br_chord_work[BR_PARTS];
 static uint32_t br_chord_starts, br_chord_refusals, br_chord_steals, br_chord_kills;  /* tests, diagnostics */
 static uint32_t br_chord_live_half;       /* the block br_chord_live_k counts in */
 static uint8_t br_chord_live_k[BR_SYNTH_PARTS];   /* played notes given a chord voice in that block, per track */
@@ -4769,6 +4841,9 @@ static uint16_t br_chord_room_stamp;      /* the room word's stamp at the last b
 static uint32_t br_chord_fresh_unseen(uint32_t waiting)
 {
     uint32_t v, n = 0u;
+#if BR_POLY_SIZE_CONSTRAINED && defined(__clang__)
+#pragma clang loop unroll(disable)
+#endif
     for (v = 0u; v < BR_CHORD_VOICES; ++v) {
         const br_chord_voice_t *c = &br_chord_voice[v];
         if (c->part != 255u && c->fresh) n += c->fresh == 255u ? 1u : waiting;
@@ -4864,7 +4939,8 @@ static uint8_t *br_chord_lent(uint32_t p)
 }
 static uint32_t br_chord_lent_by_other(uint32_t p, const br_chord_voice_t *self)
 {
-    for (uint32_t v = 0u; v < BR_CHORD_VOICES; ++v) {
+    /* Only voices 1 and 2 can use a track's memory. */
+    for (uint32_t v = 1u; v < BR_CHORD_DELAY_VOICE; ++v) {
         const br_chord_voice_t *c = &br_chord_voice[v];
         if (c != self && c->part != 255u && (c->lend_header == p || c->lend_arena == p)) return 1u;
     }
@@ -4923,7 +4999,7 @@ static uint32_t br_chord_delay_send_requested(uint32_t q)
 #endif
 }
 
-/* ---- Voice memory by need. A voice is two pieces, a header (PLAITS_SPLIT_HEADER_BYTES) and a working space,
+/* ---- Voice memory by need. A voice is two pieces, a header and a working space,
  * and they need not lie together. A delay line (16,384 B) holds both for an 8 KB engine. SPEECH, PARTICLES and
  * STRING need 16 KB of working space, which is exactly a whole line; such a voice keeps its header in one of
  * the pieces voices 0 and 1 own (their two headers, and voice 0's 8 KB working space, which holds a header
@@ -4973,7 +5049,7 @@ static uint32_t br_chord_own_pieces(uint32_t v)
  * 1: a playing line. `big`: for a 16 KB engine, the whole line as working space and a header piece
  * (br_chord_head_free); 0 if none is free. Returns 1 when the voice has its memory, and how many blocks it
  * must wait in *wait. */
-static uint32_t br_chord_bind_delay(uint32_t v, uint32_t in_use, uint32_t big, uint32_t *wait)
+BR_POLY_COLD static uint32_t br_chord_bind_delay(uint32_t v, uint32_t in_use, uint32_t big, uint32_t *wait)
 {
     br_chord_voice_t *c = &br_chord_voice[v];
     uint32_t q = v - BR_CHORD_DELAY_VOICE, head = 0u;
@@ -5004,17 +5080,17 @@ static uint32_t br_chord_bind_delay(uint32_t v, uint32_t in_use, uint32_t big, u
     return 1u;
 }
 
-/* Gives an idle voice 0..2 its memory for a note; 0 if it has none now. Voice 0 always has its own. */
-static uint32_t br_chord_bind(uint32_t v)
+/* Gives an idle voice 0..2 its memory for a note. Voice v needs v loans from synth tracks. */
+BR_POLY_COLD static uint32_t br_chord_bind(uint32_t v)
 {
     br_chord_voice_t *c = &br_chord_voice[v];
-    uint32_t need = v == 0u ? 0u : v == 1u ? 1u : 2u, got[2] = {255u, 255u}, n = 0u, p;
-    for (p = 0u; p < BR_SYNTH_PARTS && n < need; ++p)
+    uint32_t got[2] = {255u, 255u}, n = 0u, p;
+    for (p = 0u; p < BR_SYNTH_PARTS && n < v; ++p)
         if (br_chord_lender(p) && !br_chord_lent_by_other(p, c)) got[n++] = p;
-    if (n < need) return 0u;
+    if (n < v) return 0u;
     if (v < 2u && !br_chord_own_pieces(v)) return 0u;   /* a 16 KB voice plays on this voice's header */
     /* An idle voice that still has built state in the memory this voice now takes loses it. */
-    for (uint32_t w = 0u; w < BR_CHORD_DELAY_VOICE; ++w) {
+    for (uint32_t w = 1u; w < BR_CHORD_DELAY_VOICE; ++w) {
         br_chord_voice_t *o = &br_chord_voice[w];
         if (o == c || o->part != 255u) continue;
         for (uint32_t i = 0u; i < n; ++i)
@@ -5085,14 +5161,20 @@ static br_chord_voice_t *br_chord_shed_one(uint32_t lines, uint32_t n)
     return pick;
 }
 
-/* A voice's waiting note is given up for good; a played one plays on the track's own voice instead. */
-static void br_chord_voice_refuse(br_chord_voice_t *c)
+/* A waiting request was lost, including when a higher-priority note takes
+ * its reservation. The latter keeps the voice and any tail it still plays. */
+static void br_chord_request_refuse(br_chord_voice_t *c)
 {
     /* Only while its key is still down: once let go (late_off), a held note of that pitch is a later strike,
      * with a voice of its own (v1.0.x fab5b48). Covers the audit's give-up and the punch echo's. */
-    uint32_t p = c->part, note = c->note, played = (c->root & 0x80u) && !c->late_off, channel = c->channel;
-    br_chord_voice_unask(c); ++br_chord_refusals;
-    if (played) br_live_note_own(p, note, channel);
+    ++br_chord_refusals;
+    if ((c->root & 0x80u) && !c->late_off) br_live_note_own(c->part, c->note, c->channel);
+}
+
+BR_POLY_COLD static void br_chord_voice_refuse(br_chord_voice_t *c)
+{
+    br_chord_request_refuse(c);
+    br_chord_voice_unask(c);
 }
 
 /* An idle delay voice's line goes back, zeroed; the voice has no memory until it is lent one again. */
@@ -5149,22 +5231,82 @@ BR_COLD_SIZE static void br_chord_echo_give(uint32_t n)
  * engine (the own voice took the modulated engine in this block, or kept its old one if another track had the
  * turn); a played note takes the engine as MODEL modulation has it now (br_model_next), which the track's own
  * voice, holding an older note, may not play. 255: the track has no Plaits engine. */
-static uint32_t br_chord_start_model(const br_chord_voice_t *c)
+BR_POLY_COLD static uint32_t br_chord_start_model(const br_chord_voice_t *c)
 {
     uint32_t preset = br_effective_sound[c->part].preset;
     if ((c->root & 0x80u) && c->part < BR_SYNTH_PARTS && br_model_next[c->part] != 255u) preset = br_model_next[c->part];
     return br_is_plaits(preset) ? preset - BR_FIRST_PLAITS : 255u;
 }
 
+#if BR_CHORD_WARM_SPARE
+/* Worst scene means in the 396 MHz Plaits table: 1,976 ticks of engine
+ * work per block for CHIP CHORD, 4,435 for Wavefolder. Keep a margin for
+ * the mixer and dispatch. Spend partial room only on warm reuse of voice
+ * zero's own memory. A cold start or a new loan has no such estimate. */
+static uint8_t br_chord_settled;
+
+static uint32_t br_chord_fresh_stamp(uint32_t word)
+{
+    uint32_t stamp = word >> 16;
+    uint32_t gap = (stamp - br_chord_room_stamp) & 0x7fffu;
+    return (stamp & br_chord_room_stamp & 0x8000u) && gap >= 3u && gap <= 9u &&
+           !br_chord_shed_wait && (uint8_t)(word >> 8) == br_chord_overruns_seen;
+}
+
+BR_POLY_COLD static uint32_t br_chord_warm_spare(uint32_t p, uint32_t word)
+{
+    const br_chord_voice_t *c = &br_chord_voice[0];
+    uint32_t model = c->model;
+    if (!(word & (model == 7u ? BR_CHORD_SPARE_CHIP : model == 9u ? BR_CHORD_SPARE_FOLDER : 0u)) ||
+        br_chord_settled < 3u ||
+        !br_chord_fresh_stamp(word) || br_kit_start_open ||
+        (int32_t)(br_start_next_free - br_start_half) > 0 ||
+        c->header != br_chord_header0 || c->arena != br_chord_arena0 ||
+        c->env.stage != BR_ENV_OFF || c->shed || plaits_quiet_long(c->header) ||
+        plaits_active_engine(c->header) != model) return 0u;
+#if defined(FM1_DEVICE) && defined(BR_CPU1_AUDIO)
+    if (br_audio_source_worker_fault) return 0u;
+#endif
+    /* Require a sounding base voice, with no competing starts, engine
+     * changes or mixed synth work. A played punch needs no separate rule. */
+    if (p >= BR_SYNTH_PARTS || br_mode[p] != 3u || br_env[p].stage == BR_ENV_OFF ||
+        br_env[p].stage == BR_ENV_RELEASE || plaits_active_engine(br_dsp[p].plaits) != model)
+        return 0u;
+    for (uint32_t i = 0u; i < BR_SYNTH_PARTS; ++i) {
+        if (br_model_note[i] || br_deferred_start[i].valid) return 0u;
+        if (i == p || !br_quiet_part[i]) {
+            uint32_t m = br_cached_sound[i].preset - BR_FIRST_PLAITS;
+            if (m != model || br_chord_model_ok(i, m) != 1u ||
+                br_effective_sound[i].preset != br_cached_sound[i].preset) return 0u;
+        }
+    }
+    for (uint32_t v = 1u; v < BR_CHORD_VOICES; ++v) {
+        const br_chord_voice_t *o = &br_chord_voice[v];
+        if (o->part != 255u && (o->model != model || o->pending || o->fresh || o->shed)) return 0u;
+    }
+    return 1u;
+}
+#endif
+
 /* Before the block's jobs (CPU0): stop every voice whose lender no longer lends or was rebuilt, and give back
  * delay lines: a playing delay's as soon as its voice is idle; an unused one when its send goes up or when the
  * sequencer stops; one to punch echo when it has no other (br_chord_echo_give). A voice whose
  * start block has come leaves the tail it was still playing; idle voices count the block's n frames of
  * silence (plaits_skip_frames, as a silent track does), so they turn cold by the same rule as the tracks. */
-static void br_chord_voice_audit(uint32_t n)
+BR_POLY_COLD static void br_chord_voice_audit(uint32_t n)
 {
-    uint32_t word = br_chord_voice_room, room = word & 255u, stamp = word >> 16;
+    uint32_t word = br_chord_voice_room, room = word & BR_CHORD_WHOLE_MASK, stamp = word >> 16;
+    uint32_t admitted = 0u;  /* 0 none, 1 on time, 2 late */
     uint32_t reading = !stamp || stamp != br_chord_room_stamp;   /* a new load reading since the last block */
+#if BR_CHORD_WARM_SPARE
+    /* Recheck at dispatch. A stolen request with another model cannot
+     * turn the private hint into a full admission. */
+    const br_chord_voice_t *first = &br_chord_voice[0];
+    if (!room && first->pending && first->fresh && first->start == first->model &&
+        br_chord_warm_spare(first->part, word)) room = 1u;
+    if (!br_chord_fresh_stamp(word) || !(word & 255u)) br_chord_settled = 0u;
+    else if (br_chord_settled < 3u) ++br_chord_settled;
+#endif
     br_chord_room_stamp = (uint16_t)stamp;
     if (br_chord_shed_wait) {
         /* An overrun counted in the wait is the overload the last voice went for: the block it faded in
@@ -5181,6 +5323,7 @@ static void br_chord_voice_audit(uint32_t n)
         }
     }
     if (br_chord_echo_want) br_chord_echo_give(n);
+    memset(br_chord_work, 0, sizeof br_chord_work);
     for (uint32_t v = 0u; v < BR_CHORD_VOICES; ++v) {
         br_chord_voice_t *c = &br_chord_voice[v];
         /* A note asked in this block: the engine it will start on is fixed now, however many blocks it waits. */
@@ -5190,14 +5333,19 @@ static void br_chord_voice_audit(uint32_t n)
             c->fresh = 0u;
         if (c->part != 255u && c->pending && (int32_t)(br_start_half - c->due) >= 0) {
             if (c->fresh) {
+                /* Late starts can pile up while room is low. Give each a
+                 * separate block again. On-time warm notes on different
+                 * tracks can still start together. */
+                uint32_t late = c->due != br_start_half;
+                if (admitted && (late || admitted == 2u)) goto lender;
                 /* Room now, not when it was asked for. */
                 if ((br_chord_shed_wait || room <= br_chord_fresh_unseen(0u)) &&
                     !(c->lend_delay != 255u && c->delay_in_use)) {
                     if (c->fresh > BR_CHORD_FRESH_WAIT) br_chord_voice_refuse(c);
-                    else { ++c->fresh; c->due = br_start_half + 1u; }
+                    else ++c->fresh;
                     goto lender;
                 }
-                c->fresh = 255u; c->due = br_start_half;
+                admitted = 1u + late; c->fresh = 255u; c->due = br_start_half;
             }
             c->go = 1u; c->tail_part = 255u;
         }
@@ -5209,9 +5357,7 @@ lender:
             else if (c->part != 255u && !c->delay_in_use && br_chord_delay_send_requested(q))
                 c->delay_in_use = 1u;             /* its send went up under a sounding voice: the delay waits */
             else if (c->part == 255u && c->model != 255u) plaits_skip_frames(c->header, n);
-            continue;
-        }
-        {
+        } else {
             uint32_t lost = (c->lend_header != 255u && (!br_chord_lender(c->lend_header) ||
                                                          br_dsp_generation[c->lend_header] != c->gen_header)) ||
                 (c->lend_arena != 255u && (!br_chord_lender(c->lend_arena) ||
@@ -5225,15 +5371,22 @@ lender:
             }
             if (lost) br_chord_kill(c);
         }
+        /* A waiting note still renders its predecessor's release on the
+         * old track. The new engine first contributes on its start block. */
+        uint32_t p = c->pending && !c->go ? c->tail_part : c->part;
+        if (p < BR_SYNTH_PARTS) {
+            uint32_t model = c->go ? c->start : c->model;
+            br_chord_work[p] = (br_chord_work[p] + 1u) | (8u << (model & 31u));
+        }
     }
 }
 
 /* One more note of part p on a chord voice: root is the note that ends it (br_chord_voice_release), rank its
  * priority (lower is kept longer), k its place in a chord (it starts k + 1 blocks after the step note when cold).
  * 1: a voice was given; 0: refused (no room and nothing of lower priority to take). */
-static uint32_t br_chord_voice_ask(uint32_t p, uint32_t root, uint32_t note, uint32_t rank, uint32_t k, uint32_t velocity)
+BR_POLY_COLD static uint32_t br_chord_voice_ask(uint32_t p, uint32_t root, uint32_t note, uint32_t rank, uint32_t k, uint32_t velocity)
 {
-    uint32_t v, pick = BR_CHORD_VOICES, pick_rank = 0u, fresh = 0u, unheard = 0u;
+    uint32_t v, pick = BR_CHORD_VOICES, pick_rank = rank, fresh = 0u, unheard = 0u;
     /* A 16 KB engine plays only on a voice with that much working space: a delay voice with a header piece,
      * or one it takes from another 16 KB note. */
     uint32_t big = br_is_plaits(br_cached_sound[p].preset) &&
@@ -5241,7 +5394,14 @@ static uint32_t br_chord_voice_ask(uint32_t p, uint32_t root, uint32_t note, uin
     /* Within the load room: a voice whose memory changes no sound, else a playing delay (T3, T2, T1).
      * Then a releasing voice; then the lowest-priority sounding voice below this note's priority. */
     uint32_t wait = 0u;
-    if ((br_chord_voice_room & 255u) > br_chord_fresh_unseen(1u) && !br_chord_shed_wait) {
+    uint32_t word = br_chord_voice_room;
+#if BR_CHORD_WARM_SPARE
+    if ((word & (BR_CHORD_SPARE_CHIP | BR_CHORD_SPARE_FOLDER)) &&
+        br_chord_voice[0].part == 255u && br_chord_warm_spare(p, word) && br_chord_bind(0u)) {
+        pick = 0u; fresh = 1u;
+    } else
+#endif
+    if ((word & BR_CHORD_WHOLE_MASK) > br_chord_fresh_unseen(1u) && !br_chord_shed_wait) {
         for (v = 0u; v < BR_CHORD_VOICES && pick == BR_CHORD_VOICES; ++v)
             if (br_chord_voice[v].part == 255u &&
                 (v < BR_CHORD_DELAY_VOICE ? !big && br_chord_bind(v) : br_chord_bind_delay(v, 0u, big, &wait))) { pick = v; fresh = 1u; }
@@ -5253,24 +5413,14 @@ static uint32_t br_chord_voice_ask(uint32_t p, uint32_t root, uint32_t note, uin
     /* Then a voice nobody hears any more: its envelope has ended and it only waits out its engine's quiet
      * time before it is idle (3 s for SPEECH, NOISE and PARTICLES; br_chord_voice_mix). It renders already, so
      * it brings no new load and needs no room, and taking it takes no sound. */
-    for (v = 0u; v < BR_CHORD_VOICES && pick == BR_CHORD_VOICES; ++v) {
-        br_chord_voice_t *c = &br_chord_voice[v];
-        if (c->part != 255u && !c->pending && !c->shed && c->env.stage == BR_ENV_OFF && (!big || c->head)) {
-            pick = v; unheard = 1u;
-        }
-    }
-    for (v = 0u; v < BR_CHORD_VOICES && pick == BR_CHORD_VOICES; ++v) {
-        br_chord_voice_t *c = &br_chord_voice[v];
-        if (c->part != 255u && !c->pending && !c->shed && c->env.stage == BR_ENV_RELEASE && (!big || c->head) &&
-            (pick == BR_CHORD_VOICES || c->rank > pick_rank)) { pick = v; pick_rank = c->rank; }
-    }
     if (pick == BR_CHORD_VOICES)
         for (v = 0u; v < BR_CHORD_VOICES; ++v) {
-            br_chord_voice_t *c = &br_chord_voice[v];
-            if (c->part != 255u && !c->shed && c->rank > rank && (!big || c->head) &&
-                (pick == BR_CHORD_VOICES || c->rank > pick_rank)) {
-                pick = v; pick_rank = c->rank;
-            }
+            const br_chord_voice_t *c = &br_chord_voice[v];
+            if (c->part == 255u || c->shed || (big && !c->head)) continue;
+            if (!c->pending && c->env.stage == BR_ENV_OFF) { pick = v; unheard = 1u; break; }
+            /* The first release beats any 8-bit rank. Keep looking for an unheard voice. */
+            uint32_t score = !c->pending && c->env.stage == BR_ENV_RELEASE ? 256u : c->rank;
+            if (score > pick_rank) { pick = v; pick_rank = score; }
         }
     if (pick == BR_CHORD_VOICES) { ++br_chord_refusals; return 0u; }
     br_chord_voice_t *c = &br_chord_voice[pick];
@@ -5281,7 +5431,7 @@ static uint32_t br_chord_voice_ask(uint32_t p, uint32_t root, uint32_t note, uin
         if (!c->pending) {                /* sounding: it releases and plays on as a tail until the new start */
             br_chord_voice_off(c);
             c->tail_part = c->env.stage != BR_ENV_OFF ? c->part : 255u; c->tail_note = c->note;
-        }                                 /* waiting: only its waiting note is replaced; a tail it has stays */
+        } else if (c->root & 0x80u) br_chord_request_refuse(c);  /* a played note also needs the fallback */
     }
     c->part = (uint8_t)p; c->root = (uint8_t)root; c->note = (uint8_t)note; c->rank = (uint8_t)rank;
     c->start = 255u;
@@ -5289,10 +5439,10 @@ static uint32_t br_chord_voice_ask(uint32_t p, uint32_t root, uint32_t note, uin
     c->channel = br_live_channel;
     c->late_off = 0u; c->asked = br_start_half;
     {   /* Cold by the tracks' rule (br_start_note): not built yet, or silent for plaits_quiet_long. A cold
-         * start takes a block of its own. k + 1 blocks later at the earliest (more for a new delay line);
-         * with BR_CHORD_VOICE_STAGGER 0 a warm voice starts in this block, with the step note. */
+         * start takes a block of its own. Even a warm voice waits k + 1 blocks
+         * (more for a new delay line). */
         uint32_t cold = c->model == 255u || (c->env.stage == BR_ENV_OFF && plaits_quiet_long(c->header));
-        uint32_t at = br_start_half + (fresh ? wait : 0u) + (1 || cold ? 1u + k : 0u);
+        uint32_t at = br_start_half + (fresh ? wait : 0u) + 1u + k;
         if (cold) {
             if ((int32_t)(br_start_next_free - at) > 0) at = br_start_next_free;
             br_start_next_free = at + 1u;
@@ -5321,10 +5471,8 @@ static void br_chord_voice_step(uint32_t p, uint32_t word, uint32_t velocity)
     }
 }
 
-/* A played note on POLY synth track p while its own voice is taken by another held note, and the six-voice
- * polyphony is not running (the transport plays, the arpeggiator is on, ...): the note gets a chord voice of
- * its own, ended by its own note-off (owner, 28 Nov 2026: polyphony follows the track's POLY setting, also while
- * playing). 1: it has a voice; 0: none could be given, it plays on the track's own voice as before. */
+/* A POLY track can use a chord voice for each new pitch when a held note
+ * or the sequencer already occupies the track's own voice. */
 static uint32_t br_chord_live_ok(uint32_t p)
 {
     uint32_t mode;
@@ -5337,6 +5485,18 @@ static uint32_t br_chord_live_ok(uint32_t p)
     if (mode == 1u) return 0u;
 #endif
     return 1u;
+}
+static uint32_t br_chord_live_held(uint32_t p, uint32_t note)
+{
+#if BR_POLY_SIZE_CONSTRAINED && defined(__clang__)
+#pragma clang loop unroll(disable)
+#endif
+    for (uint32_t v = 0u; v < BR_CHORD_VOICES; ++v) {
+        const br_chord_voice_t *c = &br_chord_voice[v];
+        if (c->part == p && c->root == (0x80u | note) && !c->late_off && !c->shed &&
+            (c->pending || (c->env.stage != BR_ENV_OFF && c->env.stage != BR_ENV_RELEASE))) return 1u;
+    }
+    return 0u;
 }
 static uint32_t br_chord_live_on(uint32_t p, uint32_t note, uint32_t velocity)
 {
@@ -5355,7 +5515,7 @@ static uint32_t br_chord_live_on(uint32_t p, uint32_t note, uint32_t velocity)
 /* The step note of part p (0..127), a played note (bit 7 set, br_chord_live_on) or every note (256 and up) ends. A voice still waiting for its start keeps its
  * note and ends as long after its start as the step note lasted (at least a block); when the track stops
  * (256) it is given up, as it is when the track's next step starts first (br_chord_voice_step). */
-static void br_chord_voice_release(uint32_t p, uint32_t note)
+BR_POLY_COLD static void br_chord_voice_release(uint32_t p, uint32_t note)
 {
     for (uint32_t v = 0u; v < BR_CHORD_VOICES; ++v) {
         br_chord_voice_t *c = &br_chord_voice[v];
@@ -5376,7 +5536,7 @@ static void br_chord_voice_release(uint32_t p, uint32_t note)
 /* MPE (midi_mpe.h): a voice of zone track p whose note came on `channel` takes that channel's bend, and its
  * slide and pressure move TIMBRE and COLOR around the knobs' values. Returns the pitch; *timbre and *color
  * are 0..127. channel 0, or a track that is not the zone: the track's own values. */
-static int32_t br_mpe_voice(uint32_t p, uint32_t channel, int32_t pitch, uint32_t *timbre, uint32_t *color)
+BR_POLY_COLD static int32_t br_mpe_voice(uint32_t p, uint32_t channel, int32_t pitch, uint32_t *timbre, uint32_t *color)
 {
     if (channel && channel < BR_MPE_CHANNELS && br_mpe_part == p + 1u) {
         pitch += br_mpe_bend_q7[channel];
@@ -5442,7 +5602,7 @@ static __attribute__((noinline)) void br_chord_mix_samples(
 }
 
 /* Part p's job, after the track's own envelope stage: start due notes, render, add to the row. */
-static void br_chord_voice_mix(uint32_t p, int32_t *row, uint32_t n)
+BR_POLY_COLD static void br_chord_voice_mix(uint32_t p, int32_t *row, uint32_t n)
 {
     const br_sound_t *s = &br_effective_sound[p];
     uint32_t track_model = s->preset - BR_FIRST_PLAITS;
@@ -5473,7 +5633,7 @@ static void br_chord_voice_mix(uint32_t p, int32_t *row, uint32_t n)
                 br_chord_kill(c); ++br_chord_refusals; continue;
             }
             if (c->model == 255u) {
-                if (!plaits_split_state_init(c->header, PLAITS_SPLIT_HEADER_BYTES, c->arena,
+                if (!plaits_split_state_init(c->header, sizeof br_chord_header0, c->arena,
                                              c->head ? 2u * BR_CHORD_ARENA_BYTES : BR_CHORD_ARENA_BYTES,
                                              model, 0x43484f52u + v)) { br_chord_kill(c); ++br_chord_refusals; continue; }
                 c->env.stage = BR_ENV_OFF;
@@ -5536,22 +5696,18 @@ static uint32_t br_chord_voice_sounding(void)
     return 0u;
 }
 
-static uint32_t br_chord_voice_any(uint32_t p)
-{
-    for (uint32_t v = 0u; v < BR_CHORD_VOICES; ++v)
-        if (br_chord_voice[v].part == p || br_chord_voice[v].tail_part == p) return 1u;
-    return 0u;
-}
-
 /* Read-only state for diagnostic 0xBE (instrument_diagnostic.c): words 0-6 schema (1), voices, load room
  * (the whole word, instrument.h), starts, refusals (with fresh voices given up), steals, kills (with voices
  * let go after an overrun); 7 the delay lines lent (bit per track); 8-9 each voice's part (byte v,
  * 255 idle); 10-11 each voice's note; 12 the lending tracks now (bit per synth track). */
-BR_AUDIO_API void br_chord_voice_snapshot(uint32_t words[BR_CHORD_DIAG_WORDS])
+BR_COLD_SIZE BR_AUDIO_API void br_chord_voice_snapshot(uint32_t words[BR_CHORD_DIAG_WORDS])
 {
     uint32_t v, lenders = 0u;
     for (v = 0u; v < BR_CHORD_DIAG_WORDS; ++v) words[v] = 0u;
     words[0] = 1u; words[1] = BR_CHORD_VOICES; words[2] = br_chord_voice_room;
+#if BR_CHORD_WARM_SPARE
+    words[2] &= ~(BR_CHORD_SPARE_CHIP | BR_CHORD_SPARE_FOLDER);
+#endif
     words[3] = br_chord_starts; words[4] = br_chord_refusals; words[5] = br_chord_steals; words[6] = br_chord_kills;
     for (v = 0u; v < BR_CHORD_VOICES; ++v) {
         if (br_chord_voice[v].lend_delay != 255u) words[7] |= 1u << br_chord_voice[v].lend_delay;
@@ -5572,6 +5728,9 @@ BR_COLD_SIZE static void br_chord_voice_init(void)
     }
     br_chord_live_half = 0u; memset(br_chord_live_k, 0, sizeof br_chord_live_k);
     br_chord_shed_wait = 0u; br_chord_room_stamp = 0u;
+#if BR_CHORD_WARM_SPARE
+    br_chord_settled = 0u;
+#endif
     br_chord_overruns_seen = (uint8_t)(br_chord_voice_room >> 8);   /* overruns before now are not this engine's */
 }
 #endif
@@ -5642,6 +5801,11 @@ static void br_engine_source_part(uint32_t p, int32_t *output,
 {
     uint32_t slot = br_audio_kit_job_slot(lane_mask);
     (void)slot;
+#if !BR_KIT_KEY_ROWS
+    /* job->key names a row for the finalizer. Never pass it to the kit as
+     * a second accumulator, which would add every sample twice. */
+    key = 0;
+#endif
     if (br_mode[p] != 4u) {
 #if defined(BR_ENABLE_PLAITS) && BR_ENABLE_PLAITS
         br_engine_synth_source(p, output, n, slot);
@@ -5672,7 +5836,7 @@ static void br_engine_source_part(uint32_t p, int32_t *output,
 }
 
 #ifdef BR_SPLIT_AUDIO
-static int32_t br_engine_post_part_row(uint32_t p, int32_t *row,
+BR_POLY_COLD static int32_t br_engine_post_part_row(uint32_t p, int32_t *row,
                                        int32_t *key, uint32_t n);
 
 #if BR_AUDIO_FAILURE_JOB_STAGE_PROFILE_DIAG
@@ -5739,7 +5903,7 @@ uint32_t br_audio_worker_sources(void *opaque_job)
     if (!job || !job->output || job->part >= BR_PARTS || job->frames > BR_BLOCK) return 0u;
     const uint32_t tj = BR_IDLE_JOB(job);
     (void)tj;
-    BR_IDLE_STAMP(BR_TS_JSTART + tj);
+    BR_TRACE_STAMP(BR_TS_JSTART + tj);
 #if BR_AUDIO_FAILURE_JOB_PROFILE_DIAG
     job->failure_profile_start_tick = 0u;
     job->failure_profile_flags = 0u;
@@ -5792,7 +5956,7 @@ uint32_t br_audio_worker_sources(void *opaque_job)
             br_audio_call_fx_shared_delay(job->frames);
 #endif
         }
-        BR_IDLE_STAMP(BR_TS_JEND + tj);
+        BR_TRACE_STAMP(BR_TS_JEND + tj);
 #if BR_AUDIO_FUSION_STAGE_TIMING_DIAG
         /* 0x91 FX counts include split track effects and shared reverb;
          * the latter is attributed to its graph host part. */
@@ -5815,7 +5979,7 @@ uint32_t br_audio_worker_sources(void *opaque_job)
         job->kind == BR_AUDIO_JOB_TRACK_SOURCE) {
         br_engine_source_part(job->part, job->output, job->key, job->frames,
                               job->lane_mask ? job->lane_mask : BR_DRUM_ALL_MASK);
-        BR_IDLE_STAMP(BR_TS_JSRC + tj);
+        BR_TRACE_STAMP(BR_TS_JSRC + tj);
 #if BR_AUDIO_FAILURE_JOB_STAGE_PROFILE_DIAG
         if (job->failure_profile_stage_flags &
             BR_AUDIO_FAILURE_STAGE_ACTIVE_VALID) {
@@ -5828,8 +5992,8 @@ uint32_t br_audio_worker_sources(void *opaque_job)
         }
 #endif
         br_audio_fused_osc_block[job->part] = br_engine_post_part_row(
-            job->part, job->output, br_comp_key[job->part], job->frames);
-        BR_IDLE_STAMP(BR_TS_JPOST + tj);
+            job->part, job->output, br_comp_key_row(job->part), job->frames);
+        BR_TRACE_STAMP(BR_TS_JPOST + tj);
 #if BR_AUDIO_FAILURE_JOB_STAGE_PROFILE_DIAG
         if (job->failure_profile_stage_flags &
             BR_AUDIO_FAILURE_STAGE_ACTIVE_VALID) {
@@ -5849,7 +6013,7 @@ uint32_t br_audio_worker_sources(void *opaque_job)
         if (job->kind == BR_AUDIO_JOB_FUSED_TRACK)
             br_audio_call_fx_fusion_process_track(job->part, job->output,
                                                   job->frames);
-        BR_IDLE_STAMP(BR_TS_JEND + tj);
+        BR_TRACE_STAMP(BR_TS_JEND + tj);
 #if BR_AUDIO_FAILURE_JOB_STAGE_PROFILE_DIAG
         if (job->failure_profile_stage_flags &
             BR_AUDIO_FAILURE_STAGE_ACTIVE_VALID) {
@@ -5887,33 +6051,19 @@ uint32_t br_audio_worker_sources(void *opaque_job)
     }
     if (job->kind == BR_AUDIO_JOB_KIT_FINALIZE) {
         uint32_t i, lane;
-        /* Read the (volatile) polyphony switch once per job, not per sample and lane: the
-         * per-sample read cost the normal kit about 50 % more work (FM-1, 12 Nov 2026). The
-         * polyphonic merge has no compressor key, so it gets its own loop and the normal
-         * loop below stays exactly the code a build without polyphony has. */
-        {
-        /* The key rows are chosen from controls snapshotted before the source
-         * jobs run; look them up once per job, not per frame and lane (the
-         * int32 stores below could otherwise force the lookup's uint32 globals
-         * to be reloaded every frame). Same rows, same additions, same order. */
-        const int32_t *key_row[BR_AUDIO_KIT_JOB_LANES];
         const uint32_t frames = job->frames;
         int32_t *const merged = job->output;
-        int32_t *const comp_key = br_comp_key[job->part];
+        int32_t *const comp_key = br_comp_key_row(job->part);
 #if defined(BR_ENABLE_PLAITS) && BR_ENABLE_PLAITS
         const uint32_t saturate = br_mode[job->part] == 4u;
 #endif
-        for (lane = 0u; lane < BR_AUDIO_KIT_JOB_LANES; ++lane)
-            key_row[lane] = br_audio_kit_key_output(
-                job->part, lane, br_audio_kit_key_lane_mask(lane));
 #if BR_AUDIO_KIT_FINALIZE_SINGLE_KEY && BR_AUDIO_FUSION_FOUR_WAY_KIT
-        /* The non-pipeline four-way selector admits at most one row. Verify
-         * the invariant here and retain the general loop for every other case. */
-        const int32_t *single_key = 0;
-        uint32_t key_count = 0u;
-        for (lane = 0u; lane < BR_AUDIO_KIT_JOB_LANES; ++lane)
-            if (key_row[lane]) { single_key = key_row[lane]; ++key_count; }
-        if (!br_pipeline_enabled && key_count <= 1u) {
+        if (!br_pipeline_enabled) {
+            /* Each lane owns a distinct bit. Only the frozen drum source
+             * can match, and out-of-range slots return null. */
+            const uint32_t slot = br_source_compressor.source - BR_COMP_DRUM_1;
+            const int32_t *single_key = br_audio_kit_key_output(
+                job->part, slot, br_audio_kit_key_lane_mask(slot));
             /* A bypassed detector still needs a completely silent row.
              * Choose once so neither case scans four key pointers per frame. */
             if (single_key) {
@@ -5938,27 +6088,32 @@ uint32_t br_audio_worker_sources(void *opaque_job)
             }
         } else
 #endif
-        for (i = 0u; i < frames; ++i) {
-            int32_t sample = 0, key_sample = 0;
-            for (lane = 0u; lane < BR_AUDIO_KIT_JOB_LANES; ++lane) {
-                const int32_t *key = key_row[lane];
-                sample += br_audio_kit_partial[0][lane][i];
-                if (key) key_sample += key[i];
-            }
-            comp_key[i] = key_sample;
+        {
+            const int32_t *key_row[BR_AUDIO_KIT_JOB_LANES];
+            for (lane = 0u; lane < BR_AUDIO_KIT_JOB_LANES; ++lane)
+                key_row[lane] = br_audio_kit_key_output(
+                    job->part, lane, br_audio_kit_key_lane_mask(lane));
+            for (i = 0u; i < frames; ++i) {
+                int32_t sample = 0, key_sample = 0;
+                for (lane = 0u; lane < BR_AUDIO_KIT_JOB_LANES; ++lane) {
+                    const int32_t *key = key_row[lane];
+                    sample += br_audio_kit_partial[0][lane][i];
+                    if (key) key_sample += key[i];
+                }
+                comp_key[i] = key_sample;
 #if defined(BR_ENABLE_PLAITS) && BR_ENABLE_PLAITS
-            if (saturate) {
-                if (sample > 32767) sample = 32767;
-                if (sample < -32768) sample = -32768;
-            }
+                if (saturate) {
+                    if (sample > 32767) sample = 32767;
+                    if (sample < -32768) sample = -32768;
+                }
 #endif
-            merged[i] = sample;
-        }
+                merged[i] = sample;
+            }
         }
 #if defined(BR_AUDIO_TEST_FINALIZER_OBSERVE)
         BR_AUDIO_TEST_FINALIZER_OBSERVE(job->part, job->output, job->frames);
 #endif
-        BR_IDLE_STAMP(BR_TS_JSRC + tj);
+        BR_TRACE_STAMP(BR_TS_JSRC + tj);
 #if BR_AUDIO_FAILURE_JOB_STAGE_PROFILE_DIAG
         if (job->failure_profile_stage_flags &
             BR_AUDIO_FAILURE_STAGE_ACTIVE_VALID) {
@@ -5971,8 +6126,8 @@ uint32_t br_audio_worker_sources(void *opaque_job)
         }
 #endif
         br_audio_fused_osc_block[job->part] = br_engine_post_part_row(
-            job->part, job->output, br_comp_key[job->part], job->frames);
-        BR_IDLE_STAMP(BR_TS_JPOST + tj);
+            job->part, job->output, br_comp_key_row(job->part), job->frames);
+        BR_TRACE_STAMP(BR_TS_JPOST + tj);
 #if BR_AUDIO_FAILURE_JOB_STAGE_PROFILE_DIAG
         if (job->failure_profile_stage_flags &
             BR_AUDIO_FAILURE_STAGE_ACTIVE_VALID) {
@@ -5991,7 +6146,7 @@ uint32_t br_audio_worker_sources(void *opaque_job)
 #endif
         br_audio_call_fx_fusion_process_track(job->part, job->output,
                                               job->frames);
-        BR_IDLE_STAMP(BR_TS_JEND + tj);
+        BR_TRACE_STAMP(BR_TS_JEND + tj);
 #if BR_AUDIO_FAILURE_JOB_STAGE_PROFILE_DIAG
         if (job->failure_profile_stage_flags &
             BR_AUDIO_FAILURE_STAGE_ACTIVE_VALID) {
@@ -6028,8 +6183,8 @@ uint32_t br_audio_worker_sources(void *opaque_job)
     }
     br_engine_source_part(job->part, job->output, job->key, job->frames,
                           job->lane_mask ? job->lane_mask : BR_DRUM_ALL_MASK);
-    BR_IDLE_STAMP(BR_TS_JSRC + tj);
-    BR_IDLE_STAMP(BR_TS_JEND + tj);
+    BR_TRACE_STAMP(BR_TS_JSRC + tj);
+    BR_TRACE_STAMP(BR_TS_JEND + tj);
 #if BR_AUDIO_FAILURE_JOB_STAGE_PROFILE_DIAG
     if (job->failure_profile_stage_flags &
         BR_AUDIO_FAILURE_STAGE_ACTIVE_VALID) {
@@ -6126,7 +6281,7 @@ void br_audio_source_cost_diagnostic_snapshot(uint32_t out[8])
 /* Publish the completed source batch's measured per-job costs. Four-way kit
  * queue jobs are lane-specific, so keep each lane's timing in its matching
  * slot; the snapshot API combines lanes into pair totals for diagnostics. */
-static void br_audio_publish_source_cost_diagnostics(void)
+BR_POLY_COLD static void br_audio_publish_source_cost_diagnostics(void)
 {
     uint32_t p;
     for (p = 0u; p < BR_PARTS; ++p) {
@@ -6456,7 +6611,7 @@ static uint32_t br_audio_fixed_plan_add_checked(uint32_t a, uint32_t b,
 }
 
 #if BR_AUDIO_FOREGROUND_FIXED8_PLAN
-static uint32_t br_audio_foreground_fixed8_key(
+BR_POLY_COLD static uint32_t br_audio_foreground_fixed8_key(
     uint32_t frames, uint32_t kit_part, const uint32_t role_desc[8])
 {
     uint32_t key = 2166136261u, i;
@@ -6467,7 +6622,7 @@ static uint32_t br_audio_foreground_fixed8_key(
     return key;
 }
 
-static void br_audio_foreground_fixed8_publish(
+BR_POLY_COLD static void br_audio_foreground_fixed8_publish(
     uint32_t frames, uint32_t kit_part, uint32_t ready_queue_makespan,
     const uint32_t role_desc[8], const uint32_t independent_cost[7][2],
     const uint32_t finalizer_cost[2])
@@ -6496,7 +6651,7 @@ static void br_audio_foreground_fixed8_publish(
     RING_PUBLISH();
 }
 
-static uint32_t br_audio_foreground_fixed8_score(
+BR_POLY_COLD static uint32_t br_audio_foreground_fixed8_score(
     const uint8_t core_for_job[8], const uint8_t order_for_job[8],
     const uint8_t count_for_core[2],
     const uint32_t independent_cost[7][2], const uint32_t finalizer_cost[2],
@@ -6584,7 +6739,7 @@ static uint32_t br_audio_foreground_fixed8_score(
     return 1u;
 }
 
-static uint32_t br_audio_foreground_fixed8_take_candidate(
+BR_POLY_COLD static uint32_t br_audio_foreground_fixed8_take_candidate(
     uint32_t frames, uint32_t kit_part, uint32_t ready_queue_makespan,
     const uint32_t role_desc[8], const uint32_t independent_cost[7][2],
     const uint32_t finalizer_cost[2], uint8_t core_for_job[8],
@@ -6895,9 +7050,9 @@ static uint32_t br_audio_fixed_plan_prepare_eight_part0(uint32_t count)
 #endif
 
 #if BR_AUDIO_FUSION_EWMA_SCHEDULER
-static uint32_t br_audio_fusion_history_slot(
+BR_POLY_COLD static uint32_t br_audio_fusion_history_slot(
     const br_audio_source_job_t *job);
-static uint32_t br_audio_fusion_job_signature(
+BR_POLY_COLD static uint32_t br_audio_fusion_job_signature(
     const br_audio_source_job_t *job);
 #if BR_AUDIO_FUSION_ROBUST_COST_PREDICTOR
 static uint32_t br_audio_fusion_apply_robust_floor(
@@ -7357,7 +7512,7 @@ static uint32_t br_audio_fixed_plan_prepare_eight_general(uint32_t count)
     return 1u;
 }
 
-static uint32_t br_audio_fixed_plan_prepare(uint32_t count)
+BR_POLY_COLD static uint32_t br_audio_fixed_plan_prepare(uint32_t count)
 {
     uint32_t kit_a = UINT32_MAX, kit_b = UINT32_MAX;
     uint32_t finalizer = UINT32_MAX, tracks[3], track_count = 0u;
@@ -7370,7 +7525,10 @@ static uint32_t br_audio_fixed_plan_prepare(uint32_t count)
      * history-plan experiment is explicitly enabled. */
     if (count == 8u && !BR_AUDIO_FUSION_FIXED8_HISTORY_PLAN) return 0u;
     if (count == 8u) return br_audio_fixed_plan_prepare_eight_general(count);
-    if (count != 6u) return 0u;
+    /* br_audio_build_fusion_jobs emits one job per synth and five per
+     * four-lane kit. Extra FX jobs require the standard eight-job graph.
+     * Only the two-group kit can reach the six-job planner. */
+    if ((BR_PRODUCT_FM1 && BR_AUDIO_FUSION_FOUR_WAY_KIT) || count != 6u) return 0u;
     for (i = 0u; i < count; ++i) {
         const br_audio_source_job_t *job = &br_audio_source_jobs[i];
         if (job->part >= BR_PARTS || !job->frames ||
@@ -7607,33 +7765,38 @@ static uint32_t br_audio_late_index_ok(uint32_t index, uint32_t count)
 
 /* Validate immutable descriptors without reading another actor's live FX
  * state. Mutable states and counters are checked separately after join. */
-static uint32_t br_audio_source_graph_layout(
+static BR_CONTROL_CODE uint32_t br_audio_source_graph_layout(
     int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n, uint32_t count,
     uint32_t deadline)
 {
 #if BR_AUDIO_FUSION_FOUR_WAY_KIT && BR_AUDIO_FUSION_ONLY_BUILD
     uint32_t i, split_mask = 0u, fx_mask = 0u, previous_fx_part = 0u, reverb_seen = 0u;
-    if (!br_audio_graph_count_ok(count) || n != BR_BLOCK ||
+    /* The exact layout checks below are stronger than the generic worker
+     * descriptor checks. They fix every part, non-null buffer, frame count
+     * and predecessor, including the four ordered lanes of the kit merge.
+     * A fixed plan also needs the worker's assignment and order checks. */
+    if (!bus || !br_audio_graph_count_ok(count) || n != BR_BLOCK ||
         BR_BLOCK != FM1_AUDIO_HALF_FRAMES || !br_audio_source_fx_fusion_active ||
         br_pipeline_enabled ||
         br_audio_source_queue.fixed_plan_active > 1u ||
         br_audio_source_queue.count != count ||
         br_audio_source_queue.deadline_tick != deadline ||
-        !br_audio_worker_source_queue_context_valid(&br_audio_source_queue))
+        (br_audio_source_queue.fixed_plan_active &&
+         !BR_CONTROL_CALL(br_audio_worker_source_queue_context_valid, &br_audio_source_queue)))
         return 0u;
     for (i = 0u; i < count; ++i) {
         const br_audio_source_job_t *job = &br_audio_source_jobs[i];
         if (job->frames != n) return 0u;
+        /* Only the kit merge has more than one predecessor. */
+        if (i != 7u && (job->predecessor2 & job->predecessor3 & job->predecessor4) != UINT32_MAX)
+            return 0u;
         if (i < BR_DRUM_PART) {
             if (job->kind == BR_AUDIO_JOB_TRACK_SOURCE) split_mask |= 1u << i;
             if ((job->kind != BR_AUDIO_JOB_FUSED_TRACK &&
                  job->kind != BR_AUDIO_JOB_TRACK_SOURCE) || job->part != i ||
                 job->output != bus[i] || job->key ||
                 job->lane_mask != BR_DRUM_ALL_MASK ||
-                job->predecessor != UINT32_MAX ||
-                job->predecessor2 != UINT32_MAX ||
-                job->predecessor3 != UINT32_MAX ||
-                job->predecessor4 != UINT32_MAX)
+                job->predecessor != UINT32_MAX)
                 return 0u;
         } else if (i < 7u) {
             uint32_t lane = i - BR_DRUM_PART;
@@ -7641,10 +7804,7 @@ static uint32_t br_audio_source_graph_layout(
             if (job->kind != BR_AUDIO_JOB_SOURCE || job->part != BR_DRUM_PART ||
                 job->output != br_audio_kit_partial[0][lane] ||
                 job->key != br_audio_kit_key_output(BR_DRUM_PART, lane, mask) ||
-                job->lane_mask != mask || job->predecessor != UINT32_MAX ||
-                job->predecessor2 != UINT32_MAX ||
-                job->predecessor3 != UINT32_MAX ||
-                job->predecessor4 != UINT32_MAX)
+                job->lane_mask != mask || job->predecessor != UINT32_MAX)
                 return 0u;
         } else if (i == 7u) {
             if (job->kind != BR_AUDIO_JOB_KIT_FINALIZE ||
@@ -7658,8 +7818,7 @@ static uint32_t br_audio_source_graph_layout(
             if (i != count - 1u || reverb_seen ||
                 job->part != BR_DRUM_PART - 1u || job->output != bus[job->part] ||
                 job->key || job->lane_mask != BR_DRUM_ALL_MASK ||
-                job->predecessor != UINT32_MAX || job->predecessor2 != UINT32_MAX ||
-                job->predecessor3 != UINT32_MAX || job->predecessor4 != UINT32_MAX)
+                job->predecessor != UINT32_MAX)
                 return 0u;
             reverb_seen = 1u;
         } else {
@@ -7670,10 +7829,7 @@ static uint32_t br_audio_source_graph_layout(
                 !((split_mask >> p) & 1u) || ((fx_mask >> p) & 1u) ||
                 (fx_mask && p <= previous_fx_part) ||
                 job->output != bus[p] || job->key ||
-                job->lane_mask != BR_DRUM_ALL_MASK || job->predecessor != p ||
-                job->predecessor2 != UINT32_MAX ||
-                job->predecessor3 != UINT32_MAX ||
-                job->predecessor4 != UINT32_MAX)
+                job->lane_mask != BR_DRUM_ALL_MASK || job->predecessor != p)
                 return 0u;
             fx_mask |= 1u << p;
             previous_fx_part = p;
@@ -7687,12 +7843,12 @@ static uint32_t br_audio_source_graph_layout(
 #endif
 }
 
-static uint32_t br_audio_source_late_shape(
+BR_POLY_COLD static uint32_t br_audio_source_late_shape(
     int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n, uint32_t count,
     uint32_t deadline, uint32_t all_complete)
 {
     uint32_t i, claimed = 0u;
-    if (!br_audio_source_graph_layout(bus, n, count, deadline) ||
+    if (!BR_CONTROL_CALL(br_audio_source_graph_layout, bus, n, count, deadline) ||
         (br_audio_source_queue.fixed_plan_active && !all_complete) ||
         br_audio_source_queue.completed != count - (all_complete ? 0u : 1u))
         return 0u;
@@ -7708,7 +7864,7 @@ static uint32_t br_audio_source_late_shape(
 }
 
 /* Called with the queue unowned, after a confirmed source-worker join. */
-static uint32_t br_audio_source_accept_complete_late(
+BR_POLY_COLD static uint32_t br_audio_source_accept_complete_late(
     int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n, uint32_t count,
     uint32_t deadline, const br_audio_source_late_t *late)
 {
@@ -7745,7 +7901,7 @@ enum { BR_AUDIO_C1_PREFLIGHT_NONE = 0u, BR_AUDIO_C1_PREFLIGHT_CLAIMED = 1u,
  * (late_deadline + BR_AUDIO_C1_HANG_AFTER_DEADLINE_TICKS) with polls that never reset. OK means CPU1 completed
  * (the matching done_seq was acquired; it owns nothing now). TIMEOUT at the hang limit leaves the
  * reset to the common failure path below, which only resets a CPU1 that has still not completed. */
-static uint32_t br_audio_c1_late_wait(uint32_t sequence, uint32_t late_deadline, uint32_t *result)
+BR_POLY_COLD static uint32_t br_audio_c1_late_wait(uint32_t sequence, uint32_t late_deadline, uint32_t *result)
 {
     uint32_t status = fm1_cpu1_worker_poll_until(sequence, late_deadline, result);
     if (status != FM1_CPU1_WORKER_OK && (int32_t)(br_audio_source_now() - late_deadline) >= 0)
@@ -7757,7 +7913,7 @@ static uint32_t br_audio_c1_late_wait(uint32_t sequence, uint32_t late_deadline,
 
 /* 1: CPU1 has completed this sequence's job, is idle, reported a normal result, and nothing has
  * faulted: a late join that failed validation can be dropped like any partial drop, CPU1 stays. */
-static uint32_t br_audio_c1_late_healthy(uint32_t sequence)
+BR_POLY_COLD static uint32_t br_audio_c1_late_healthy(uint32_t sequence)
 {
     uint32_t result;
     if (!sequence || fm1_cpu1_worker_fault || br_engine_pipeline_uncontained_fault_get() ||
@@ -7775,7 +7931,7 @@ static uint32_t br_audio_c1_late_healthy(uint32_t sequence)
 }
 
 #endif
-static uint32_t br_audio_source_c1_late_preflight(
+BR_POLY_COLD static uint32_t br_audio_source_c1_late_preflight(
     int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n, uint32_t count,
     uint32_t deadline, uint32_t hard_deadline,
     const volatile uint32_t *done_seq, uint32_t sequence)
@@ -7808,7 +7964,7 @@ static uint32_t br_audio_source_c1_late_preflight(
 }
 
 #if (defined(FM1_DEVICE) && defined(BR_CPU1_AUDIO)) || defined(BR_C1_LATE_COMPLETION_TEST)
-static uint32_t br_audio_source_complete_watch_valid(
+BR_POLY_COLD static uint32_t br_audio_source_complete_watch_valid(
     int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n, uint32_t count,
     uint32_t deadline, const fm1_cpu1_worker_mailbox_t *mailbox,
     uint32_t sequence, uint32_t status, uint32_t result, uint32_t faults)
@@ -7855,7 +8011,7 @@ static uint32_t br_audio_source_joined_graph_valid(
         !br_audio_source_late_join_valid(mailbox, sequence, status, result,
                                         result, faults) ||
         br_audio_source_queue.lock ||
-        !br_audio_source_graph_layout(bus, n, count, deadline)) return 0u;
+        !BR_CONTROL_CALL(br_audio_source_graph_layout, bus, n, count, deadline)) return 0u;
     for (i = 0u; i < count; ++i) {
         const br_audio_source_job_t *job = &br_audio_source_jobs[i];
         if (job->state == 0u) {
@@ -7863,7 +8019,10 @@ static uint32_t br_audio_source_joined_graph_valid(
                 return 0u;
         } else if (job->state == 2u) {
             uint32_t core = job->executor_core;
-            if (core > 1u || !br_audio_job_dependencies_done(job, count))
+            /* Layout established that an empty first slot implies all four
+             * slots are empty. Only the merge and split tails have inputs. */
+            if (core > 1u || (job->predecessor != UINT32_MAX &&
+                              !br_audio_job_dependencies_done(job, count)))
                 return 0u;
             ++completed;
             ++per_core[core];
@@ -7899,7 +8058,7 @@ static uint32_t br_audio_source_joined_graph_valid(
     return 1u;
 }
 
-static void br_audio_source_drop_partial(uint32_t count, uint32_t deadline,
+BR_POLY_COLD static void br_audio_source_drop_partial(uint32_t count, uint32_t deadline,
                                          uint32_t sequence, uint32_t observed)
 {
     uint32_t p;
@@ -7922,7 +8081,7 @@ static void br_audio_source_drop_partial(uint32_t count, uint32_t deadline,
 /* C0 has already returned from its successful finalizer. This check only
  * permits waiting for C1's matching ACK; publication and fusion are still
  * validated after that ACK, with the queue lock clear. */
-static uint32_t br_audio_source_c0_late_ack_ready(
+BR_POLY_COLD static uint32_t br_audio_source_c0_late_ack_ready(
     int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n, uint32_t count,
     uint32_t deadline, const fm1_cpu1_worker_mailbox_t *mailbox,
     uint32_t sequence, const br_audio_source_late_t *late)
@@ -7947,7 +8106,7 @@ static uint32_t br_audio_source_c0_late_ack_ready(
 /* This only permits a bounded mailbox wait. It never consumes a bus: after
  * the matching join the ordinary fixed-plan seal and complete-watch still
  * validate every job, cursor, result and fusion output. */
-static uint32_t br_audio_source_fixed_published_ready(
+BR_POLY_COLD static uint32_t br_audio_source_fixed_published_ready(
     uint32_t n, uint32_t count, uint32_t deadline,
     const fm1_cpu1_worker_mailbox_t *mailbox, uint32_t sequence)
 {
@@ -7994,7 +8153,7 @@ static uint32_t br_audio_source_fixed_published_ready(
 }
 #endif
 
-static uint32_t br_audio_source_record_late(
+BR_POLY_COLD static uint32_t br_audio_source_record_late(
     br_audio_source_late_t *late, uint32_t index, uint32_t count,
     uint32_t returned, uint32_t observed)
 {
@@ -8012,7 +8171,7 @@ static uint32_t br_audio_source_record_late(
  * Returning success here is provisional: CPU0 must still acquire the exact
  * matching C1 completion and validate the full graph and fusion state before
  * it can consume the bus. No new work is claimed by this check. */
-static uint32_t br_audio_source_completion_watch_eligible(
+BR_POLY_COLD static uint32_t br_audio_source_completion_watch_eligible(
     const br_audio_source_late_t *late_out)
 {
     return late_out && BR_AUDIO_C1_LATE_OWNER_KNOWN &&
@@ -8048,7 +8207,7 @@ static uint32_t br_audio_source_published_complete(
 /* This status is used only at a deadline exit where this core has neither a
  * claimed callback nor a completion awaiting publication. It is provisional:
  * the owner must still join and validate the exact graph or late record. */
-static uint32_t br_audio_source_cutoff_drained(
+BR_POLY_COLD static uint32_t br_audio_source_cutoff_drained(
     const br_audio_source_late_t *late_out)
 {
     if (br_audio_source_published_complete(late_out))
@@ -8322,7 +8481,7 @@ uint32_t br_audio_worker_source_batch(void *opaque_batch)
 #endif
 }
 
-static uint32_t br_audio_source_job_cost(uint32_t index)
+BR_POLY_COLD static uint32_t br_audio_source_job_cost(uint32_t index)
 {
     uint32_t cost;
 #if defined(FM1_DEVICE)
@@ -8342,7 +8501,7 @@ static uint32_t br_audio_source_job_cost(uint32_t index)
 }
 
 #if BR_AUDIO_FUSION_EWMA_SCHEDULER
-static uint32_t br_audio_fusion_history_slot(const br_audio_source_job_t *job)
+BR_POLY_COLD static uint32_t br_audio_fusion_history_slot(const br_audio_source_job_t *job)
 {
     if (!job || job->kind >= BR_AUDIO_JOB_KIND_LIMIT) return UINT32_MAX;
     if (job->kind == BR_AUDIO_JOB_SOURCE) {
@@ -8355,14 +8514,15 @@ static uint32_t br_audio_fusion_history_slot(const br_audio_source_job_t *job)
         if (job->lane_mask == BR_KIT_LANES_B) return 1u;
         return UINT32_MAX;
     }
-    if (job->kind == BR_AUDIO_JOB_FUSED_TRACK) return 2u;
-    /* Synth tracks never use the kit's lane slots 0 and 1. */
-    if (job->kind == BR_AUDIO_JOB_TRACK_SOURCE) return 0u;
-    if (job->kind == BR_AUDIO_JOB_TRACK_FX) return 1u;
-    if (job->kind == BR_AUDIO_JOB_SHARED_REVERB) return 3u;
-    if (job->kind == BR_AUDIO_JOB_KIT_FINALIZE)
-        return BR_AUDIO_FUSION_HISTORY_SLOTS - 1u;
-    return UINT32_MAX;
+    /* Synth tracks can reuse the kit lane slots. */
+    static const uint8_t slot[BR_AUDIO_JOB_KIND_LIMIT] = {
+        [BR_AUDIO_JOB_FUSED_TRACK] = 2u,
+        [BR_AUDIO_JOB_TRACK_SOURCE] = 0u,
+        [BR_AUDIO_JOB_TRACK_FX] = 1u,
+        [BR_AUDIO_JOB_SHARED_REVERB] = 3u,
+        [BR_AUDIO_JOB_KIT_FINALIZE] = BR_AUDIO_FUSION_HISTORY_SLOTS - 1u,
+    };
+    return slot[job->kind];
 }
 
 #if BR_AUDIO_FUSION_ACTIVITY_EWMA
@@ -8370,7 +8530,7 @@ static uint32_t br_audio_fusion_history_slot(const br_audio_source_job_t *job)
  * the queue. This captures workload class without reading worker-owned state
  * after dispatch. The kit finalizer's reduction and FX work is present in both
  * quiet and active blocks, so it remains in the fixed-work history class. */
-static uint32_t br_audio_fusion_job_activity_class(
+BR_POLY_COLD static uint32_t br_audio_fusion_job_activity_class(
     const br_audio_source_job_t *job)
 {
     uint32_t p;
@@ -8407,6 +8567,9 @@ static uint32_t br_audio_fusion_job_activity_class(
 #endif
     } else if (job->kind == BR_AUDIO_JOB_FUSED_TRACK ||
                job->kind == BR_AUDIO_JOB_TRACK_SOURCE) {
+#if BR_CHORD_VOICE
+        if (br_chord_work[p]) return 1u;
+#endif
 #if defined(BR_ENABLE_PLAITS) && BR_ENABLE_PLAITS
         if (br_mode[p] == 3u)
             return plaits_quiet(br_dsp[p].plaits) ? 0u : 1u;
@@ -8445,7 +8608,7 @@ static uint32_t br_audio_fusion_robust_plaits_source_chunk(uint32_t preset)
     return 4096u;
 }
 
-static uint32_t br_audio_fusion_robust_activity_floor(
+BR_POLY_COLD static uint32_t br_audio_fusion_robust_activity_floor(
     const br_audio_source_job_t *job)
 {
     uint32_t chunks, per_chunk = 1024u;
@@ -8477,7 +8640,10 @@ static uint32_t br_audio_fusion_robust_activity_floor(
                 (sound->drive ? 1u : 0u);
             per_chunk = 512u + fx_stages * 768u;
         } else if (job->kind == BR_AUDIO_JOB_SOURCE) {
-            per_chunk = 3584u;   /* the Plaits kit: the only source job */
+            /* All four lanes must finish before the kit can mix. When
+             * more FX jobs can move between cores, give an active lane
+             * the same minimum priority as a typical dry synth source. */
+            per_chunk = BR_AUDIO_FM1_SCHEDULER ? 4608u : 3584u;
         } else if (job->kind == BR_AUDIO_JOB_KIT_FINALIZE) {
             const br_sound_t *sound = &br_effective_sound[job->part];
             const br_fx_config_t *fx = &br_effective_fx[job->part];
@@ -8527,7 +8693,7 @@ static uint32_t br_audio_fusion_guarded_history_cost(
  * a job. Invalidate learned timing when those coarse cost drivers change;
  * note activity and continuously varying timbre controls remain in the same
  * model so the estimate can adapt to normal performance variation. */
-static uint32_t br_audio_fusion_job_signature(
+BR_POLY_COLD static uint32_t br_audio_fusion_job_signature(
     const br_audio_source_job_t *job)
 {
     const br_sound_t *sound;
@@ -8556,13 +8722,18 @@ static uint32_t br_audio_fusion_job_signature(
         BR_FUSION_SIGNATURE_WORD(br_audio_call_fx_shared_delay_runs());
     }
 #endif
-#if BR_AUDIO_FUSION_PLAITS_COLD_MODEL_SIGNATURE && \
+#if (BR_AUDIO_FUSION_PLAITS_COLD_MODEL_SIGNATURE || BR_CHORD_VOICE) && \
     defined(BR_ENABLE_PLAITS) && BR_ENABLE_PLAITS
     if ((job->kind == BR_AUDIO_JOB_FUSED_TRACK ||
          job->kind == BR_AUDIO_JOB_TRACK_SOURCE) && br_mode[job->part] == 3u) {
+#if BR_AUDIO_FUSION_PLAITS_COLD_MODEL_SIGNATURE
         const uint32_t model = sound->preset - BR_FIRST_PLAITS;
         const int32_t active = plaits_active_engine(br_dsp[job->part].plaits);
         BR_FUSION_SIGNATURE_WORD(active == (int32_t)model ? 0u : 1u);
+#endif
+#if BR_CHORD_VOICE
+        signature ^= br_chord_work[job->part];
+#endif
     }
 #endif
 #if BR_AUDIO_FUSION_KIT_VOICE_SIGNATURE
@@ -8624,7 +8795,7 @@ static uint32_t br_audio_fusion_history_estimate(
     if (!valid0 && !valid1) return 0u;
 #if BR_AUDIO_FUSION_SIGNATURE_SNAPSHOT_REUSE
     if (snapshot_index < BR_AUDIO_MAX_SOURCE_JOBS &&
-        br_audio_fusion_signature_snapshot_valid[snapshot_index])
+        br_audio_fusion_signature_snapshot[snapshot_index])
         signature = br_audio_fusion_signature_snapshot[snapshot_index];
     else
         signature = br_audio_fusion_job_signature(job);
@@ -8669,8 +8840,6 @@ static void br_audio_fusion_history_commit(uint32_t count)
             ++br_audio_work_jobs[job->part][job->executor_core];
         }
 #endif
-        uint32_t slot = br_audio_fusion_history_slot(job);
-        uint32_t frame_class = job->frames >= BR_BLOCK ? 1u : 0u;
         uint32_t signature;
         uint32_t core = job->executor_core;
         br_audio_fusion_job_history_t *history;
@@ -8679,11 +8848,13 @@ static void br_audio_fusion_history_commit(uint32_t count)
     BR_AUDIO_FUSION_PLAITS_COLD_MODEL_SIGNATURE || \
     BR_AUDIO_FUSION_STAGE_ENABLE_SIGNATURE || \
     BR_AUDIO_FUSION_KEY_OUTPUT_SIGNATURE
-        if (!br_audio_fusion_signature_snapshot_valid[i]) continue;
         signature = br_audio_fusion_signature_snapshot[i];
+        if (!signature) continue;
 #else
         signature = br_audio_fusion_job_signature(job);
 #endif
+        uint32_t slot = br_audio_fusion_history_slot(job);
+        uint32_t frame_class = job->frames >= BR_BLOCK ? 1u : 0u;
 #if BR_AUDIO_FUSION_FIXED8_HISTORY_PLAN
         uint32_t prior_samples;
 #endif
@@ -8757,16 +8928,11 @@ static void br_audio_fusion_cost_hints(uint32_t count)
 #if BR_AUDIO_FUSION_KIT_VOICE_SIGNATURE || \
     BR_AUDIO_FUSION_STAGE_ENABLE_SIGNATURE || \
     BR_AUDIO_FUSION_KEY_OUTPUT_SIGNATURE
-        br_audio_fusion_signature_snapshot_valid[i] = 0u;
-#if BR_AUDIO_FUSION_ACTIVITY_EWMA
-        if (!1 || job->activity_class) {
-#endif
         br_audio_fusion_signature_snapshot[i] =
-            br_audio_fusion_job_signature(job);
-        br_audio_fusion_signature_snapshot_valid[i] = 1u;
 #if BR_AUDIO_FUSION_ACTIVITY_EWMA
-        }
+            !job->activity_class ? 0u :
 #endif
+            br_audio_fusion_job_signature(job);
 #endif
 #if BR_AUDIO_FUSION_EWMA_SCHEDULER
         uint32_t whole_job_cost, affinity;
@@ -9144,7 +9310,7 @@ static inline __attribute__((always_inline)) int32_t br_env_render_lpg(
     return sum;
 }
 
-static int32_t br_engine_post_part_row(uint32_t p, int32_t *row,
+BR_POLY_COLD static int32_t br_engine_post_part_row(uint32_t p, int32_t *row,
                                        int32_t *key, uint32_t n)
 {
     uint32_t i;
@@ -9173,7 +9339,7 @@ static int32_t br_engine_post_part_row(uint32_t p, int32_t *row,
                 uint32_t amp = e->amp;
                 if (amp == 32767u) {
 #if defined(__clang__)
-#pragma clang loop unroll_count(4)
+#pragma clang loop unroll_count(2)
 #endif
                     for (i = 0; i < n; ++i) {
                         row[i] = br_kit_full_gain(row[i]);
@@ -9205,12 +9371,21 @@ static int32_t br_engine_post_part_row(uint32_t p, int32_t *row,
         }
     }
 #if BR_CHORD_VOICE
-    if (br_chord_voice_any(p)) br_chord_voice_mix(p, row, n);
+    if (br_chord_work[p]) br_chord_voice_mix(p, row, n);
 #endif
     br_level_apply(p, row, (br_mode[p] == 4u) ? key : 0, n);
-    BR_IDLE_STAMP(BR_TS_FILT0 + p);
+    BR_TRACE_STAMP(BR_TS_FILT0 + p);
     if (!s->filter_resonance && !s->filter_keytrack) {
         br_filter[p].band = 0;
+#if BR_ENABLE_PLAITS
+        /* The merged kit is clipped to 16 bits, has no chord voices and
+         * both envelope and level can only attenuate it. At neutral with
+         * the fade complete, the wider filter clamp is an identity. Keep
+         * the last dry sample for the next low-pass restart. */
+        if (br_mode[p] == 4u && (s->filter == 63u || s->filter == 64u) && !br_filter[p].mix) {
+            if (n) br_filter[p].low = row[n - 1u];
+        } else
+#endif
         br_filter_block(&br_filter[p], row, n,
             BR_FILTER_FINE(br_bound(s->filter, 127u), br_mod_state[p].fine[BR_FINE_FILTER]), 0u);
     } else {
@@ -9219,7 +9394,7 @@ static int32_t br_engine_post_part_row(uint32_t p, int32_t *row,
             br_bound(s->filter_resonance, 127u),
             s->filter_keytrack, e->note);
     }
-    BR_IDLE_STAMP(BR_TS_FILT1 + p);
+    BR_TRACE_STAMP(BR_TS_FILT1 + p);
 #if defined(BR_ENABLE_PLAITS) && BR_ENABLE_PLAITS
     if (br_mode[p] == 4u && br_plaits_kit_pair_quiet(p)) {
         e->stage = BR_ENV_OFF;
@@ -9258,7 +9433,7 @@ static int32_t br_engine_post_part_row(uint32_t p, int32_t *row,
 static int32_t br_engine_post_part(uint32_t p,
                                    int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n)
 {
-    return br_engine_post_part_row(p, bus[p], br_comp_key[p], n);
+    return br_engine_post_part_row(p, bus[p], br_comp_key_row(p), n);
 }
 
 #ifdef BR_SPLIT_AUDIO
@@ -9266,10 +9441,12 @@ static int32_t br_engine_post_part(uint32_t p,
  * in the last block, and fuse it again below BR_AUDIO_SPLIT_OFF_TICKS, so the
  * choice (and the cost history behind it) does not flap. */
 #ifndef BR_AUDIO_SPLIT_ON_TICKS
-#define BR_AUDIO_SPLIT_ON_TICKS 3000u
+/* On the FM-1, hand FX to the next available core above 64 us
+ * at 24 ticks/us. Keep hysteresis when a send is ramping. */
+#define BR_AUDIO_SPLIT_ON_TICKS (BR_AUDIO_FM1_SCHEDULER ? 1536u : 3000u)
 #endif
 #ifndef BR_AUDIO_SPLIT_OFF_TICKS
-#define BR_AUDIO_SPLIT_OFF_TICKS 2000u
+#define BR_AUDIO_SPLIT_OFF_TICKS (BR_AUDIO_FM1_SCHEDULER ? 1024u : 2000u)
 #endif
 static uint8_t br_audio_split_state[BR_SYNTH_PARTS];
 /* Diagnostic 0x9b: halves built as a split graph, and split tracks summed over them. */
@@ -9296,7 +9473,10 @@ static uint32_t br_audio_split_track(uint32_t p, uint32_t n)
     return br_audio_split_state[p];
 }
 
-static uint32_t br_audio_build_fusion_jobs(
+#if BR_CONTROL_RAM
+__attribute__((minsize))
+#endif
+static BR_CONTROL_CODE uint32_t br_audio_build_fusion_jobs(
     int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n)
 {
     uint32_t p, i, count = 0u, split = 0u;
@@ -9306,6 +9486,9 @@ static uint32_t br_audio_build_fusion_jobs(
             uint32_t lane, lane_count = BR_AUDIO_KIT_JOB_LANES;
 #if !BR_AUDIO_FUSION_FOUR_WAY_KIT
             lane_count = 2u;
+#endif
+#if BR_CONTROL_RAM
+#pragma clang loop unroll(disable)
 #endif
             for (lane = 0u; lane < lane_count; ++lane) {
                 uint32_t job = count++;
@@ -9691,7 +9874,10 @@ BR_COLD_SIZE static void br_arp_reset(void)
 /* Modulation capture/advance and scheduler-history commit prepare the NEXT
  * block; nothing in this block's FX or output reads them. They are recorded
  * here and run once, by CPU1 at the start of the master-FX stream (where it
- * would otherwise wait for CPU0's first mix slice) or by CPU0 afterwards. */
+ * would otherwise wait for CPU0's first mix slice) or by CPU0 afterwards.
+ * On the low-pass path CPU0 can advance the global clock before dispatch
+ * and finish the rest after publishing the final mix slice. */
+enum { BR_POST_PENDING = 1u, BR_POST_CLOCK_ADVANCED = 2u };
 static struct {
     int32_t (*bus)[BR_BLOCK];
     int32_t osc[BR_PARTS];
@@ -9703,7 +9889,8 @@ static struct {
 static void br_engine_post_join_run(void)
 {
     uint32_t p, i;
-    if (!br_post_join.pending) return;
+    uint32_t pending = br_post_join.pending;
+    if (!pending) return;
     br_post_join.pending = 0u;
 #if defined(BR_POST_JOIN_HISTORY_AVAILABLE)
     if (br_post_join.history)
@@ -9714,7 +9901,7 @@ static void br_engine_post_join_run(void)
         for (i = 0; i < br_post_join.n; ++i)
             for (p = 0; p < BR_PARTS; ++p) sum += br_post_join.bus[p][i];
         mix = sum / (int32_t)br_post_join.n;
-        br_global_lfo_advance(br_post_join.n);
+        if (pending != BR_POST_CLOCK_ADVANCED) BR_CONTROL_CALL(br_global_lfo_advance, br_post_join.n);
         for (p = 0; p < BR_PARTS; ++p) {
             br_mod_capture(&br_mod_state[p], br_post_join.osc[p], mix);
             for (uint32_t j = 0u; j < BR_LFOS; ++j)
@@ -9774,14 +9961,30 @@ static inline uint32_t br_pass2_skippable(uint32_t p)
 #endif
 }
 
-BR_AUDIO_API void br_engine_render(int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n)
+/* Only the dual-core fusion graph owns both send buffers
+ * throughout the render. The host fixture supplies the same worker API. */
+#if (defined(FM1_DEVICE) && defined(BR_CPU1_AUDIO) && \
+     defined(BR_SPLIT_AUDIO) && BR_AUDIO_FUSION_ONLY_BUILD && BR_FX_GLOBAL_DELAY && \
+     defined(FM1_DEVELOPMENT_DIAGNOSTICS) && !FM1_DEVELOPMENT_DIAGNOSTICS) || defined(BR_EARLY_REVERB_TEST)
+#define BR_EARLY_REVERB 1
+static void br_gr_start_early(void);
+static uint32_t br_gr_wait_early(void);
+#else
+#define BR_EARLY_REVERB 0
+#endif
+
+BR_POLY_COLD BR_AUDIO_API void br_engine_render(int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n)
 {
     uint32_t p, i;
     BR_IDLE_STAMP(1);
     BR_IDLE_CLEAR_ACC();
     int32_t osc_block[BR_PARTS] = {0, 0, 0, 0};
 #ifdef BR_SPLIT_AUDIO
-    br_audio_source_late_t late_job = {UINT32_MAX, 0u, 0u};
+    /* PI32 loads the aggregate initializer from flash on each render.
+     * Field stores keep the invalid index and both timestamps immediate. */
+    br_audio_source_late_t late_job;
+    late_job.index = UINT32_MAX;
+    late_job.returned_tick = late_job.cutoff_tick = 0u;
     uint32_t late_accepted = 0u, late_deadline = 0u, late_sequence = 0u;
     uint32_t late_executor = 0u;
     uint32_t complete_watch = 0u;
@@ -9819,13 +10022,10 @@ BR_AUDIO_API void br_engine_render(int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n)
     /* A contained C1 (held in reset) leaves CPU0 to render alone. */
     if (fm1_cpu1_worker_fault && !fm1_cpu1_worker_contained()) br_audio_source_worker_fault = 1u;
 #endif
-    /* br_comp_key rows are read only for a kit part (br_fx_job_kit) under an active compressor, and a kit part's
-     * row is overwritten in full by its finalizer (or the non-fused merge) before any reader runs, every block.
-     * Synth rows are never read. The per-block clear of all four rows is therefore dead work.
-     * BR_IDLE_SKIP_COMP_KEY_CLEAR=0 restores it. */
+    /* The kit finalizer (or non-fused merge) overwrites the entire detector
+     * row before any reader runs. Keep the reference clear for comparisons. */
     if (!BR_IDLE_SKIP_COMP_KEY_CLEAR)
-        for (p = 0; p < BR_PARTS; ++p)
-            for (i = 0; i < BR_BLOCK; ++i) br_comp_key[p][i] = 0;
+        memset(br_comp_key, 0, sizeof br_comp_key);
     BR_IDLE_STAMP(2);
 #if defined(FM1_DEVICE) && defined(BR_CPU1_AUDIO)
     if (br_audio_source_worker_fault) {
@@ -9839,9 +10039,18 @@ BR_AUDIO_API void br_engine_render(int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n)
             for (i = 0; i < n; ++i) bus[p][i] = 0;
         return;
     }
+#if BR_EARLY_REVERB
+    if (bus && n == BR_BLOCK && br_audio_source_fx_fusion && !br_pipeline_enabled)
+        br_gr_start_early();
+#endif
     for (p = 0; p < BR_PARTS; ++p) {
-        br_snapshot(p);
-        br_select_mode(p);
+        /* Keep both cold paths out of the usual block. An odd revision
+         * still needs the snapshot retry. Successful snapshots validate
+         * the preset before publication, including a song latch between
+         * these two passes. Modulation only changes the effective sound. */
+        uint32_t revision = br_part[p].revision;
+        if ((revision & 1u) || revision != br_cached_revision[p]) br_snapshot(p);
+        if (br_cached_sound[p].preset != br_active_preset[p]) br_select_mode(p);
         br_build_effective(p);
         br_pass1_key[p].valid = 0u;
 #if !(BR_CAP_WHEELS && defined(FM1_DEVICE))
@@ -9954,7 +10163,7 @@ BR_AUDIO_API void br_engine_render(int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n)
 #endif
     for (p = 0; p < BR_PARTS; ++p) {
         if (!br_pass2_skippable(p)) br_build_effective(p);
-        br_select_mode(p);
+        if (br_cached_sound[p].preset != br_active_preset[p]) br_select_mode(p);
     }
 #if BR_MODEL_MOD
     br_model_mono_limit();
@@ -9963,7 +10172,7 @@ BR_AUDIO_API void br_engine_render(int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n)
     br_chord_voice_audit(n);
 #endif
     BR_IDLE_STAMP(7);
-    br_smooth_sends();
+    BR_CONTROL_CALL(br_smooth_sends);
     /* LEVEL maps to (v/127)^2 first (br_level_law), then the existing 5 ms
      * slew runs on that gain: a common source level for the short fade and the
      * fractional correction before the track filter; unchanged levels remain
@@ -9994,7 +10203,7 @@ BR_AUDIO_API void br_engine_render(int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n)
     BR_IDLE_STAMP(9);
     if (br_audio_source_fx_fusion_active) {
         {
-            source_job_count = br_audio_build_fusion_jobs(bus, n);
+            source_job_count = BR_CONTROL_CALL(br_audio_build_fusion_jobs, bus, n);
             BR_IDLE_STAMP(10);
             br_audio_fusion_cost_hints(source_job_count);
         }
@@ -10171,6 +10380,23 @@ BR_AUDIO_API void br_engine_render(int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n)
         failure_queue_source_start_valid = 1u;
     }
 #endif
+#endif
+#if BR_EARLY_REVERB
+    /* No source job or delay return may touch the wet rows before this
+     * join. On a failed join the worker still owns them until reset. */
+    if (!br_gr_wait_early()) {
+        br_audio_source_worker_fault = 1u;
+        BR_AUDIO_FAULT_SITE(BR_AUDIO_FAULT_SOURCE_JOIN);
+        if (br_pipeline_note_worker_reset(fm1_cpu1_worker_abort_hold_reset() == FM1_CPU1_WORKER_OK)) {
+            br_audio_source_fusion_cancel();
+            for (p = 0; p < BR_PARTS; ++p) {
+                for (i = 0; i < n; ++i) bus[p][i] = 0;
+                br_stop_part(p);
+            }
+            memset(br_comp_key, 0, sizeof br_comp_key);
+        }
+        return;
+    }
 #endif
     BR_IDLE_STAMP(11);
     br_audio_source_publish();
@@ -10866,8 +11092,7 @@ BR_AUDIO_API void br_engine_render(int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n)
                         for (i = 0; i < n; ++i) bus[p][i] = 0;
                         br_stop_part(p);
                     }
-                    for (p = 0; p < BR_PARTS; ++p)
-                        for (i = 0; i < BR_BLOCK; ++i) br_comp_key[p][i] = 0;
+                    memset(br_comp_key, 0, sizeof br_comp_key);
                 } /* Otherwise CPU1 may still own its jobs, frame, and stack. */
                 return;
             }
@@ -10921,7 +11146,7 @@ BR_AUDIO_API void br_engine_render(int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n)
                     sample += br_audio_kit_partial[0][lane][i];
                     if (key) key_sample += key[i];
                 }
-                br_comp_key[p][i] = key_sample;
+                br_comp_key_row(p)[i] = key_sample;
 #if defined(BR_ENABLE_PLAITS) && BR_ENABLE_PLAITS
                 if (br_mode[p] == 4u) {
                     if (sample > 32767) sample = 32767;
@@ -10961,7 +11186,7 @@ BR_AUDIO_API void br_engine_render(int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n)
                     sample += br_audio_kit_partial[0][lane][i];
                     if (key) key_sample += key[i];
                 }
-                br_comp_key[p][i] = key_sample;
+                br_comp_key_row(p)[i] = key_sample;
 #if defined(BR_ENABLE_PLAITS) && BR_ENABLE_PLAITS
                 if (br_mode[p] == 4u) {
                     if (sample > 32767) sample = 32767;
@@ -11011,7 +11236,7 @@ BR_AUDIO_API void br_engine_render(int32_t bus[BR_PARTS][BR_BLOCK], uint32_t n)
     br_post_join.bus = bus;
     br_post_join.n = n;
     for (p = 0; p < BR_PARTS; ++p) br_post_join.osc[p] = osc_block[p];
-    br_post_join.pending = 1u;
+    br_post_join.pending = BR_POST_PENDING;
     BR_IDLE_STAMP(16);
 #if defined(FM1_DEVICE) && (!defined(FM1_DEVELOPMENT_DIAGNOSTICS) || FM1_DEVELOPMENT_DIAGNOSTICS)
     br_gap_stamp[4] = fm1_ticks();
@@ -11165,6 +11390,13 @@ BR_COLD_SIZE BR_AUDIO_API uint32_t br_engine_clock_hand_start(void)
 /* For the click track (metronome_click.h), read by the block driver between blocks. */
 BR_COLD_SIZE BR_AUDIO_API uint32_t br_engine_metro_frames(void) { return br_metro_frames; }
 BR_COLD_SIZE BR_AUDIO_API uint32_t br_engine_quarter_frames(void) { return br_tempo_quarter_frames(); }
+
+/* A single incoming note may fan out to all seven destinations, with up to three
+ * synth offs first on a retrigger. Leave a full dispatch's room in the audio FIFO. */
+BR_AUDIO_API uint32_t br_engine_midi_room(void)
+{
+    return br_event_write - br_event_read <= BR_EVENT_CAP - 10u;
+}
 
 BR_AUDIO_API void br_engine_midi_transport(uint8_t status)
 {

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only
- * Differential stream for the centered WOW specialization and full master state. */
+ * Differential stream for centered WOW, low-pass SAT and full master state. */
 #define DINGHY_HOST 1
 #define BR_FX_MASTER_CENTER_WOW_XIP_TEST 1
 #define main host_unused_main
@@ -27,6 +27,23 @@ static void capture(const int32_t *stereo, uint32_t n) {
     assert(fwrite(&h, sizeof h, 1, stdout) == 1);
 }
 int main(void) {
+    /* Compare wide blends with a full-width product, including deltas
+     * either side of the old shortcut and the signed endpoints. */
+    static const int32_t deltas[] = {
+        INT32_MIN, INT32_MIN + 1, -16909005, -16909004, -16909003,
+        -65536, -65535, -128, -127, -126, -1, 0, 1, 126, 127, 128,
+        65535, 65536, 16909003, 16909004, 16909005, INT32_MAX - 1, INT32_MAX
+    };
+    for (uint32_t mix = 0; mix <= 127u; ++mix) {
+        for (unsigned j = 0; j < sizeof deltas / sizeof deltas[0]; ++j) {
+            int32_t d = deltas[j];
+            assert(br_fx_blend127_wide(d, mix) == (int64_t)d * mix / 127);
+        }
+        for (int32_t r = -126; r <= 126; ++r) {
+            int32_t d = (r < 0 ? -127000000 : 127000000) + r;
+            assert(br_fx_blend127_wide(d, mix) == (int64_t)d * mix / 127);
+        }
+    }
     int32_t audio[512];
     static const uint32_t sizes[] = {1, 16, 32, 63, 127, 256};
 #if BR_FX_MASTER_CENTER_WOW_XIP
@@ -39,6 +56,22 @@ int main(void) {
         int32_t x = (int32_t)rnd();
         assert(br_master_interp_div8(x) == br_fx_div_pow2(x, 8u));
     }
+    /* Compare both polarities through the clip boundary at every gain. */
+    for (uint32_t amount = 0; amount <= 127u; ++amount) {
+        int32_t gain = 128 + 4 * (int32_t)amount;
+        uint32_t mix_gain = br_master_q15_mix_gain(amount);
+        for (int32_t dry = -65536; dry <= 65536; ++dry) {
+            int32_t x = dry < -65535 ? -65535 : dry > 65535 ? 65535 : dry;
+            x = x * gain / 128;
+            x = x < -65535 ? -65535 : x > 65535 ? 65535 : x;
+            x = br_fx_softclip_table_bounded(x);
+            int32_t expected = dry + (mix_gain ?
+                br_master_xip_mix(x - dry, amount, mix_gain) :
+                br_fx_blend127_wide(x - dry, amount));
+            assert(br_master_xip_shape(dry, amount, (uint32_t)gain, mix_gain) == expected);
+        }
+    }
+    br_master_saturation_mix_gain_q15 = 0;
     rng = 0x429d7521u;
 #endif
     br_app_init(); fm1_ms = 1000u;
@@ -49,8 +82,8 @@ int main(void) {
     br_master.fx.heat_type = BR_HEAT_BIT;
     br_master.fx.heat_amount = 22;
     br_master_fx_init();
-    for (uint32_t block = 0; block < 2400; ++block) {
-        const uint32_t section = (block / 100u) % 12u;
+    for (uint32_t block = 0; block < 3200; ++block) {
+        const uint32_t section = (block / 100u) % 16u;
         const uint32_t n = sizes[block % (sizeof sizes / sizeof sizes[0])];
         uint32_t filter = 64u, heat = BR_HEAT_BIT, amount = 22u;
         switch (section) {
@@ -65,6 +98,10 @@ int main(void) {
         case 8: filter = 63; heat = BR_HEAT_BIT; amount = 1; break;
         case 9: filter = 64; heat = BR_HEAT_BIT; amount = 0; break;
         case 10: filter = 64; heat = BR_HEAT_BIT; amount = 3; break;
+        case 11: filter = 54; heat = BR_HEAT_SAT; amount = 31; break;
+        case 12: filter = 44; heat = BR_HEAT_SAT; amount = 127; break;
+        case 13: filter = 32; heat = BR_HEAT_SAT; amount = 0; break;
+        case 14: filter = 24; heat = BR_HEAT_SAT; amount = 1; break;
         default: filter = 65; heat = BR_HEAT_BIT; amount = 64; break;
         }
         ++br_master.revision;
@@ -119,6 +156,7 @@ int main(void) {
     }
 #if BR_FX_MASTER_CENTER_WOW_XIP
     assert(br_master_center_wow_xip_hits > 100u);
+    assert(br_master_ladder_heat_hits > 100u);
 #endif
     return 0;
 }

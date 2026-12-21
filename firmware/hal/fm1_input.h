@@ -41,7 +41,9 @@
  * fm1_led_dim[col]: the glow (landmarks, notes under tiles), FM1_GLOW_NS (~1/24 of a lit LED);
  * fm1_led_bg[col]: the backlight (menu LIGHTS), fm1_led_bg_ns, shorter. TIMER4
  * times the pulses bit by bit; only a pulse longer than the whole shift waits for the rest. An LED in
- * several layers takes the brightest. fm1_led_key/btn helpers address them by id.
+ * several layers takes the brightest. (With FM1_INPUT_ONE_BIT_DIM_PULSE the pulses are far shorter: one
+ * shifted bit, or FM1_HOLD_NS.) fm1_led_half[col]: lit for the whole tick like fm1_led, one frame in
+ * FM1_HALF_FRAMES (12.5%): no waiting in the interrupt. fm1_led_key/btn helpers address them by id.
  */
 #pragma once
 #include <stdint.h>
@@ -169,14 +171,23 @@ static volatile struct {
     uint32_t pattern_activity;
 #endif
 } fm1_in;
-static uint8_t fm1_led[FM1_NCOL];
-static uint8_t fm1_led_mid[FM1_NCOL];
+/* The layers, one row per level from DIM up, the backlight last: packed row bits of each column. */
+#if defined(FM1_DEVICE) && !defined(__APPLE__)
+__attribute__((section(".bss.fm1_led")))     /* its own section: inside the merged globals it costs the others longer offsets */
+#endif
+static uint8_t fm1_led_rows[FM1_LED_BRIGHT + 1][FM1_NCOL];
+#define fm1_led_dim  fm1_led_rows[FM1_LED_DIM - 1]      /* the glow */
+#define fm1_led_mid  fm1_led_rows[FM1_LED_MID - 1]
+#define fm1_led_half fm1_led_rows[FM1_LED_HALF - 1]
+#define fm1_led      fm1_led_rows[FM1_LED_BRIGHT - 1]
+#define fm1_led_bg   fm1_led_rows[FM1_LED_BRIGHT]       /* the backlight (labels readable in the dark) */
+#ifndef FM1_HALF_FRAMES
+#define FM1_HALF_FRAMES 8u       /* HALF is lit as BRIGHT is, one frame in this many (a power of two): ~114 Hz */
+#endif
 #ifndef FM1_GLOW_NS
 #define FM1_GLOW_NS 4000u        /* the glow pulse a frame (ns); a lit LED ~95 us: ~1/24 the brightness */
 #endif
 #define FM1__NS_T(ns) (((uint32_t)(ns) * FM1_TICKS_PER_US + 500u) / 1000u)   /* ns -> TIMER4 ticks */
-static uint8_t fm1_led_dim[FM1_NCOL];   /* same layout as fm1_led: the glow */
-static uint8_t fm1_led_bg[FM1_NCOL];    /* same layout: the backlight (labels readable in the dark) */
 static volatile uint16_t fm1_led_bg_ns; /* the backlight pulse a frame (ns), 0 = off (menu LIGHTS) */
 
 /* The scanner caller passes mutually exclusive brightness bands: mid already
@@ -499,6 +510,8 @@ static FM1_INPUT_SCANNER_RAM_ATTR void fm1__frame(void)
 static const uint8_t FM1_HOLD_ROWS[FM1_NCOL] = {
     0x12, 0x12, 0x02, 0x02, 0x02, 0x02, 0x02, 0x06, 0x06, 0x04, 0x04
 };
+/* what column c shows for its whole tick: BRIGHT, and HALF in its one frame of FM1_HALF_FRAMES */
+#define FM1__LIT(c) (fm1_led[c] | (fm1_in.frames & (FM1_HALF_FRAMES - 1u) ? 0u : fm1_led_half[c]))
 static uint8_t fm1__tick_col;
 #if FM1_INPUT_INCREMENTAL_SHIFT
 #define FM1__SR_LOADED 0x80u        /* in fm1__tick_col: the 595 holds the word of that column */
@@ -553,7 +566,7 @@ static FM1_INPUT_SCANNER_RAM_ATTR void fm1_input_tick(void)
         for (; i < nb; i++)
             fm1__sr_bit(ww, i);
         fm1__sr_latch();
-        fm1__led_lines(fm1_led[n]);
+        fm1__led_lines(FM1__LIT(n));
         fm1__tick_col = (uint8_t)(n | FM1__SR_LOADED);
         if (!hold || !dimset)
             fm1__keys(p);
@@ -604,7 +617,7 @@ static FM1_INPUT_SCANNER_RAM_ATTR void fm1_input_tick(void)
         fm1__sr_word(w);
     }
 #endif
-    fm1__led_lines(fm1_led[n]);
+    fm1__led_lines(FM1__LIT(n));
     fm1__tick_col = (uint8_t)(n | FM1__SR_LOADED);
     fm1__keys(p);                                  /* its keys now: no wait for the frame's end */
     if (n == 0u)
@@ -679,22 +692,15 @@ static uint32_t fm1_input_note_tick(uint32_t k)
 /* Set one button/note LED to a uniform intensity, replacing its previous level. */
 static void fm1_led_level(uint32_t id, fm1_led_level_t level)
 {
-    uint8_t p, r, bit, mask;
-    if (id >= FM1_LED_COUNT || level < FM1_LED_OFF || level > FM1_LED_BRIGHT)
+    uint8_t p, r;
+    uint32_t i;
+    if (level < FM1_LED_OFF || level > FM1_LED_BRIGHT || !fm1_led_position(id, &p, &r))
         return;
-    if (!fm1_led_position(id, &p, &r))
-        return;
-    bit = (uint8_t)(1u << r);
-    mask = (uint8_t)~bit;
-    if ((!!(fm1_led[p] & bit) == (level == FM1_LED_BRIGHT)) &&
-        (!!(fm1_led_mid[p] & bit) == (level == FM1_LED_MID)) &&
-        (!!(fm1_led_dim[p] & bit) == (level == FM1_LED_DIM)) &&
-        !(fm1_led_bg[p] & bit))
-        return;
-    fm1_led[p] = (uint8_t)((fm1_led[p] & mask) | (level == FM1_LED_BRIGHT ? bit : 0u));
-    fm1_led_mid[p] = (uint8_t)((fm1_led_mid[p] & mask) | (level == FM1_LED_MID ? bit : 0u));
-    fm1_led_dim[p] = (uint8_t)((fm1_led_dim[p] & mask) | (level == FM1_LED_DIM ? bit : 0u));
-    fm1_led_bg[p] &= mask;
+    for (i = 0; i <= FM1_LED_BRIGHT; i++) {        /* its bit in its own layer only; the others and the backlight clear */
+        uint32_t rows = fm1_led_rows[i][p], want = (rows & ~(1u << r)) | (uint32_t)(i + 1u == (uint32_t)level) << r;
+        if (want != rows)
+            fm1_led_rows[i][p] = (uint8_t)want;
+    }
 }
 
 /* Backward-compatible on/off control: old callers address the bright layer. */

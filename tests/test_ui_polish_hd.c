@@ -174,7 +174,7 @@ int main(int argc, char **argv)
                 mask = br_part[BR_DRUM_PART].sound.drum_voice_mask;
                 old = br_drum_lane_choice(mask, lane);
                 br_preset_encoder_turn(1);
-                HD_CHECK(br_drum_lane_choice(br_part[BR_DRUM_PART].sound.drum_voice_mask, lane) == (old + 1u) % 3u, "br_drum_lane_choice(br_part[BR_DRUM_PART].sound.drum_voice_mask, lane) == (old + 1u) %% 3u");
+                HD_CHECK(br_drum_lane_choice(br_part[BR_DRUM_PART].sound.drum_voice_mask, lane) == (old + 1u) % 4u, "br_drum_lane_choice(br_part[BR_DRUM_PART].sound.drum_voice_mask, lane) == (old + 1u) %% 4u");
                 for (uint32_t j = 0; j < BR_DRUM_LANES; ++j)
                     if (j != lane) HD_CHECK(br_drum_lane_choice(br_part[BR_DRUM_PART].sound.drum_voice_mask, j) == br_drum_lane_choice(mask, j), "br_drum_lane_choice(br_part[BR_DRUM_PART].sound.drum_voice_mask, j) == br_drum_lane_choice(mask, j)");
                 HD_CHECK(br_part[BR_DRUM_PART].lane_level[lane] == level, "br_part[BR_DRUM_PART].lane_level[lane] == level");
@@ -348,6 +348,19 @@ int main(int argc, char **argv)
         HD_CHECK(!br_audio_kit_source_controls[p].gate_frames[0], "!br_audio_kit_source_controls[p].gate_frames[0]");
         HD_CHECK(br_audio_kit_source_controls[p].gate_frames[1] == 100u, "br_audio_kit_source_controls[p].gate_frames[1] == 100u");
         HD_CHECK(br_audio_kit_source_controls[p].gate_frames[2] == br_gate_samples(32u) + 200u, "br_audio_kit_source_controls[p].gate_frames[2] == br_gate_samples(32u) + 200u");
+        uint32_t old_bpm = br_bpm;
+        br_kit_source_controls_t current = br_audio_kit_source_controls[p];
+        br_bpm = old_bpm == 80u ? 160u : 80u;
+        br_prepare_kit_source_controls();
+        HD_CHECK(!memcmp(&current, &br_audio_kit_source_controls[p], sizeof current),
+                 "tempo alone leaves the current kit limits in samples");
+        br_seq_lane_gate_frames[p][1] = 0u;
+        br_seq_lane_gate_frames[p][3] = 137u;
+        br_prepare_kit_source_controls();
+        HD_CHECK(!br_audio_kit_source_controls[p].gate_frames[1] &&
+                 br_audio_kit_source_controls[p].gate_frames[3] == 137u,
+                 "step gate edits replace the previous limits without a control change");
+        br_bpm = old_bpm;
     }
     /* A finite gate actually shortens a kick in every kit engine. */
     {

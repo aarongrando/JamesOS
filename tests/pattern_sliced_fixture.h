@@ -29,7 +29,7 @@ static int sliced_fault(void *ctx) { return !sliced_fence(ctx); }
  * A committed named slot may coexist with the old working copy. */
 typedef struct { unsigned op, addr; } save_command;
 static unsigned sliced_replay(fm1_fixed_runtime_port *port, const save_command *cmds,
-                              unsigned count, const br_session_t *old) {
+                              unsigned count, const br_session_t *old, unsigned working) {
     const br_session_t next=session;
     unsigned complete[2]={0}, cuts=0;
     memcpy(pair_flash,pair_before,sizeof pair_flash);
@@ -59,16 +59,16 @@ static unsigned sliced_replay(fm1_fixed_runtime_port *port, const save_command *
             ++cuts;
         }
     }
-    assert(complete[0] && complete[1] && !memcmp(nor.data,pair_flash,sizeof pair_flash));
+    assert(complete[0] && complete[1]==working && !memcmp(nor.data,pair_flash,sizeof pair_flash));
     return cuts;
 }
 
 static void check_sliced_project(fm1_fixed_runtime_port port) {
-    enum { SUCCESS, CANCEL, MISSING, RENAMED, FOREIGN_WORKING, BAD_PAYLOAD };
+    enum { SUCCESS, CANCEL, MISSING, RENAMED, FOREIGN_WORKING, BAD_PAYLOAD, TIMED, LATE_PARK };
     port.fixed_partition_auto=1;
     port.begin=frozen_begin;
     for (unsigned version=FM1_PROJECT_ENVELOPE_VERSION; version<=FM1_PROJECT_COMPACT_VERSION; ++version)
-    for (unsigned scenario=SUCCESS; scenario<=BAD_PAYLOAD; ++scenario) {
+    for (unsigned scenario=SUCCESS; scenario<=LATE_PARK; ++scenario) {
         init_runtime_fixture();
         assert(fm1_fixed_runtime_bind(&runtime,&port)==PFS_OK);
         assert(fm1_fixed_bridge_save(&runtime.bridge,0,scenario==RENAMED?"OTHER":"PATTERN")==PFS_OK);
@@ -114,11 +114,12 @@ static void check_sliced_project(fm1_fixed_runtime_port port) {
         stage.guard_ctx=&nor;
         sl_port bus={.ctx=&nor, .op=nor_operation, .now=nor_now,
                      .validate=fm1_pair_project_validate, .validator=&stage, .require_named=1};
+        if (scenario>=TIMED) bus.observe=nor_observe;
         memcpy(bus.role,port.role,sizeof bus.role);
         assert(sl_begin(&writer,&bus,&bounds,TOKEN,0,frozen_slot_name,pair_encoded,length)==SL_PENDING);
         memset(pair_encoded,0x6e,sizeof pair_encoded);
         save_command cmds[32];
-        unsigned plans=0;
+        unsigned plans=0, retries=0;
         while (writer.result==SL_PENDING || writer.result==SL_PLAN) {
             if (writer.result==SL_PLAN) {
                 ++plans;
@@ -129,9 +130,29 @@ static void check_sliced_project(fm1_fixed_runtime_port port) {
             sounding+=render_during_save();
             unsigned before=nor.starts;
             assert(++nor.seq<=500);
-            nor.now+=bounds.period;
-            sl_window edge={nor.seq,nor.now-3900,nor.now+700,0};
-            sl_step(&writer,edge);
+            if (scenario>=TIMED) {
+                uint32_t edge=UINT32_MAX-50000u+nor.seq*bounds.period;
+                unsigned phase=nor.seq%5, grants=nor.grants;
+                if (scenario==LATE_PARK && writer.verified==1) nor.park_delay=12;
+                nor_poll_at(&nor,edge,4000,phase);
+                assert(sl_step(&writer,(sl_window){0})==SL_DENIED);
+                sl_poll(&writer);
+                if (nor.grants==grants) {
+                    assert(writer.result==SL_PENDING);
+                    ++retries;
+                    nor_poll_at(&nor,edge,4000+(5-phase)*100,0);
+                    sl_poll(&writer);
+                }
+                assert(nor.grants==grants+1);
+                if (writer.result==SL_HELD) {
+                    assert(scenario==LATE_PARK && writer.verified==1);
+                    break;
+                }
+            } else {
+                nor.now+=bounds.period;
+                sl_window edge={nor.seq,nor.now-3900,nor.now+700,0};
+                sl_step(&writer,edge);
+            }
             if (nor.starts!=before) {
                 assert(nor.starts==before+1 && before<sizeof cmds/sizeof *cmds);
                 cmds[before]=(save_command){nor.opcode,nor.addr};
@@ -139,11 +160,21 @@ static void check_sliced_project(fm1_fixed_runtime_port port) {
             }
             assert(!nor.raw && !nor.parked && !realpark.fenced && br_bpm==89);
         }
-        assert(sl_restart_allowed(&writer) && !nor.held);
         assert(!memcmp(pair_flash,pair_before,sizeof pair_flash));
         br_playing=0;
         quiet=1;
-        if (scenario!=SUCCESS) {
+        if (scenario==LATE_PARK) {
+            assert(nor.held && nor.parked && !nor.raw && !sl_restart_allowed(&writer));
+            assert(writer.gate.stage==SW_FAULT && nor.commits==1 && !sl_cancel(&writer));
+            assert(sl_poll(&writer)==SL_DENIED);
+            assert(!memcmp(nor.data+PS_SLOTS*PAIR,pair_before+PS_SLOTS*PAIR,PAIR));
+            unsigned cuts=sliced_replay(&port,cmds,nor.starts,&old,0);
+            printf("Late park v%u: named committed, working preserved, %u boot cuts\n",version,cuts);
+            memset(&snap,0,sizeof snap);
+            continue;
+        }
+        assert(sl_restart_allowed(&writer) && !nor.held);
+        if (scenario!=SUCCESS && scenario!=TIMED) {
             assert(writer.result==(scenario==CANCEL?SL_CANCELLED:SL_DENIED));
             assert(!nor.starts && !memcmp(nor.data,pair_before,sizeof pair_before));
             memset(&snap,0,sizeof snap);
@@ -155,7 +186,11 @@ static void check_sliced_project(fm1_fixed_runtime_port port) {
         /* Byte-for-byte agreement with the ordinary stopped path. */
         assert(commit_snapshot(&port)==PFS_OK && br_bpm==89);
         assert(!memcmp(nor.data,pair_flash,sizeof pair_flash));
-        unsigned cuts=sliced_replay(&port,cmds,nor.starts,&old);
+        unsigned cuts=sliced_replay(&port,cmds,nor.starts,&old,1);
+        if (scenario==TIMED) {
+            assert(retries && nor.seq==nor.grants && writer.gate.stage==SW_WAIT);
+            printf("Deadline v%u: %u halves, %u later polls, %u boot cuts\n",version,nor.seq,retries,cuts);
+        }
         printf("Sliced frozen v%u: %zu bytes, %u grants, %u resumes, %u sounding blocks, %u boot cuts, both copies match\n",
                version,length,nor.grants,nor.resume_count,sounding,cuts);
     }

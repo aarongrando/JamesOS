@@ -20,19 +20,30 @@ static void show(uint32_t part, uint32_t page, uint32_t screen)
     br_ui.part = part; br_ui.page = page; br_ui.screen[page] = screen; br_ui.redraw = 1u; br_draw();
 }
 
+/* Every keyboard boot advances the host clock through the two-second intro. Start both sides of
+ * a comparison at the same instant, then test the rotating grid cues on one and two banks. */
+static void transition_start(uint32_t part, uint32_t variant)
+{
+    fm1_ms = 0;
+    br_app_init(); host_after_intro();
+    if (variant >= 2u) br_part[part].length = 32u;
+    fm1_ms += (variant < 2u ? variant : variant - 2u) * BR_SEQ_CUE_MS;
+}
+
 int main(int argc, char **argv)
 {
     uint32_t checked = 0u;
     if (argc > 1) hd_crop_dir = argv[1];
     for (uint32_t part = 0u; part < 4u; ++part)
         for (uint32_t page = 0u; page < BR_PAGE_COUNT; ++page)
-            for (uint32_t screen = 0u; screen < 8u; ++screen) {
-                br_app_init(); host_after_intro(); br_ui.part = part; br_ui.page = page; br_ui.screen[page] = screen;
+            for (uint32_t screen = 0u; screen < 8u; ++screen)
+            for (uint32_t variant = 0u; variant < (page == BR_PAGE_SEQ && !screen ? 5u : 1u); ++variant) {
+                transition_start(part, variant); br_ui.part = part; br_ui.page = page; br_ui.screen[page] = screen;
                 if (screen >= br_screen_count()) continue;
                 clean(); show(part, page, screen); memcpy(ref, fb, sizeof ref);
                 for (uint32_t from = 0u; from < 10u; ++from) {
                     uint32_t n = 0u;
-                    br_app_init(); host_after_intro(); clean();
+                    transition_start(part, variant); clean();
                     if (from == 0u) show(part, BR_PAGE_FX, BR_FX_SENDS);
                     else if (from == 1u) show(part, BR_PAGE_MIX, 0u);
                     else if (from == 2u && part < BR_SYNTH_PARTS && !(page == BR_PAGE_SCALE && !screen)) show(part, BR_PAGE_SCALE, 0u);
@@ -47,7 +58,8 @@ int main(int argc, char **argv)
                         char path[512]; snprintf(path, sizeof path, "%s/leftover_p%u_g%u_s%u_from%u.ppm", hd_crop_dir, part, page, screen, from);
                         hd_write_crop(path, fb, 240, 0, 0, 0, 240, 240, 2);
                     }
-                    HD_CHECK(!n, "part %u page %u screen %u from %u: %u px left behind", part, page, screen, from, n);
+                    HD_CHECK(!n, "part %u page %u screen %u cue variant %u from %u: %u px left behind",
+                             part, page, screen, variant, from, n);
                     ++checked;
                 }
             }

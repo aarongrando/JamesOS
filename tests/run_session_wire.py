@@ -19,6 +19,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 import host_target  # noqa: E402
+from app_profile import app_flags  # noqa: E402
 
 FLAGS = [
     '-std=c11', '-O2', '-fwrapv', '-Wno-unused-function',
@@ -52,7 +53,7 @@ def main():
         fixtures = [str(p) for p in OWNER_FIXTURES if p.is_file()]
     out = ROOT / 'build/session_wire-test'
     out.mkdir(parents=True, exist_ok=True)
-    flags = FLAGS + host_target.product_flags()
+    flags = app_flags(FLAGS, default='historical') + host_target.product_flags()
     with (out / 'compile.log').open('w') as log:
         if not args.reuse_dsp:
             subprocess.run(['sh', 'tools/build_braids_host.sh'], cwd=ROOT,

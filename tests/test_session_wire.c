@@ -11,7 +11,7 @@
  *    byte-identically. */
 #define DINGHY_HOST 1
 #define main host_unused_main
-#include "../firmware/src/dinghy.c"
+#include "project_app_host.h"
 #undef main
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,6 +77,9 @@ static int32_t random_value(const field_t *f)
         int32_t v = rnd_in(r->min, r->max);
         return v == BR_SOURCE_LFO3 ? BR_SOURCE_OFF : v;   /* retired; restore maps it to OFF */
     }
+    /* v23: the packed lane bytes; any sound, mute and in-range shaping */
+    if (f->row == BR_V17_ROW(K, voice_choice)) return (int32_t)br_v23_voice_byte((uint32_t)rnd_in(0, 3), rnd_in(-24, 24));
+    if (f->row == BR_V17_ROW(K, lane_mute)) return (int32_t)br_v23_mute_byte((uint32_t)rnd_in(0, 1), rnd_in(-5, 5), rnd_in(-5, 5));
     return rnd_in(r->min, r->max);
 }
 
@@ -385,7 +388,7 @@ static void fuzz(uint32_t rounds)
                 rnd() & 1u ? BR_NOTE_STEP(rnd() & 127u, rnd() & 127u) | (rnd() & 1u ? BR_STEP_TIE : 0u) : 0u;
             br_seq_synth_length[rnd() % 3u][i] = (uint16_t)(rnd() % 1025u);
             br_seq_synth_micro[rnd() % 3u][i] = (int8_t)rnd_in(-16, 15);
-            br_seq_kit_retrig[i][rnd() & 3u] = (uint8_t)(rnd() & 63u);
+            br_seq_kit_retrig[i][rnd() & 3u] = (uint8_t)rnd();   /* bits 6-7: the step's own sound */
             br_seq_kit_pitch[i][rnd() & 3u] = rnd() & 1u ? 255u : (uint8_t)rnd_in(36, 84);
             br_seq_synth_note[rnd() % 3u][i] = rnd() & 1u ? 255u : (uint8_t)(rnd() & 127u);
             br_seq_kit_condition[i][rnd() & 3u] = (uint8_t)(rnd() % 145u);

@@ -31,8 +31,8 @@ enum br_widget_kind {
 };
 /* br_param_variant_*: "this batch does not set the variant" (no real variant is all ones). */
 #define BR_PARAM_UNHANDLED 0xFFFFFFFFu
-/* br_param_animated_*: how a slot moves. 0 static; CLOCK = the 8 Hz clock of
- * the evolving widgets (still when the track is silent and stopped);
+/* br_param_animated_*: how a slot moves. 0 static; CLOCK = the widget's
+ * own phase (still when the track is silent and stopped);
  * LFO1 / LFO2 = that LFO's live phase. */
 enum { BR_PARAM_ANIM_NONE, BR_PARAM_ANIM_CLOCK, BR_PARAM_ANIM_LFO1, BR_PARAM_ANIM_LFO2, BR_PARAM_ANIM_GLOBAL_LFO };
 /* Variants of kinds that one batch draws and another maps (fixed here so

@@ -166,11 +166,8 @@
 #endif
 #define BR_POLY_SUPPORT 1
 
-/* BR_POLY_SIZE_CONSTRAINED: 1 for the FM-1, whose HD
- * image does not fit the app slot without size measures. It selects them and nothing
- * else: BR_POLY_COLD below (control-rate and per-event code compiled for size, out of
- * line) and the per-source optimisation overrides in tools/build.py (keyed to the same
- * configuration). The SMK-37 keeps its code generation byte for byte. Do not define it on the command line.
+/* Both HD instruments use the same size profile for cold control code
+ * and selected Plaits sources (tools/build.py). Do not override it.
  *
  * BR_POLY_COLD marks a function that runs per event or per control block, never per
  * sample: noinline keeps it out of the -O3 render function it would be inlined into,
@@ -178,16 +175,11 @@
 #if defined(BR_POLY_SIZE_CONSTRAINED) || defined(BR_POLY_COLD)
 #error "BR_POLY_SIZE_CONSTRAINED and BR_POLY_COLD follow from BR_PRODUCT; do not define them"
 #endif
-#if BR_PRODUCT_FM1
 #define BR_POLY_SIZE_CONSTRAINED 1
 #if defined(__clang__)
 #define BR_POLY_COLD __attribute__((noinline, minsize))
 #else
 #define BR_POLY_COLD __attribute__((noinline))
-#endif
-#else
-#define BR_POLY_SIZE_CONSTRAINED 0
-#define BR_POLY_COLD
 #endif
 
 #endif /* BR_PRODUCT_H */

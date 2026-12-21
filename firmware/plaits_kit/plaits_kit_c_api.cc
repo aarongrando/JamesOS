@@ -27,7 +27,9 @@ static const uint32_t kLanes = BR_DRUM_LANES;
 static const uint32_t kFifo = 64u;
 static const uint32_t kOutRate = FM1_AUDIO_RATE_HZ;
 static const uint32_t kRenderLimit = 24u;
-#if defined(TEST)
+/* The device also builds Plaits with TEST. Only host probes change the
+ * chunk size or count calls. Both audio cores can be rendering here. */
+#if defined(TEST) && !defined(FM1_DEVICE)
 static uint32_t g_test_output_chunk_limit;
 static uint32_t g_test_render_impl_calls;
 #endif
@@ -97,7 +99,7 @@ static_assert((PLAITS_KIT_STATE_BYTES & 7u) == 0u, "state cap alignment");
 static_assert(alignof(KitState) <= PLAITS_KIT_STATE_ALIGN, "increase alignment cap");
 
 static uint32_t output_chunk_limit() {
-#if defined(TEST)
+#if defined(TEST) && !defined(FM1_DEVICE)
   if (g_test_output_chunk_limit) return g_test_output_chunk_limit;
 #endif
   return BR_BLOCK < 32u ? BR_BLOCK : 32u;
@@ -149,6 +151,9 @@ static uint32_t source_cost_signature(
   hash = cost_signature_word(hash, sound->plaits_harmonics);
   hash = cost_signature_word(hash, sound->decay);
   hash = cost_signature_word(hash, sound->drum_snap);
+  hash = cost_signature_word(hash, sound->drum_lane_tune);
+  hash = cost_signature_word(hash, sound->drum_lane_decay);
+  hash = cost_signature_word(hash, sound->drum_lane_tone);
   for (uint32_t lane = 0; lane < kLanes; ++lane) {
     const Lane *l = &s->lane[lane];
     if (!(lane_mask & (1u << lane))) continue;
@@ -220,6 +225,13 @@ struct VoiceRecipe {
   float harmonics_span;
 };
 static const float kDecayToMorph = 0.50f;
+static const float kLaneStep = 0.5f / static_cast<float>(BR_DRUM_LANE_STEP_MAX);
+#if defined(FM1_DEVICE)
+/* Keep each recipe within one 64-byte flash cache line. Align the table
+ * without changing the size or alignment of the individual records. */
+static_assert(sizeof(VoiceRecipe) == 32, "check the kit table alignment");
+alignas(32)
+#endif
 static const VoiceRecipe kVoiceRecipe[BR_DRUM_VOICE_COUNT] = {
   /* engine        note strikes  OUT    AUX   timbre   morph    max   harm   span */
   { kEngineBass, 0, 0u, 0.65f, 0.35f, 0.00f, 0.00f, 1.00f, -1.0f, 0.70f },  /* KICK1 */
@@ -240,6 +252,14 @@ static const VoiceRecipe kVoiceRecipe[BR_DRUM_VOICE_COUNT] = {
   { kEngineHat, 12, 0u, 0.84f, 0.16f, 0.00f, -0.22f, 1.00f, -1.0f, 0.70f },  /* PHAT */
   /* Tom: a dull strike on slightly stretched modes, a fifth above the kick. */
   { kEngineModal, -5, 0u, 0.42f, 0.00f, -0.28f, -0.24f, 0.55f, 0.55f, 0.70f }, /* TOM */
+  /* Sub: the kick an octave down, rounder and about twice as long. */
+  { kEngineBass, -12, 0u, 0.80f, 0.20f, -0.20f, 0.22f, 1.00f, -1.0f, 0.70f },  /* SUB */
+  /* Brush: the snare a fourth down, mostly its noise, a little longer. */
+  { kEngineSnare, -5, 0u, 0.30f, 0.70f, 0.18f, 0.10f, 1.00f, 0.80f, 0.40f },  /* BRUSH */
+  /* Shaker: the hat's noise with little of its metal, shorter than the closed hat. */
+  { kEngineHat, 7, 0u, 0.20f, 0.80f, 0.25f, -0.36f, 1.00f, 0.85f, 0.30f },  /* SHAKE */
+  /* Bell: a bright strike on stretched modes that rings, an octave and a fifth up. */
+  { kEngineModal, 19, 0u, 0.40f, 0.00f, 0.12f, -0.06f, 0.55f, 0.36f, 0.50f }, /* BELL */
 };
 static inline const VoiceRecipe &recipe(uint32_t voice_id) {
   return kVoiceRecipe[voice_id < BR_DRUM_VOICE_COUNT ? voice_id : 0u];
@@ -322,7 +342,8 @@ static void render_source(KitState *s, uint32_t lane, const br_sound_t *sound,
     params.lane = lane;
     const int32_t note_offset = r.note_offset;
     p.note = static_cast<float>(l->note) +
-        static_cast<float>(sound->tune + l->pitch_delta + note_offset);
+        static_cast<float>(sound->tune + l->pitch_delta + note_offset +
+                           br_drum_lane_shape(sound->drum_lane_tune, lane));
     if (!l->note_frequency_valid || l->cached_note != p.note) {
       l->cached_note = p.note;
       l->cached_note_frequency = plaits::NoteToFrequency(p.note);
@@ -330,9 +351,12 @@ static void render_source(KitState *s, uint32_t lane, const br_sound_t *sound,
     }
     p.note_frequency = l->cached_note_frequency;
     p.note_frequency_cached = true;
-    p.timbre = clamp01(unit(sound->timbre) + r.timbre_bias);
+    /* A lane's TONE and DECAY move its timbre and morph up to half the range either way. */
+    p.timbre = clamp01(unit(sound->timbre) + r.timbre_bias +
+        static_cast<float>(br_drum_lane_shape(sound->drum_lane_tone, lane)) * kLaneStep);
     p.morph = clamp01(unit(sound->color) + r.morph_bias +
-        (unit(sound->decay) - unit(64u)) * kDecayToMorph);
+        (unit(sound->decay) - unit(64u)) * kDecayToMorph +
+        static_cast<float>(br_drum_lane_shape(sound->drum_lane_decay, lane)) * kLaneStep);
     /* The modal engine would ring for over 20 s at full length; hold it near the
      * kick's longest tail so a lane always falls quiet. */
     if (p.morph > r.morph_max) p.morph = r.morph_max;
@@ -780,7 +804,7 @@ static uint32_t render_keyed_impl(void *state, const br_sound_t *sound,
                                  int32_t *key, uint32_t n, bool saturate,
                                  uint8_t append_units_by_lane[BR_DRUM_LANES],
                                  SourceParameters &params) {
-#if defined(TEST)
+#if defined(TEST) && !defined(FM1_DEVICE)
   ++g_test_render_impl_calls;
 #endif
   if (append_units_by_lane)
@@ -795,8 +819,15 @@ static uint32_t render_keyed_impl(void *state, const br_sound_t *sound,
   uint32_t append_units = 0u;
   for (uint32_t i = 0; i < n; ++i) out[i] = 0;
   if (key) for (uint32_t i = 0; i < n; ++i) key[i] = 0;
+#if BR_PLAITS_KIT_SAFE_PREFIX
+  /* A worker usually owns one lane. Consume set bits in lane order so
+   * multi-lane requests retain the same accumulation and trigger order. */
+  for (uint32_t bits = lane_mask; bits; bits &= bits - 1u) {
+    const uint32_t lane = __builtin_ctz(bits);
+#else
   for (uint32_t lane = 0; lane < kLanes; ++lane) {
     if (!(lane_mask & (1u << lane))) continue;
+#endif
     Lane *l = &s->lane[lane];
     const uint32_t selected_voice = l->pending &&
         l->pending_voice_id < BR_DRUM_VOICE_COUNT ? l->pending_voice_id :
@@ -1194,7 +1225,7 @@ extern "C" void plaits_kit_deadline_test_set_choke(void *state,
   s->lane[lane].choke_remaining = remaining;
 }
 #endif
-#if defined(TEST)
+#if defined(TEST) && !defined(FM1_DEVICE)
 extern "C" void plaits_kit_test_set_output_chunk_limit(uint32_t limit) {
   if (!limit || limit == 32u || limit == 48u)
     g_test_output_chunk_limit = limit;

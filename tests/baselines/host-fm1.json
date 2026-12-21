@@ -7,13 +7,13 @@
   "-DBR_CAP_POLY=1"
  ],
  "extra_defines": [],
- "started": "2026-11-21 19:37:50",
- "jobs": 4,
+ "started": "2026-12-15 19:55:24",
+ "jobs": 8,
  "opt": "class",
  "sanitize": false,
  "dsp_build": {
   "exit_code": 0,
-  "seconds": 5.2,
+  "seconds": 11.6,
   "attempts": 1,
   "last_line": ""
  },
@@ -24,19 +24,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: extracted 396 target waits, exact boundary, wrap, stalled timer and policy callback wiring",
-   "seconds": 1.5,
-   "attempts": 1,
-   "opt": "audio"
-  },
-  {
-   "runner": "run_adaptive_poly_engine.py",
-   "args": [
-    "--reuse-dsp"
-   ],
-   "exit_code": 0,
-   "status": "pass",
-   "last_line": "testing model 23 bytes=15384 primary=94304 loan=49152 cap=6",
-   "seconds": 4.1,
+   "seconds": 3.3,
    "attempts": 1,
    "opt": "audio"
   },
@@ -48,7 +36,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "All 24 models produced non-silent output in separate host processes.",
-   "seconds": 8.5,
+   "seconds": 20.9,
    "attempts": 1,
    "opt": "audio"
   },
@@ -60,7 +48,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "animation marks: all 247320 checks passed",
-   "seconds": 12.8,
+   "seconds": 29.1,
    "attempts": 1,
    "opt": "audio"
   },
@@ -72,7 +60,19 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "arp, hold, recording and session checks passed",
-   "seconds": 8.1,
+   "seconds": 22.1,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_arrangement_features.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "tempo-synced LFOs: locked to the bar while playing, running on when stopped",
+   "seconds": 26.5,
    "attempts": 1,
    "opt": "audio"
   },
@@ -84,7 +84,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "arrangement strip: 5934 checks passed",
-   "seconds": 2.0,
+   "seconds": 4.9,
    "attempts": 1,
    "opt": "logic"
   },
@@ -94,7 +94,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: platform late-drop, ownership, resync, metrics and development profile seals",
-   "seconds": 1.2,
+   "seconds": 7.1,
    "attempts": 1,
    "opt": "audio"
   },
@@ -106,7 +106,91 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "sound bank table, browse, audition, load, confirm, octave and leave checks passed",
-   "seconds": 8.8,
+   "seconds": 23.6,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_bypass_key_elision.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "bypass key elision: audio and compressor state match",
+   "seconds": 40.6,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_chord_save.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 21.4,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_chord_step_keys.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 20.3,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_chord_steps.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "chord steps: all passed",
+   "seconds": 2.3,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_chord_tiles_hd.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "chord_tiles (HD, FM-1): passed",
+   "seconds": 20.9,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_chord_voice.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 27.1,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_chord_voice_big.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 49.8,
    "attempts": 1,
    "opt": "audio"
   },
@@ -116,7 +200,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "Startup hold, TIMER4, P33, recovery and loader source order: passed",
-   "seconds": 1.9,
+   "seconds": 6.2,
    "attempts": 1,
    "opt": "audio"
   },
@@ -127,8 +211,8 @@
    ],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "cold stagger: synth and kit cold starts one per half, lanes together",
-   "seconds": 8.2,
+   "last_line": "cold stagger: one reservation per half without measured room, kit lanes together",
+   "seconds": 45.3,
    "attempts": 1,
    "opt": "audio"
   },
@@ -140,7 +224,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: frozen 1482 rejects captured physical-cold tuple before writes",
-   "seconds": 1.0,
+   "seconds": 2.5,
    "attempts": 1,
    "opt": "audio"
   },
@@ -152,7 +236,19 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: measured 396 warm/reset and inferred physical profiles, 20 ordered writes, VLVD pending, 61 read faults and all write/guard/delay faults",
-   "seconds": 1.3,
+   "seconds": 2.6,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_comp_included_rows.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "PASS compressor finish output and state: 584c103606cb6252",
+   "seconds": 43.4,
    "attempts": 1,
    "opt": "audio"
   },
@@ -164,7 +260,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "compressor block-local step matches the global step over 614400 frames",
-   "seconds": 8.6,
+   "seconds": 21.5,
    "attempts": 1,
    "opt": "audio"
   },
@@ -176,7 +272,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "control_spacing (HD, FM-1): passed",
-   "seconds": 1.8,
+   "seconds": 4.1,
    "attempts": 1,
    "opt": "logic"
   },
@@ -188,7 +284,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "delay character: all checks passed",
-   "seconds": 8.8,
+   "seconds": 26.2,
    "attempts": 1,
    "opt": "audio"
   },
@@ -200,7 +296,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "delay laws: all checks passed",
-   "seconds": 10.9,
+   "seconds": 26.7,
    "attempts": 1,
    "opt": "audio"
   },
@@ -212,7 +308,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "draw load: all checks passed",
-   "seconds": 21.9,
+   "seconds": 61.8,
    "attempts": 1,
    "opt": "audio"
   },
@@ -224,7 +320,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "drive: bypass, three shapers, gain, tone, never-quieter send, send-to-zero fade, silence, app path and session checks passed",
-   "seconds": 11.6,
+   "seconds": 25.5,
    "attempts": 1,
    "opt": "audio"
   },
@@ -233,8 +329,8 @@
    "args": [],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "PASS: all 31 Plaits render hashes match 279d1ae (4 drum engine paths, 24 synth models)",
-   "seconds": 5.6,
+   "last_line": "PASS: all 31 Plaits render hashes match the recorded values (4 drum engine paths, 24 synth models)",
+   "seconds": 10.6,
    "attempts": 1,
    "opt": "audio"
   },
@@ -246,7 +342,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "envelope times: all checks passed",
-   "seconds": 14.1,
+   "seconds": 22.1,
    "attempts": 1,
    "opt": "audio"
   },
@@ -258,7 +354,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "filter_chart_height (HD, FM-1): passed",
-   "seconds": 2.0,
+   "seconds": 4.6,
    "attempts": 1,
    "opt": "logic"
   },
@@ -270,7 +366,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "filter_cue (HD, FM-1): passed",
-   "seconds": 2.4,
+   "seconds": 5.3,
    "attempts": 1,
    "opt": "logic"
   },
@@ -281,8 +377,8 @@
    ],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "44k-cube-split: filter equivalence: 27635401 samples identical (output and every state field) to the frozen per-sample reference, block API included",
-   "seconds": 13.5,
+   "last_line": "44k-cube-split: filter equivalence: 27725033 samples identical (output and every state field) to the frozen per-sample reference, block API included",
+   "seconds": 16.1,
    "attempts": 1,
    "opt": "audio"
   },
@@ -294,7 +390,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "filter laws: all checks passed",
-   "seconds": 15.4,
+   "seconds": 30.7,
    "attempts": 1,
    "opt": "audio"
   },
@@ -306,7 +402,31 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "filter settle: 588 cutoff/resonance pairs return to zero, and a resonant track goes quiet after its note",
-   "seconds": 8.4,
+   "seconds": 23.4,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_finalize_single_key.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "single-key finalizer: PCM/key reference and baseline/candidate frames match",
+   "seconds": 18.0,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_fine_modulation.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "fine modulation: 253856 checks passed",
+   "seconds": 21.7,
    "attempts": 1,
    "opt": "audio"
   },
@@ -315,7 +435,7 @@
    "args": [],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "firmware metadata: firmware.json schema 1 valid (10 keys), agrees with fmhub.json",
+   "last_line": "firmware metadata: firmware.json schema 1 valid (13 keys), agrees with fmhub.json",
    "seconds": 0.1,
    "attempts": 1,
    "opt": "logic"
@@ -326,7 +446,39 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "flash wait: all checks passed (FM-1 units + callers, SMK-37 Pro units)",
-   "seconds": 2.5,
+   "seconds": 11.3,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_fm1_chord_entry.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 18.1,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_fm1_input_incremental_shift.py",
+   "args": [],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "PASS: latched words, lines and scan state match; shift clocks 211200 -> 97095 -> 49470",
+   "seconds": 9.3,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_fm1_input_skip_pwm_tail.py",
+   "args": [],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "PASS: 16 GPIO edges, dark-before-latch, scan and debounce/encoder traces match; mocked ticks 320534 -> 246694",
+   "seconds": 7.4,
    "attempts": 1,
    "opt": "audio"
   },
@@ -336,7 +488,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "installer and ROM backup gate tests passed (fakes only)",
-   "seconds": 3.6,
+   "seconds": 16.5,
    "attempts": 1,
    "opt": "logic"
   },
@@ -348,7 +500,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "TIMER4 startup configuration and preservation: passed",
-   "seconds": 1.2,
+   "seconds": 2.5,
    "attempts": 1,
    "opt": "audio"
   },
@@ -357,8 +509,8 @@
    "args": [],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 7.6,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 9.3,
    "attempts": 1,
    "opt": "logic"
   },
@@ -370,19 +522,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "fx_knob4 (HD, FM-1): passed",
-   "seconds": 8.7,
-   "attempts": 1,
-   "opt": "audio"
-  },
-  {
-   "runner": "run_fx_render.py",
-   "args": [
-    "--reuse-dsp"
-   ],
-   "exit_code": 0,
-   "status": "pass",
-   "last_line": "fx render: comparison tool, skipped without --ref",
-   "seconds": 0.1,
+   "seconds": 16.5,
    "attempts": 1,
    "opt": "audio"
   },
@@ -391,10 +531,68 @@
    "args": [],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "PIL not available; image left as build/gfx-hd/gfx_hd.ppm",
-   "seconds": 0.7,
+   "last_line": "PIL not available; image left as ./build/gfx-hd/gfx_hd.ppm",
+   "seconds": 1.4,
    "attempts": 1,
    "opt": "logic"
+  },
+  {
+   "runner": "run_global_delay.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "partition=1 first_active_frame=63 size=3 phase=0 history_pos=0 cursor=63",
+   "seconds": 17.0,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_global_delay_chord_loans.py",
+   "args": [],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 18.4,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_global_delay_fir_differential.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "PASS adaptive FIR output and state: aabe5d210680a36b",
+   "seconds": 35.1,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_global_delay_ownership.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "PASS global delay fault latch, joined/reset cancellation and uncontained stream ownership",
+   "seconds": 6.9,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_global_delay_ui.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "global delay=1: global delay UI controls: ok",
+   "seconds": 37.9,
+   "attempts": 1,
+   "opt": "audio"
   },
   {
    "runner": "run_global_filter.py",
@@ -404,7 +602,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "global filter: smoothing, note envelope, session, screens and track depth checks passed",
-   "seconds": 8.6,
+   "seconds": 18.0,
    "attempts": 1,
    "opt": "audio"
   },
@@ -416,7 +614,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "shared reverb: send, sum, track-1 settings, every type, tail and quiet checks passed",
-   "seconds": 13.0,
+   "seconds": 26.3,
    "attempts": 1,
    "opt": "audio"
   },
@@ -428,7 +626,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: GLO release, filter shortcut, GLO-hold snap, FX sends snap, sequencer and SAVE",
-   "seconds": 2.0,
+   "seconds": 3.3,
    "attempts": 1,
    "opt": "logic"
   },
@@ -440,7 +638,19 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "",
-   "seconds": 8.4,
+   "seconds": 19.9,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_gr_fixed_rows.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "PASS fixed-row reverb matches baseline: 039359be372b5848",
+   "seconds": 36.2,
    "attempts": 1,
    "opt": "audio"
   },
@@ -450,7 +660,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: model cannot compile into device firmware",
-   "seconds": 2.2,
+   "seconds": 4.5,
    "attempts": 1,
    "opt": "audio"
   },
@@ -462,7 +672,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "device runtime compilation deliberately rejected",
-   "seconds": 5.3,
+   "seconds": 8.4,
    "attempts": 1,
    "opt": "logic"
   },
@@ -474,17 +684,17 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "hd_mix (HD, FM-1): passed",
-   "seconds": 1.9,
+   "seconds": 4.2,
    "attempts": 1,
    "opt": "logic"
   },
   {
    "runner": "run_hd_text.py",
    "args": [],
-   "exit_code": 1,
-   "status": "fail",
-   "last_line": "preview: Pillow is not installed; the specimen stays a PPM: build/hd-text/hd_text_specimen.ppm",
-   "seconds": 0.9,
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "preview: Pillow is not installed; the specimen stays a PPM: ./build/hd-text/hd_text_specimen.ppm",
+   "seconds": 3.0,
    "attempts": 1,
    "opt": "logic"
   },
@@ -494,7 +704,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: outputs and state byte-identical",
-   "seconds": 36.2,
+   "seconds": 60.6,
    "attempts": 1,
    "opt": "audio"
   },
@@ -506,7 +716,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "home_algo (HD, FM-1): passed",
-   "seconds": 1.8,
+   "seconds": 4.1,
    "attempts": 1,
    "opt": "logic"
   },
@@ -515,8 +725,8 @@
    "args": [],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 8.7,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 19.7,
    "attempts": 1,
    "opt": "audio"
   },
@@ -527,8 +737,32 @@
    ],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "[info] silent-skip track blocks 40884, of which with stale non-zero rows 0; non-zero rows at end 0 (mask 0)",
-   "seconds": 10.0,
+   "last_line": "[info] silent-skip track blocks 40669, of which with stale non-zero rows 0; non-zero rows at end 0 (mask 0)",
+   "seconds": 22.1,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_jcp.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "jcp: 4471 checks, 0 failures",
+   "seconds": 20.3,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_jcp_any_pattern.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "jcp any pattern ok: 6556 checks, 0 failed",
+   "seconds": 24.9,
    "attempts": 1,
    "opt": "audio"
   },
@@ -540,7 +774,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: keyboard modes, held-note release and LED levels",
-   "seconds": 1.7,
+   "seconds": 3.5,
    "attempts": 1,
    "opt": "logic"
   },
@@ -552,7 +786,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: kit mixer controls, audio, lane isolation and level preservation",
-   "seconds": 7.9,
+   "seconds": 18.4,
    "attempts": 1,
    "opt": "audio"
   },
@@ -564,7 +798,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "negative control: the check fails with the envelope restarted on every hit, as it must",
-   "seconds": 22.4,
+   "seconds": 45.5,
    "attempts": 1,
    "opt": "audio"
   },
@@ -576,7 +810,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "negative control: the check fails with the envelope released by a note-off, as it must",
-   "seconds": 17.2,
+   "seconds": 40.0,
    "attempts": 1,
    "opt": "audio"
   },
@@ -585,8 +819,8 @@
    "args": [],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 2.0,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 3.9,
    "attempts": 1,
    "opt": "logic"
   },
@@ -597,8 +831,8 @@
    ],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "LCD startup command order and 80/150/120 ms waits: passed",
-   "seconds": 1.1,
+   "last_line": "LCD startup command order and waits: passed",
+   "seconds": 2.5,
    "attempts": 1,
    "opt": "audio"
   },
@@ -610,7 +844,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "Track patch navigation and kit mixer passed",
-   "seconds": 1.7,
+   "seconds": 3.6,
    "attempts": 1,
    "opt": "logic"
   },
@@ -622,7 +856,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "lfo mod law: all checks passed",
-   "seconds": 8.4,
+   "seconds": 20.0,
    "attempts": 1,
    "opt": "audio"
   },
@@ -634,17 +868,19 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "lfo_target_icons (HD, FM-1): passed",
-   "seconds": 2.0,
+   "seconds": 4.2,
    "attempts": 1,
    "opt": "logic"
   },
   {
-   "runner": "run_lpg_release_audio.py",
-   "args": [],
+   "runner": "run_master_center_wow_xip.py",
+   "args": [
+    "--reuse-dsp"
+   ],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 8.6,
+   "last_line": "centered WOW: output, full state and WOW line match after every range",
+   "seconds": 37.1,
    "attempts": 1,
    "opt": "audio"
   },
@@ -655,8 +891,8 @@
    ],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "master ladder block: 14388403 frames in 63616 blocks, output and master state identical to the per-frame path after every block; pre-pass engaged on 490187 ranges, 33681 of them on the mono path, 11562 in blocks with moving controls; the split core orders (slice by slice, phased, and random interlea",
-   "seconds": 16.4,
+   "last_line": "master ladder block: 14388403 frames in 63616 blocks, output and master state identical to the per-frame path after every block; pre-pass engaged on 490187 ranges, 33686 of them on the mono path, 11562 in blocks with moving controls; the split core orders (slice by slice, phased, and random interlea",
+   "seconds": 34.2,
    "attempts": 1,
    "opt": "audio"
   },
@@ -668,7 +904,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "master leveler: all checks passed",
-   "seconds": 17.4,
+   "seconds": 38.0,
    "attempts": 1,
    "opt": "audio"
   },
@@ -680,7 +916,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "master limiter: all checks passed",
-   "seconds": 8.8,
+   "seconds": 19.1,
    "attempts": 1,
    "opt": "audio"
   },
@@ -691,8 +927,40 @@
    ],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "master silence: zero stays zero, the note passes (peak 17957), state settles",
-   "seconds": 8.7,
+   "last_line": "master silence: zero stays zero, the note passes (peak 16400), state settles",
+   "seconds": 18.6,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_master_skip_center_ladder.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "master centered ladder call skip: output, full state and WOW line match after every range",
+   "seconds": 35.3,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_mboot_clock_image.py",
+   "args": [],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "OK",
+   "seconds": 0.3,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_mboot_start.py",
+   "args": [],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "PASS: m-bootloader startup sequence, clock measurement and retained failure accounting",
+   "seconds": 10.9,
    "attempts": 1,
    "opt": "audio"
   },
@@ -704,7 +972,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: microtimed playback, recording grid and session migration",
-   "seconds": 9.0,
+   "seconds": 18.1,
    "attempts": 1,
    "opt": "audio"
   },
@@ -713,8 +981,8 @@
    "args": [],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 1.8,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 3.6,
    "attempts": 1,
    "opt": "logic"
   },
@@ -726,7 +994,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "midi_channel_ui (HD, FM-1): passed",
-   "seconds": 2.0,
+   "seconds": 4.7,
    "attempts": 1,
    "opt": "logic"
   },
@@ -738,7 +1006,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "mean BPM 239.553 phase drift -0.1492 pulses over 11.60s",
-   "seconds": 2.9,
+   "seconds": 8.0,
    "attempts": 1,
    "opt": "logic"
   },
@@ -750,7 +1018,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "MIDI timestamp-to-engine host prototype checks passed",
-   "seconds": 2.2,
+   "seconds": 9.9,
    "attempts": 1,
    "opt": "logic"
   },
@@ -761,8 +1029,8 @@
    ],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "block=1056 playing=1 paused=0 active=1 invalid=0 seek=0 follow_run=1 locked=1 pending=0 probe=0 wait=0 phase=12606229 target=13059072 anchor=1",
-   "seconds": 2.0,
+   "last_line": "block=1056 playing=1 paused=0 active=1 invalid=0 seek=0 follow_run=1 locked=1 pending=0 probe=0 wait=0 phase=12606229 target=12745728 anchor=1",
+   "seconds": 5.8,
    "attempts": 1,
    "opt": "logic"
   },
@@ -771,8 +1039,8 @@
    "args": [],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 4.6,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 8.7,
    "attempts": 1,
    "opt": "logic"
   },
@@ -781,8 +1049,8 @@
    "args": [],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 4.8,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 9.5,
    "attempts": 1,
    "opt": "logic"
   },
@@ -794,7 +1062,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "MIDI clock experimental physical sequencer checks passed",
-   "seconds": 2.7,
+   "seconds": 5.7,
    "attempts": 1,
    "opt": "logic"
   },
@@ -806,9 +1074,19 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "240->240 jitter=0 drop=0 extra=48 mean=244.459 drift=0.022 pulses",
-   "seconds": 3.1,
+   "seconds": 10.7,
    "attempts": 1,
    "opt": "logic"
+  },
+  {
+   "runner": "run_midi_clock_together.py",
+   "args": [],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "MIDI clock: pulses delivered together are counted (follower checks passed)",
+   "seconds": 26.0,
+   "attempts": 1,
+   "opt": "audio"
   },
   {
    "runner": "run_midi_kit.py",
@@ -818,9 +1096,33 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "Independent MIDI kit lane release checks passed",
-   "seconds": 1.8,
+   "seconds": 4.1,
    "attempts": 1,
    "opt": "logic"
+  },
+  {
+   "runner": "run_midi_kit_short.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "Short MIDI kit hits sound on every lane",
+   "seconds": 16.6,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_midi_lost_offs.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 17.7,
+   "attempts": 1,
+   "opt": "audio"
   },
   {
    "runner": "run_midi_routes.py",
@@ -828,9 +1130,19 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "MIDI routing ledger passed",
-   "seconds": 0.8,
+   "seconds": 2.7,
    "attempts": 1,
    "opt": "logic"
+  },
+  {
+   "runner": "run_midi_seq_out.py",
+   "args": [],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 19.6,
+   "attempts": 1,
+   "opt": "audio"
   },
   {
    "runner": "run_midi_session_v16.py",
@@ -840,7 +1152,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "v17 MIDI session, clock source, old-record rejection and protection passed",
-   "seconds": 1.8,
+   "seconds": 3.3,
    "attempts": 1,
    "opt": "logic"
   },
@@ -852,7 +1164,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "MIDI Start/Stop/Continue audio checks passed",
-   "seconds": 8.3,
+   "seconds": 17.9,
    "attempts": 1,
    "opt": "audio"
   },
@@ -864,7 +1176,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "mix_icon (HD, FM-1): passed",
-   "seconds": 2.0,
+   "seconds": 3.3,
    "attempts": 1,
    "opt": "logic"
   },
@@ -876,7 +1188,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "mix laws: all checks passed",
-   "seconds": 8.9,
+   "seconds": 18.2,
    "attempts": 1,
    "opt": "audio"
   },
@@ -888,7 +1200,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: mixer mute, multiple solos, saved mute, LEDs and global clock strip",
-   "seconds": 8.0,
+   "seconds": 17.6,
    "attempts": 1,
    "opt": "audio"
   },
@@ -900,7 +1212,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "mixer meter: ok",
-   "seconds": 8.4,
+   "seconds": 18.0,
    "attempts": 1,
    "opt": "audio"
   },
@@ -912,7 +1224,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "Plaits kit pitch: tune=2, expected=2",
-   "seconds": 19.9,
+   "seconds": 39.6,
    "attempts": 1,
    "opt": "audio"
   },
@@ -923,18 +1235,20 @@
    ],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "experimental model target: depth, range, kit exclusion and session passed",
-   "seconds": 8.6,
+   "last_line": "experimental model target: depth, range, kit exclusion, session and the engine per note passed",
+   "seconds": 19.9,
    "attempts": 1,
    "opt": "audio"
   },
   {
-   "runner": "run_model_poly_scheduler.py",
-   "args": [],
+   "runner": "run_model_per_note.py",
+   "args": [
+    "--reuse-dsp"
+   ],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/poly-two-cores/023.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 6.6,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 41.1,
    "attempts": 1,
    "opt": "audio"
   },
@@ -945,8 +1259,8 @@
    ],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 1.9,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 3.6,
    "attempts": 1,
    "opt": "audio"
   },
@@ -958,9 +1272,21 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: mono last-note priority, duplicates, reset, MIDI and keyboard",
-   "seconds": 1.9,
+   "seconds": 3.4,
    "attempts": 1,
    "opt": "logic"
+  },
+  {
+   "runner": "run_no_undo.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "PASS: knob edits on all tested pages, drum mute, and preset selection take no undo snapshots",
+   "seconds": 21.6,
+   "attempts": 1,
+   "opt": "audio"
   },
   {
    "runner": "run_note_timing.py",
@@ -970,7 +1296,17 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "note timing: all checks passed (tables, burst, fast run, recording)",
-   "seconds": 8.5,
+   "seconds": 21.3,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_ota_midi_door.py",
+   "args": [],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "PASS: an update session refuses USB notes and clock at the door; the updater's replies get through",
+   "seconds": 1.7,
    "attempts": 1,
    "opt": "audio"
   },
@@ -982,7 +1318,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "",
-   "seconds": 9.6,
+   "seconds": 21.1,
    "attempts": 1,
    "opt": "audio"
   },
@@ -993,8 +1329,8 @@
    ],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 13.4,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 26.6,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1004,7 +1340,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: kit 76 key lane 3 partial pattern 1 poison 1, next frame and quiet recovery",
-   "seconds": 12.3,
+   "seconds": 21.9,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1016,7 +1352,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "patch_track_color (HD, FM-1): passed",
-   "seconds": 2.7,
+   "seconds": 4.0,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1026,7 +1362,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "pattern arranger engine: all checks passed",
-   "seconds": 2.0,
+   "seconds": 3.4,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1037,8 +1373,8 @@
    ],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "pattern arranger app: song playback, edits, ends and save/load passed",
-   "seconds": 2.7,
+   "last_line": "pattern arranger app: song playback, MIDI starts, edits, ends and save/load passed",
+   "seconds": 6.0,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1050,7 +1386,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "multi-track arrangement transition matches direct playback",
-   "seconds": 10.4,
+   "seconds": 19.8,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1061,8 +1397,8 @@
    ],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "pattern arranger screen: 26056 checks passed (record, insert, bars, pattern, remove, selection, loops, refusals, play, edit, save/load)",
-   "seconds": 10.8,
+   "last_line": "pattern arranger screen: 26528 checks passed (record, insert, bars, pattern, remove, selection, loops, refusals, play, edit, save/load)",
+   "seconds": 21.4,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1074,7 +1410,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "host pattern audio integration passed",
-   "seconds": 8.8,
+   "seconds": 16.5,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1084,7 +1420,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "pattern bank host experiment passed",
-   "seconds": 1.6,
+   "seconds": 5.4,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1096,7 +1432,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "device runtime compilation deliberately rejected",
-   "seconds": 4.4,
+   "seconds": 6.6,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1108,7 +1444,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: all 4 pattern encoder hashes match 0943a05",
-   "seconds": 16.8,
+   "seconds": 37.2,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1120,7 +1456,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "device runtime compilation deliberately rejected",
-   "seconds": 3.8,
+   "seconds": 6.9,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1132,7 +1468,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "device runtime compilation deliberately rejected",
-   "seconds": 4.6,
+   "seconds": 6.8,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1144,7 +1480,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "device runtime compilation deliberately rejected",
-   "seconds": 4.8,
+   "seconds": 6.7,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1156,7 +1492,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "device runtime compilation deliberately rejected",
-   "seconds": 6.9,
+   "seconds": 13.9,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1168,7 +1504,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "manual UI, owner and audio pattern integration passed",
-   "seconds": 9.8,
+   "seconds": 27.7,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1178,7 +1514,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "pattern-only 11-pattern project and arrangement round-trip passed; real v5 project loads as b9ef12f did",
-   "seconds": 1.5,
+   "seconds": 3.3,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1190,7 +1526,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "",
-   "seconds": 1.7,
+   "seconds": 3.3,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1202,7 +1538,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "device runtime compilation deliberately rejected",
-   "seconds": 4.0,
+   "seconds": 13.5,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1214,7 +1550,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "device runtime compilation deliberately rejected",
-   "seconds": 3.6,
+   "seconds": 13.5,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1226,7 +1562,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "device runtime compilation deliberately rejected",
-   "seconds": 7.7,
+   "seconds": 15.1,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1238,7 +1574,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "device runtime compilation deliberately rejected",
-   "seconds": 10.2,
+   "seconds": 24.3,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1247,8 +1583,8 @@
    "args": [],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 3.2,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 13.4,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1257,8 +1593,8 @@
    "args": [],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 3.3,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 7.0,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1267,8 +1603,8 @@
    "args": [],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 1.7,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 3.1,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1277,8 +1613,8 @@
    "args": [],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 1.7,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 4.0,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1290,17 +1626,27 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: WOW saturation, pitch processing, and heat transitions",
-   "seconds": 10.1,
+   "seconds": 19.4,
    "attempts": 1,
    "opt": "audio"
   },
   {
-   "runner": "run_plaits_kit_mix_hoist.py",
+   "runner": "run_pinned_listing_policy.py",
    "args": [],
-   "exit_code": 2,
-   "status": "needs arguments",
-   "last_line": "run_plaits_kit_mix_hoist.py: error: the following arguments are required: --baseline",
-   "seconds": 0.1,
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "pinned scanner listing policy: pass on the pin, WARN on a changed listing, fail with --release or FM1_PINS_STRICT=1, other checks unchanged: passed",
+   "seconds": 0.2,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_plaits_host_cache_abi.py",
+   "args": [],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "PASS float-cache=1: 4 real C API capacity checks, 4 matched and 16 mismatched relocatable links; positive and negative final links",
+   "seconds": 25.2,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1309,8 +1655,8 @@
    "args": [],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 2.8,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 6.2,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1319,38 +1665,18 @@
    "args": [],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 2.0,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 4.6,
    "attempts": 1,
    "opt": "audio"
   },
   {
-   "runner": "run_poly_render.py",
+   "runner": "run_plaits_square_sum_table.py",
    "args": [],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 11.3,
-   "attempts": 1,
-   "opt": "audio"
-  },
-  {
-   "runner": "run_poly_scheduler.py",
-   "args": [],
-   "exit_code": 0,
-   "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 5.1,
-   "attempts": 1,
-   "opt": "audio"
-  },
-  {
-   "runner": "run_poly_two_cores.py",
-   "args": [],
-   "exit_code": 0,
-   "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/poly-two-cores/023.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 19.1,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (<temporary>/021.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 151.4,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1361,8 +1687,8 @@
    ],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 10.8,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 22.4,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1373,8 +1699,8 @@
    ],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 7.1,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 4.7,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1384,7 +1710,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: actual retry loop: busy release, invalid graph, hard cutoff, stalled T4 and wrap",
-   "seconds": 1.3,
+   "seconds": 2.6,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1394,7 +1720,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: actual C0/C1 source callbacks, queue/mailbox, preflight, late publication and fault controls",
-   "seconds": 4.0,
+   "seconds": 9.3,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1404,7 +1730,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "product switch: product.h selection, capabilities and guards; build.py targets: passed",
-   "seconds": 17.7,
+   "seconds": 42.7,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1414,7 +1740,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "FM-1 flash IDs, loader restart path and update-record cleanup: passed",
-   "seconds": 2.2,
+   "seconds": 4.1,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1426,7 +1752,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: device adapter quiescence, bounds, worker failures and restore",
-   "seconds": 1.0,
+   "seconds": 2.4,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1438,7 +1764,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "device runtime compilation deliberately rejected",
-   "seconds": 3.8,
+   "seconds": 8.4,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1450,7 +1776,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: 12 slots, interrupted writes, CRC fallback and read errors",
-   "seconds": 3.7,
+   "seconds": 6.4,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1460,7 +1786,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: actual generalized publication, two-owner/fixed/partial graphs and bounded retirement",
-   "seconds": 5.3,
+   "seconds": 12.4,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1472,7 +1798,19 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "punch-in key, page, settings, session, trem and loop checks passed",
-   "seconds": 8.7,
+   "seconds": 22.4,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_punch_chord_voice.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 46.2,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1484,7 +1822,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "punch key state machine, settings and effect checks passed",
-   "seconds": 1.3,
+   "seconds": 3.1,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1496,7 +1834,17 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: punch shift and ordinary key releases",
-   "seconds": 8.3,
+   "seconds": 20.1,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_pwm_expired.py",
+   "args": [],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "PASS tail=1: all GPIO stores, unowned bits, 196608 words and 1760 scan states match",
+   "seconds": 20.2,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1508,9 +1856,31 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "reader: all checks passed (30 SAYs, 12 HELLO answers)",
-   "seconds": 1.9,
+   "seconds": 4.2,
    "attempts": 1,
    "opt": "logic"
+  },
+  {
+   "runner": "run_record_hold_slots.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 22.6,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_rescue_flash.py",
+   "args": [],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "PASS: early rescue flash detection and OTA gate for both products",
+   "seconds": 3.8,
+   "attempts": 1,
+   "opt": "audio"
   },
   {
    "runner": "run_retrig_audio.py",
@@ -1520,7 +1890,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: kit retrigger timing, lanes, cancellation and audio",
-   "seconds": 8.5,
+   "seconds": 20.8,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1532,7 +1902,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: held-step retrigger UI, four lanes/banks, inert empty keys and release/navigation locks",
-   "seconds": 1.8,
+   "seconds": 4.1,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1543,8 +1913,8 @@
    ],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "reverb2 equivalence: 31805 blocks (7978102 frames), output and the whole state (struct and both pools) identical to the frozen reference",
-   "seconds": 2.1,
+   "last_line": "reverb2 equivalence: 32806 blocks (8014814 frames), output and the whole state (struct and both pools) identical to the frozen reference",
+   "seconds": 5.2,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1556,7 +1926,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "reverb2 golden: all 4 builds match the prototype bit for bit",
-   "seconds": 4.4,
+   "seconds": 10.2,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1565,8 +1935,8 @@
    "args": [],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 8.3,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 23.4,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1578,7 +1948,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "route_badges (HD, FM-1): passed",
-   "seconds": 1.8,
+   "seconds": 4.6,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1590,7 +1960,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: all 16 reverb designer hashes match 38cdc16",
-   "seconds": 6.0,
+   "seconds": 13.2,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1602,7 +1972,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: SAVE redraw never clears the cue bar (7 HD checks)",
-   "seconds": 1.7,
+   "seconds": 4.3,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1614,7 +1984,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "SAVE and INIT preserve REC, and stopped INIT clears effect tails",
-   "seconds": 9.0,
+   "seconds": 25.4,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1626,7 +1996,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: SAVE LEDs have no transient changes during idle updates",
-   "seconds": 1.9,
+   "seconds": 4.8,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1638,7 +2008,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "SAVE menu navigation, silence and failure notice timing passed",
-   "seconds": 1.8,
+   "seconds": 4.6,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1650,7 +2020,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: GLO groups (taps, long press, HOME, chord); ENV names; HOME ENV DEPTH is the filter's own depth",
-   "seconds": 1.9,
+   "seconds": 5.9,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1662,7 +2032,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "screen_transitions (HD, FM-1): passed",
-   "seconds": 8.3,
+   "seconds": 16.1,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1672,7 +2042,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "summary: 4 passed, 0 failed, 0 defects reproduced",
-   "seconds": 25.2,
+   "seconds": 98.9,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1684,7 +2054,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "seq_cue (HD, FM-1): passed",
-   "seconds": 11.5,
+   "seconds": 29.1,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1696,7 +2066,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "",
-   "seconds": 2.5,
+   "seconds": 5.6,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1708,7 +2078,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: sequencer key LEDs (black off; on BRIGHT, beats MID, rest DIM, past length OFF), inert black keys, bank, track, drum lane, RETRIG and SAVE precedence",
-   "seconds": 2.3,
+   "seconds": 5.2,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1720,7 +2090,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "seq_top_gap (HD, FM-1): passed",
-   "seconds": 2.7,
+   "seconds": 5.8,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1732,29 +2102,17 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "device runtime compilation deliberately rejected",
-   "seconds": 4.3,
+   "seconds": 9.4,
    "attempts": 1,
    "opt": "logic"
-  },
-  {
-   "runner": "run_session_pcm.py",
-   "args": [
-    "--reuse-dsp"
-   ],
-   "exit_code": 2,
-   "status": "needs arguments",
-   "last_line": "run_session_pcm.py: error: the following arguments are required: session, pcm",
-   "seconds": 0.1,
-   "attempts": 1,
-   "opt": "audio"
   },
   {
    "runner": "run_session_protection.py",
    "args": [],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 2.1,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 5.2,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1766,7 +2124,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "session retrigger persistence passed",
-   "seconds": 1.9,
+   "seconds": 5.7,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1778,7 +2136,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "session v17: all checks passed",
-   "seconds": 4.7,
+   "seconds": 15.4,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1790,7 +2148,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "device runtime compilation deliberately rejected",
-   "seconds": 4.4,
+   "seconds": 10.6,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1802,7 +2160,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "session wire: all checks passed",
-   "seconds": 4.8,
+   "seconds": 11.3,
    "attempts": 1,
    "opt": "logic"
   },
@@ -1814,9 +2172,69 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "shape_symmetry (HD, FM-1): passed",
-   "seconds": 2.1,
+   "seconds": 5.0,
    "attempts": 1,
    "opt": "logic"
+  },
+  {
+   "runner": "run_shared_fx_longest_ready.py",
+   "args": [],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "PASS: shared FX ready selector variants",
+   "seconds": 36.3,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_six_op_combined.py",
+   "args": [],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (<temporary>/021.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 285.0,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_six_op_feedback_zero.py",
+   "args": [],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (<temporary>/021.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 271.6,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_six_op_scaling_reuse.py",
+   "args": [],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "same-note/velocity scaling skips: 672",
+   "seconds": 313.2,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_six_op_shared_postprocess.py",
+   "args": [],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (<temporary>/021.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 328.1,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_six_op_sine_slopes.py",
+   "args": [],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (<temporary>/021.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 320.0,
+   "attempts": 1,
+   "opt": "audio"
   },
   {
    "runner": "run_smk37_chord.py",
@@ -1826,7 +2244,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "SMK-37 chord checks passed",
-   "seconds": 0.9,
+   "seconds": 2.0,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1881,6 +2299,18 @@
    "attempts": 0
   },
   {
+   "runner": "run_smk_keyscan.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "smk keyscan: all passed",
+   "seconds": 1.6,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
    "runner": "run_smk_knob_banks.py",
    "args": [],
    "exit_code": "skip",
@@ -1897,8 +2327,20 @@
    ],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 9.4,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 30.6,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_smk_step_entry.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 37.6,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1913,12 +2355,24 @@
    "attempts": 0
   },
   {
-   "runner": "run_sound_record.py",
+   "runner": "run_sound_reload.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "sound reload: 17974 checks pass",
+   "seconds": 36.7,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_start_note.py",
    "args": [],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "smk37: sound record tests passed",
-   "seconds": 2.1,
+   "last_line": "PASS: start record wiring (one path, no skip, entry check before any record, storage, reason before each rescue)",
+   "seconds": 3.1,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1929,10 +2383,44 @@
    ],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "startup: expected 16-color frame, run/index bounds and strip boundaries verified; 2438 bytes including palette",
-   "seconds": 2.8,
+   "last_line": "startup: expected 16-color frame, run/index bounds and strip boundaries verified; 1870 bytes including palette",
+   "seconds": 7.2,
    "attempts": 1,
    "opt": "logic"
+  },
+  {
+   "runner": "run_stream_center_wow_xip.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "stream centered WOW: output and state match across worker frontiers",
+   "seconds": 105.8,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_stream_coalesce_ready.py",
+   "args": [
+    "--reuse-dsp"
+   ],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "master stream coalescing: output, full state and WOW line match after every range",
+   "seconds": 53.5,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_stream_meter_after_publish.py",
+   "args": [],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "PASS fold=1: e65a0cc0c4b6ae54",
+   "seconds": 44.8,
+   "attempts": 1,
+   "opt": "audio"
   },
   {
    "runner": "run_suite_targeting.py",
@@ -1940,7 +2428,17 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "suite targeting: scanner and selection rules passed",
-   "seconds": 0.7,
+   "seconds": 1.0,
+   "attempts": 1,
+   "opt": "audio"
+  },
+  {
+   "runner": "run_supply_attempt_boots.py",
+   "args": [],
+   "exit_code": 0,
+   "status": "pass",
+   "last_line": "PASS: prior errors, pre-write faults, successful retry, ambiguous write and interrupted attempt",
+   "seconds": 3.5,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1952,17 +2450,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "tail early end: output identical to the end of the pause in every scenario",
-   "seconds": 10.0,
-   "attempts": 1,
-   "opt": "audio"
-  },
-  {
-   "runner": "run_take_pattern_capacity.py",
-   "args": [],
-   "exit_code": 2,
-   "status": "needs arguments",
-   "last_line": "run_take_pattern_capacity.py: error: the following arguments are required: --take",
-   "seconds": 0.1,
+   "seconds": 27.7,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1972,7 +2460,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "target raw callback bounds, IRQ restore and error propagation passed (mock)",
-   "seconds": 4.1,
+   "seconds": 9.1,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1982,7 +2470,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: non-half block cannot enter the extended wait path",
-   "seconds": 3.8,
+   "seconds": 8.4,
    "attempts": 1,
    "opt": "audio"
   },
@@ -1994,7 +2482,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "track_patch_home (HD, FM-1): passed",
-   "seconds": 2.0,
+   "seconds": 4.8,
    "attempts": 1,
    "opt": "logic"
   },
@@ -2006,7 +2494,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: track changes match clean redraws",
-   "seconds": 2.0,
+   "seconds": 4.6,
    "attempts": 1,
    "opt": "logic"
   },
@@ -2018,7 +2506,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "ui_polish (HD, FM-1): passed",
-   "seconds": 1.8,
+   "seconds": 5.1,
    "attempts": 1,
    "opt": "logic"
   },
@@ -2030,49 +2518,19 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "ui_tidy (HD, FM-1): passed",
-   "seconds": 2.2,
+   "seconds": 5.7,
    "attempts": 1,
    "opt": "logic"
   },
   {
-   "runner": "run_ui_timing_diag.py",
+   "runner": "run_usb_audio_full.py",
    "args": [
     "--reuse-dsp"
    ],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 3.6,
-   "attempts": 1,
-   "opt": "logic"
-  },
-  {
-   "runner": "run_v4_conversion_cli.py",
-   "args": [],
-   "exit_code": 0,
-   "status": "pass",
-   "last_line": "v4 converter: current decoder accepts result; patterns preserved; originals and failures protected",
-   "seconds": 5.1,
-   "attempts": 1,
-   "opt": "audio"
-  },
-  {
-   "runner": "run_v4_migration_import.py",
-   "args": [],
-   "exit_code": 0,
-   "status": "pass",
-   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
-   "seconds": 7.1,
-   "attempts": 1,
-   "opt": "logic"
-  },
-  {
-   "runner": "run_v4_migration_proof.py",
-   "args": [],
-   "exit_code": 0,
-   "status": "pass",
-   "last_line": "offline proof only: old pattern records unchanged; no device or project files modified",
-   "seconds": 3.1,
+   "last_line": "ld: warning: symbols in __TEXT,__ram_audio (./build/host/plaits_reference/plaits_upstream_plaits_dsp_engine2_virtual_analog_vcf_engine.cc.o) have unwind information, but it's not a code section (missing 'regular,pure_instructions' section flag)",
+   "seconds": 16.7,
    "attempts": 1,
    "opt": "audio"
   },
@@ -2081,8 +2539,8 @@
    "args": [],
    "exit_code": 0,
    "status": "pass",
-   "last_line": "validate_package: 0xFF padding required between directory and first file (8 packages)",
-   "seconds": 2.0,
+   "last_line": "validate_package: 0xFF padding required between directory and first file (1 packages)",
+   "seconds": 0.4,
    "attempts": 1,
    "opt": "logic"
   },
@@ -2102,7 +2560,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: 120 varied streams and truncations under ASan/UBSan",
-   "seconds": 2.0,
+   "seconds": 3.5,
    "attempts": 1,
    "opt": "audio"
   },
@@ -2112,7 +2570,7 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: absolute soft/hard waits, deadline races, wrap, stuck clock and reset semantics",
-   "seconds": 2.8,
+   "seconds": 4.3,
    "attempts": 1,
    "opt": "audio"
   },
@@ -2122,96 +2580,21 @@
    "exit_code": 0,
    "status": "pass",
    "last_line": "PASS: worker fault recovery (extracted HAL, -O0 and -O2)",
-   "seconds": 1.6,
+   "seconds": 2.7,
    "attempts": 1,
    "opt": "audio"
   }
  ],
  "backoffs": [],
- "wall_seconds": 276.4,
+ "wall_seconds": 828.4,
  "summary": {
-  "pass": 175,
-  "fail": 1,
-  "needs arguments": 3,
+  "pass": 219,
+  "fail": 0,
+  "needs arguments": 0,
   "timeout": 0,
   "skip": 7,
-  "total": 186,
+  "total": 226,
   "mode": "full"
  },
- "finished": "2026-11-21 19:42:26",
- "baseline": {
-  "file": "tests/baselines/host-fm1.json",
-  "differences": [
-   {
-    "runner": "run_filter_cue_hd.py",
-    "baseline": "absent",
-    "now": "pass"
-   },
-   {
-    "runner": "run_filter_equiv.py",
-    "baseline": "absent",
-    "now": "pass"
-   },
-   {
-    "runner": "run_hd_mix_hd.py",
-    "baseline": "absent",
-    "now": "pass"
-   },
-   {
-    "runner": "run_hihat_exact.py",
-    "baseline": "absent",
-    "now": "pass"
-   },
-   {
-    "runner": "run_idle_skips.py",
-    "baseline": "absent",
-    "now": "pass"
-   },
-   {
-    "runner": "run_kit_mute_click.py",
-    "baseline": "absent",
-    "now": "pass"
-   },
-   {
-    "runner": "run_kit_tail.py",
-    "baseline": "absent",
-    "now": "pass"
-   },
-   {
-    "runner": "run_master_ladder_equiv.py",
-    "baseline": "absent",
-    "now": "pass"
-   },
-   {
-    "runner": "run_reverb2_equiv.py",
-    "baseline": "absent",
-    "now": "pass"
-   },
-   {
-    "runner": "run_smk37_chord.py",
-    "baseline": "absent",
-    "now": "pass"
-   },
-   {
-    "runner": "run_smk_chord_mode.py",
-    "baseline": "absent",
-    "now": "skip"
-   },
-   {
-    "runner": "run_smk_home_page.py",
-    "baseline": "absent",
-    "now": "skip"
-   },
-   {
-    "runner": "run_smk_knob_banks.py",
-    "baseline": "absent",
-    "now": "skip"
-   },
-   {
-    "runner": "run_tail_early.py",
-    "baseline": "absent",
-    "now": "pass"
-   }
-  ]
- }
+ "finished": "2026-12-15 20:09:13"
 }

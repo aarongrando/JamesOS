@@ -9,7 +9,7 @@
 int main(void)
 {
     uint32_t held = 0u;
-    uint8_t velocity[27]; memset(velocity, 100, sizeof velocity);
+    uint8_t velocity[37]; memset(velocity, 100, sizeof velocity);
     br_app_init();
     br_ui.part = 0u; br_ui.page = BR_PAGE_SEQ; br_ui.screen[BR_PAGE_SEQ] = 0u;
     br_smk_seq_keys(&held, 3u, 3u, 1u, velocity);
@@ -49,16 +49,16 @@ int main(void)
     assert(br_step_active(0u, 3u, 0u, 0u));
     br_ui.step_press_key = 40u; br_ui.step_press_part = 0u; br_ui.step_press_step = 3u;
     br_ui.step_press_lane = 0u; br_ui.step_press_kit = 0u; br_ui.step_edit_active = 0u;
-    br_smk_kb_seq(1u << 4, 1u << 4, velocity); br_smk_kb_seq(0u, 0u, velocity);
+    br_smk_kb_seq(1u << 9, 1u << 9, velocity); br_smk_kb_seq(0u, 0u, velocity);
     assert(br_step_note_get(0u, 3u, 0u) == 57u && br_ui.step_edit_active);
     br_ui.step_press_kit = 1u;                                         /* kit steps ignore it */
-    br_smk_kb_seq(1u << 6, 1u << 6, velocity); br_smk_kb_seq(0u, 0u, velocity);
+    br_smk_kb_seq(1u << 11, 1u << 11, velocity); br_smk_kb_seq(0u, 0u, velocity);
     assert(br_step_note_get(0u, 3u, 0u) == 57u);
     br_ui.step_press_kit = 0u; br_ui.step_press_step = 4u; br_ui.step_edit_active = 0u;
-    br_smk_kb_seq(1u << 6, 1u << 6, velocity); br_smk_kb_seq(0u, 0u, velocity);   /* a held empty step takes it */
+    br_smk_kb_seq(1u << 11, 1u << 11, velocity); br_smk_kb_seq(0u, 0u, velocity);   /* a held empty step takes it */
     assert(br_step_active(0u, 4u, 0u, 0u) && br_step_note_get(0u, 4u, 0u) == 59u && br_ui.step_edit_active);
     br_ui.step_press_key = BR_STEP_NO_PRESS;                           /* nothing held: the insertion default */
-    br_smk_kb_seq(1u << 8, 1u << 8, velocity); br_smk_kb_seq(0u, 0u, velocity);
+    br_smk_kb_seq(1u << 13, 1u << 13, velocity); br_smk_kb_seq(0u, 0u, velocity);
     assert(br_step_note_get(0u, 3u, 0u) == 57u && br_ui.seq_default[0][0].note == 61u);
     return 0;
 }

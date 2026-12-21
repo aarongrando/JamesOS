@@ -1,4 +1,9 @@
 /* Shared host-only fixture for experimental pattern storage regressions. */
+#if defined(BR_TEST_INSTRUMENT_AUDIO)
+/* The project headers can transitively include instrument.h. Select
+ * split audio before they decide which declarations are visible. */
+#define BR_SPLIT_AUDIO 1
+#endif
 #include "pattern_storage_codec.h"
 #include "pattern_codec_source.h"
 #include "pattern_compressed_project.h"
@@ -14,6 +19,10 @@
 #define main host_unused_main
 #include "../firmware/src/dinghy.c"
 #undef main
+#if defined(BR_TEST_INSTRUMENT_AUDIO)
+#include "../firmware/src/instrument_audio_unit.c"
+#include "app_profile.h"
+#endif
 #define BR_PATTERN_SNAPSHOT_MONOLITHIC_TEST 1
 #include "../firmware/src/pattern_snapshot.c"
 #include "../firmware/src/pattern_owner.c"

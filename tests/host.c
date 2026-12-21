@@ -28,12 +28,6 @@
 #define HALF_FRAMES FM1_AUDIO_HALF_FRAMES
 
 static volatile uint32_t fm1_ms;
-#if BR_CAP_DIN_MIDI
-/* The MIDI in jack's Active Sensing (midi_sensing.h): a test says when a byte arrives on the wire. */
-#include "../firmware/src/midi_sensing.h"
-static br_midi_sensing_t br_midi_sensing;
-static void host_sensing_byte(uint8_t b) { br_midi_sensing_rx(&br_midi_sensing, fm1_ms, b == 0xFEu); }
-#endif
 static int32_t host_battery_raw = 600; /* deterministic full-battery preview */
 static int32_t fm1_battery_level(void) { return fm1_battery_bars_from_adc(host_battery_raw); }
 static struct { uint32_t notes, buttons; } fm1_in;

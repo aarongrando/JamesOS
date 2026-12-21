@@ -4,6 +4,9 @@
  * including chords and drum lanes, the arrangement record, transport, and that a held step refuses changes.
  * Host only. */
 #define DINGHY_HOST 1
+#include <stdint.h>
+#define FL_APP_UNIT_ID 1
+static uint8_t fl_unit_id[16];
 #define DINGHY_DEVICE_SAVE_TEST 1
 #define FM1_PATTERN_TARGET 1
 #define FM1_PATTERN_PROJECT_TARGET 1
@@ -77,8 +80,30 @@ int main(void)
     /* HELLO */
     { const uint8_t hello[8] = {0x34, 0x12, 1, 1, 1, 'T', 0, 0};
       CHECK(request(0x01, hello, 8) == JCP_OK && reply[1] == 0x34 && reply[2] == 0x12 && reply[3] == 1 && reply[4] == 1);
-      CHECK(reply[5] == (BR_PRODUCT_SMK37 ? 2 : 1) && reply[6] == 22 && reply[16] == 4 && reply[19] == 64 && reply[29] == 120);
+      CHECK(reply[5] == (BR_PRODUCT_SMK37 ? 2 : 1) && reply[6] == 23 && reply[16] == 4 && reply[19] == 64 && reply[29] == 120);
       printf("hello          -> product %u, session format %u, identity \"%s\"\n", reply[5], reply[6], (const char *)reply + 30); }
+
+    /* The optional serial follows the NUL. Original clients get the same bytes
+     * even when a new client just requested the extension. */
+    { uint8_t hello[] = {0xC1,0x92,1,1,1}, legacy[sizeof reply];
+      CHECK(request(0x01,hello,sizeof hello)==JCP_OK && !reply[25]);
+      uint32_t n=reply_n;
+      memcpy(legacy,reply,n);
+      CHECK(n==31u+strlen((const char *)legacy+30u));
+      hello[4]=5;
+      for(unsigned fill=0;fill<=255;fill+=85){
+          memset(fl_unit_id,fill,sizeof fl_unit_id);
+          CHECK(request(0x01,hello,sizeof hello)==JCP_OK && reply_n==n && !memcmp(reply,legacy,n));
+      }
+      for(unsigned i=0;i<16;i++)fl_unit_id[i]=(uint8_t)(i*17);
+      CHECK(request(0x01,hello,sizeof hello)==JCP_OK && reply_n==n+16 && reply[25]==16);
+      CHECK(!memcmp(reply+n,fl_unit_id,16) && !reply[n-1]);
+      fl_unit_id[15]^=0x80;
+      hello[4]=7;
+      CHECK(request(0x01,hello,sizeof hello)==JCP_OK && reply[25]==16 && !memcmp(reply+n,fl_unit_id,16));
+      hello[4]=1;
+      CHECK(request(0x01,hello,sizeof hello)==JCP_OK && reply_n==n && !memcmp(reply,legacy,n));
+    }
 
     /* a setting on another track, from another page: amp RELEASE of track 2 */
     CHECK(knob_get(1, 0, BR_PAGE_ENV, 0, 3) == JCP_OK && !strcmp(label(), "RELEASE"));
@@ -101,6 +126,10 @@ int main(void)
     CHECK(knob_get(BR_DRUM_PART, 0, BR_PAGE_HOME, 3, 0) == JCP_NOT_AVAILABLE);
     CHECK(knob_get(0, 0, BR_PAGE_ROUTE, 2, 0) == JCP_BAD_ARGUMENT);
     CHECK(knob_get(0, 0, BR_PAGE_SCALE, 0, 0) == JCP_BAD_ARGUMENT);
+    /* GLO ends at the second MIDI page. Index 9 has no knobs. */
+    CHECK(knob_get(0, 0, BR_PAGE_MIX, 8, 0) == JCP_OK);
+    CHECK(knob_get(0, 0, BR_PAGE_MIX, 9, 0) == JCP_BAD_ARGUMENT);
+    CHECK(knob_set(0, 0, BR_PAGE_MIX, 9, 0, 1) == JCP_BAD_ARGUMENT);
     CHECK(knob_get(7, 0, BR_PAGE_ENV, 0, 0) == JCP_BAD_ARGUMENT);
     CHECK(knob_get(0, 0, BR_PAGE_ENV, 9, 0) == JCP_BAD_ARGUMENT);
     /* a title */
@@ -190,12 +219,13 @@ int main(void)
       CHECK(request(0x45, kit, 1) == JCP_OK && reply[1] == 0 && reply[2] == 1 && reply[3] == BR_KIT_PLAITS && !strcmp((const char *)reply + 5, "PLAITS KIT"));
       CHECK(request(0x46, kit_far, 2) == JCP_BAD_ARGUMENT && br_part[BR_DRUM_PART].sound.preset == BR_KIT_PLAITS); }
     /* DRUM_VOICE: the sound of a drum lane, one of three; the kit's other settings stay */
-    { uint8_t lane[1] = {1}, clap[2] = {1, 1}, rim[2] = {1, 2}, far[2] = {1, 3}, none[1] = {BR_DRUM_LANES}, tom[2] = {3, 2};
+    { uint8_t lane[1] = {1}, clap[2] = {1, 1}, rim[2] = {1, 2}, brush[2] = {1, 3}, far[2] = {1, 4}, none[1] = {BR_DRUM_LANES}, tom[2] = {3, 2};
       br_sound_t before = br_part[BR_DRUM_PART].sound;
       uint32_t was = br_drum_lane_choice(before.drum_voice_mask, 1u);
-      CHECK(request(0x47, lane, 1) == JCP_OK && reply[1] == was && reply[2] == 3 && reply[3] == was && !strcmp((const char *)reply + 4, br_drum_voice_label(before.drum_voice_mask, 1u)));
+      CHECK(request(0x47, lane, 1) == JCP_OK && reply[1] == was && reply[2] == 4 && reply[3] == was && !strcmp((const char *)reply + 4, br_drum_voice_label(before.drum_voice_mask, 1u)));
       CHECK(request(0x47, clap, 2) == JCP_OK && reply[1] == 1 && reply[3] == was && !strcmp((const char *)reply + 4, "CLAP"));
       CHECK(request(0x47, tom, 2) == JCP_OK && !strcmp((const char *)reply + 4, "TOM"));
+      CHECK(request(0x47, brush, 2) == JCP_OK && reply[1] == 3 && !strcmp((const char *)reply + 4, "BRUSH"));   /* the fourth sound */
       CHECK(br_part[BR_DRUM_PART].sound.drum_voice_mask == before.drum_voice_mask);
       CHECK(request(0x47, far, 2) == JCP_BAD_ARGUMENT && request(0x48, far, 2) == JCP_BAD_ARGUMENT && request(0x47, none, 1) == JCP_BAD_ARGUMENT && request(0x48, lane, 1) == JCP_BAD_ARGUMENT);
       CHECK(request(0x48, rim, 2) == JCP_OK && reply[1] == 2 && reply[3] == 2 && !strcmp((const char *)reply + 4, "RIM"));

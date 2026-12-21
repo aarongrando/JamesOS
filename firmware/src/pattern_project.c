@@ -65,7 +65,7 @@ _Static_assert(FM1_PROJECT_SESSION == COMPACT_SESSION + 3008, "JSES pattern layo
 static int compact_header(const uint8_t *session) {
     static const uint16_t lengths[] = {20, 32, 448, 44, 3008};
     unsigned at = 12;
-    if (memcmp(session, "JSES", 4) || session[4] < 17u || session[4] > 22u || session[5] ||
+    if (memcmp(session, "JSES", 4) || session[4] < 17u || session[4] > 23u || session[5] ||
         session[6] != 12u || session[7] != 5u || session[8] || session[9] != 14u ||
         session[10] || session[11])
         return 0;
@@ -310,9 +310,6 @@ static int pattern(br_pattern_snapshot *s, uint8_t *buf, int read) {
         for (l = 0; l < 4; l++)
             if (s->kit_length[i][l] > BR_STEP_LENGTH_MAX ||
                 s->kit_condition[i][l] >= BR_STEP_COND_COUNT || s->kit_velocity[i][l] > 127 ||
-                (s->kit_retrig[i][l] & 0xc0) ||
-                (s->kit_note[i][l] != 255 && (s->kit_note[i][l] >= BR_DRUM_VOICE_COUNT ||
-                                              br_drum_voice_lane(s->kit_note[i][l]) != l)) ||
                 (s->kit_pitch[i][l] != 255 &&
                  (s->kit_pitch[i][l] < 36 || s->kit_pitch[i][l] > 84)) ||
                 s->kit_micro[i][l] < -16 || s->kit_micro[i][l] > 15)
@@ -537,10 +534,20 @@ int fm1_project_source_init_version(fm1_project_source *s, const uint8_t *sessio
                                     const br_pattern_bank *b, const br_pattern_snapshot *live,
                                     const fm1_pattern_song *song, fm1_project_session_valid valid,
                                     void *ctx, fm1_project_work *w, unsigned version) {
+    uint8_t temp[256];
+    return fm1_project_source_init_buffered(s, session, b, live, song, valid, ctx, w, version,
+                                            temp, sizeof temp);
+}
+int fm1_project_source_init_buffered(fm1_project_source *s, const uint8_t *session,
+                                    const br_pattern_bank *b, const br_pattern_snapshot *live,
+                                    const fm1_pattern_song *song, fm1_project_session_valid valid,
+                                    void *ctx, fm1_project_work *w, unsigned version,
+                                    uint8_t *temp, size_t capacity) {
     uint32_t pos = BODY, c = ~0u;
     unsigned i;
     size_t n;
-    uint8_t temp[256];
+    if (!temp || capacity < 5u)
+        return FM1_PROJECT_INVALID;
     if (!little_endian() || !s || !session || !b || !live || !song || !valid || !w || !w->pattern ||
         !w->session || !valid(session, FM1_PROJECT_SESSION, ctx) ||
         !pattern_state_valid(song, b->used, b->active) ||
@@ -587,7 +594,7 @@ int fm1_project_source_init_version(fm1_project_source *s, const uint8_t *sessio
         if (s->length[i]) {
             /* Bank data can be valid yet use a different encoding. Compare
              * every byte while forming the envelope CRC before reusing it
-             * for the outer encoder's many 128-byte reads. */
+             * for the outer encoder's repeated reads. */
             int direct = i != b->active && s->length[i] == b->length[i];
             temp[0] = (uint8_t)i;
             put32(temp + 1, s->length[i]);
@@ -596,8 +603,8 @@ int fm1_project_source_init_version(fm1_project_source *s, const uint8_t *sessio
             c = fm1_crc_extend(c, temp, 5);
             for (pos = 0; pos < s->length[i];) {
                 uint32_t part = s->length[i] - pos;
-                if (part > sizeof temp)
-                    part = sizeof temp;
+                if (part > capacity)
+                    part = (uint32_t)capacity;
                 if (source_slice(w, pos, temp, part) != s->length[i])
                     return FM1_PROJECT_INVALID;
                 if (direct && memcmp(temp, b->arena + b->offset[i] + pos, part))

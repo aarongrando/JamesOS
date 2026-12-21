@@ -146,6 +146,33 @@ def selection():
     check(c.new == {3, 4, 5} and c.old == {3, 4, 10}, f'diff -U0 hunks: {c}')
 
 
+def ui_input_selection():
+    ui = 'firmware/src/instrument_ui.c'
+    widgets = 'firmware/src/instrument_widgets_params_b.c'
+    checks = {'run_midi_app_regression.py', 'run_midi_routes.py', 'run_arp.py'}
+    runners = checks | {'run_midi_lost_offs.py', 'run_screen_map.py', 'run_delay_time.py'}
+    deps = {r: ({ui, widgets}, set()) for r in runners}
+    deps['run_midi_routes.py'] = ({'firmware/src/instrument_midi_routes.h'}, set())
+    # No smoke set or unknown runners to conceal missing coverage.
+    original = sc.SMOKE
+    sc.SMOKE = []
+    try:
+        got, _ = sc.select([ui], runners, deps=deps, funcs={}, whole={ui})
+        check(got == checks | {'run_midi_lost_offs.py', 'run_screen_map.py'}, f'UI file groups: {got}')
+        got, _ = sc.select([widgets], runners, deps=deps, funcs={}, whole={widgets})
+        check(got == {'run_screen_map.py'}, f'widget drawing alone: {got}')
+        fn = find(ui, 'br_route_valid')[0]
+        funcs = {r: {'br_route_valid' if r == 'run_screen_map.py' else 'another_fn'} for r in runners}
+        if fn:
+            got, _ = sc.select([ui], runners, deps=deps, funcs=funcs, lines={ui: chg(new=[fn.start])},
+                               index=sc.Index({ui: (ROOT / ui).read_text()}), base=None)
+            check(checks <= got, f'UI handler with incomplete function coverage: {got}')
+        got, _ = sc.select([ui], runners, deps=deps, funcs=funcs, lines={ui: chg()})
+        check(not got, f'comment-only UI edit: {got}')
+    finally:
+        sc.SMOKE = original
+
+
 def trivial_hunks():
     old = 'int a;\n/* one\n * two\n */\nint f(void)\n{\n    return 1; // x\n}\n'
     def run(new, hunks):
@@ -208,6 +235,7 @@ def outside_identifiers():
 
 scanner()
 selection()
+ui_input_selection()
 trivial_hunks()
 same_name_and_causes()
 outside_identifiers()

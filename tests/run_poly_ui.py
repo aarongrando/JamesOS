@@ -7,6 +7,7 @@ The host DSP objects (build/host) must be built with the same product defines
 (PLAITS_CXXFLAGS/BRAIDS_CXXFLAGS for tools/build_braids_host.sh): FM-1
 -DBR_PRODUCT=BR_PRODUCT_ID_FM1 -DBR_CAP_POLY=1, SMK-37 -DBR_PRODUCT=BR_PRODUCT_ID_SMK37."""
 import argparse, subprocess
+from app_profile import app_flags
 import host_target
 from run_drive import FLAGS, ROOT
 
@@ -28,7 +29,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     # run_drive's FLAGS carry the suite's product defines (e.g. -DBR_CAP_POLY=0): replace them
     flags = [f for f in FLAGS if not f.startswith(('-DBR_PRODUCT=', '-DBR_CAP_POLY='))]
-    for test in ('test_poly_ui',):
+    flags = app_flags(flags, default='instrument')
+    for test in ('test_poly_ui', 'test_poly_project_usb'):
         binary = out / test
         subprocess.run(['c++', '-x', 'c', *flags, *PRODUCT[a.target], '-DFM1_DEVELOPMENT_DIAGNOSTICS=0',
                         f'tests/{test}.c', 'firmware/src/audio_fixed8_plan_unit.c', '-x', 'none',

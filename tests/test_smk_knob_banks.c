@@ -1,4 +1,4 @@
-/* SMK-37: K5..K8 are the page's knobs, K1..K4 the HOME main knobs of the selected track from every page;
+/* SMK-37: K5..K8 are the page's knobs. K1..K4 are the HOME main knobs except on KIT SHAPE;
  * SCALE steps through the LFOs and the patch pages; CHORD opens nothing; the RETRIG page's K7 / K8. */
 #define DINGHY_HOST 1
 #define DINGHY_SMK_PREVIEW 1
@@ -23,6 +23,52 @@ static br_control_t home_control(unsigned k)
 }
 static void show(unsigned page, unsigned screen) { br_ui.page = page; br_ui.screen[page] = screen; br_ui.message[0] = 0; tick(); }
 static int starts(const char *text, const char *prefix) { return !strncmp(text, prefix, strlen(prefix)); }
+
+static void kit_shape_knobs(void)
+{
+    const unsigned p = BR_DRUM_PART;
+    br_sound_t kit = br_part[p].sound;
+    for (unsigned track = 0; track < BR_PARTS; ++track) {
+        br_ui.part = track;
+        show(BR_PAGE_ROUTE, 4u);
+        assert(br_shape_page() && !fm1_in.buttons);
+        assert(!strcmp(br_oct_hint(), "K1-K4 SOUND   K5 LANE"));
+        br_sound_t synth = br_part[track].sound;
+        for (unsigned lane = 0; lane < BR_DRUM_LANES; ++lane) {
+            const uint32_t choice = br_drum_lane_choice(kit.drum_voice_mask, lane);
+            br_gate_select_lane((lane + 1u) % BR_DRUM_LANES);
+            for (unsigned n = 1u; n <= 4u; ++n) {
+                turn(ENC_HOME1 + lane, 1);
+                const uint32_t next = (choice + n) & 3u;
+                assert(br_shape_page() && br_ui.part == track && br_ui.lane == lane);
+                assert(br_part[p].sound.drum_voice_mask == br_drum_set_lane_choice(kit.drum_voice_mask, lane, next));
+                assert(!strcmp(br_ui.message, br_drum_voice_name[br_drum_lane_voice(lane, next)]));
+                assert(!strcmp(br_control(0).text, br_ui.message));
+                if (track != p) assert(!memcmp(&synth, (const void *)&br_part[track].sound, sizeof synth));
+            }
+            turn(ENC_HOME1 + lane, -1);
+            assert(br_drum_lane_choice(br_part[p].sound.drum_voice_mask, lane) == ((choice + 3u) & 3u));
+            turn(ENC_HOME1 + lane, 1);
+            assert(!memcmp(&kit, (const void *)&br_part[p].sound, sizeof kit));
+        }
+        /* A direct sound turn and a pitch edit arriving together target the same lane. */
+        br_gate_select_lane(0u);
+        host_encoder[ENC_HOME2] = 1;
+        turn(ENC_KNOB2, 1);
+        assert(br_ui.lane == 1u);
+        assert(br_drum_lane_shape(br_part[p].sound.drum_lane_tune, 1u) ==
+               br_drum_lane_shape(kit.drum_lane_tune, 1u) + 1);
+        turn(ENC_KNOB2, -1);
+        turn(ENC_HOME2, -1);
+        assert(!memcmp(&kit, (const void *)&br_part[p].sound, sizeof kit));
+    }
+    br_ui.part = 0u;
+    show(BR_PAGE_ROUTE, 3u);
+    int32_t before = home_control(0).value;
+    turn(ENC_HOME1, 1);
+    assert(br_gate_page() && home_control(0).value > before);
+    assert(!memcmp(&kit, (const void *)&br_part[p].sound, sizeof kit));
+}
 
 int main(void)
 {
@@ -150,6 +196,7 @@ int main(void)
     show(BR_PAGE_ROUTE, 3u);
     tap(BTN_EDIT);
     assert(br_gate_page() && !host_led_state[BTN_EDIT] && !host_led_state[BTN_LFO]);
+    kit_shape_knobs();
 
     /* RETRIG page: K8 selects the lane, K7 the lane's sound. */
     br_ui.part = BR_DRUM_PART; br_smk_retrig.opened = 1u;
@@ -163,7 +210,7 @@ int main(void)
     {
         uint32_t choice = br_drum_lane_choice(br_part[BR_DRUM_PART].sound.drum_voice_mask, 0u);
         turn(ENC_KNOB3, 1);
-        assert(br_drum_lane_choice(br_part[BR_DRUM_PART].sound.drum_voice_mask, 0u) == (choice + 1u) % 3u);
+        assert(br_drum_lane_choice(br_part[BR_DRUM_PART].sound.drum_voice_mask, 0u) == (choice + 1u) % 4u);
         assert(br_ui.lane == 0u);
         turn(ENC_KNOB3, -1);
         assert(br_drum_lane_choice(br_part[BR_DRUM_PART].sound.drum_voice_mask, 0u) == choice);

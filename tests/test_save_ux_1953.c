@@ -152,6 +152,9 @@ int main(void){
  { es_record preview; memset(es_directory,0,sizeof es_directory); es.mode=3; es.slot=0; br_recording=1u;
    es_scan_tick(); assert(fast_calls==1 && es_directory[0].state==5 && !es_slot_ready(0) && br_recording);
    assert(es_latest(0,&preview,0) && !strcmp(preview.name,"PREVIEW"));
+   br_playing=1;
+   assert(es_latest(0,&preview,0) && !strcmp(preview.name,"PREVIEW"));
+   br_playing=0;
    for(int i=1;i<5;i++)es_scan_tick();
    assert(fast_calls==5 && es_directory[4].state==6 && !es_slot_ready(4) && !es_latest(4,&preview,0));
    assert(!es_directory[5].state && !es_directory[6].state);
@@ -161,8 +164,16 @@ int main(void){
    assert(es.mode==3 && !loads && !saves && es_directory[11].state==2 && br_recording);
    for(int i=1;i<=6;i++)if(i!=3){es.mode=i;es_scan_tick();}
    assert(fast_calls==6);
-   es.mode=3; es.slot=9; br_playing=1; es_scan_tick(); br_playing=0;
+   es.mode=3; es.slot=9; br_playing=1; es_scan_tick();
    assert(fast_calls==6 && !es_directory[9].state);
+   assert(es_latest(9,&preview,0) && !strcmp(preview.name,"STOP TO SCAN"));
+   ready_state=0;
+   assert(es_latest(9,&preview,0) && !strcmp(preview.name,"LOCKED"));
+   ready_state=1;
+   assert(!es_latest(4,&preview,0));
+   assert(br_playing && br_recording);
+   br_playing=0;
+   assert(es_latest(9,&preview,0) && !strcmp(preview.name,"SCANNING"));
    fast_result=PFS_IO; es_scan_tick(); assert(es_directory[9].state==2 && br_recording);
    fast_result=FM1_PROJECT_ROLLBACK_FAILED; es_scan_tick();
    assert(es_project_fault && br_recording); es_project_fault=0;fast_result=PFS_OK;es.error[0]=0;

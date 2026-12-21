@@ -88,9 +88,38 @@ int main(void)
     br_buttons(1u<<BTN_LFO); HD_CHECK(br_ui.page==BR_PAGE_ROUTE && br_ui.screen[BR_PAGE_ROUTE]==1u,"SCALE enters patch 2");
     br_buttons(1u<<BTN_LFO); HD_CHECK(br_ui.page==BR_PAGE_LFO && br_ui.screen[BR_PAGE_LFO]==0u,"SCALE leaves patch 2 for LFO 1");
     br_smk_fader_bank_select(1u); HD_CHECK(br_gate_page(),"FADER BANK enters kit level");
+    br_draw();
+    uint16_t drum_badge[20][30];
+    for (unsigned y=0; y<20; ++y) memcpy(drum_badge[y], fb + (y+2)*240+6, sizeof drum_badge[y]);
+    br_smk_fader_bank_select(1u); HD_CHECK(br_shape_page(),"FADER BANK again enters kit shape");
+    br_draw();
+    unsigned changed=0;
+    for (unsigned y=0; y<20; ++y) changed += memcmp(drum_badge[y], fb + (y+2)*240+6, sizeof drum_badge[y]) != 0;
+    HD_CHECK(!changed && br_ui_accent==br_track_color(BR_DRUM_PART) && br_ui.part==0u,
+             "KIT SHAPE keeps the KIT LEVEL drum badge and colour without changing the selected synth");
+    br_smk_fader_bank_select(0u); HD_CHECK(br_ui.page==BR_PAGE_MIX,"FADER BANK returns to mixer");
+    br_smk_fader_bank_select(1u); HD_CHECK(br_gate_page(),"FADER BANK returns to kit level");
     br_buttons(1u<<BTN_EDIT); HD_CHECK(br_gate_page(),"CHORD leaves kit level alone");
 #else
     br_buttons(1u<<BTN_EDIT); HD_CHECK(br_gate_page(),"EDIT enters kit level");
+    br_buttons(1u<<BTN_EDIT); HD_CHECK(br_shape_page() && !br_gate_page() && !strcmp(br_header_title(),"KIT SHAPE"),"EDIT enters kit shape");
+    {   /* KIT SHAPE: the open lane's SOUND, PITCH, DECAY and TONE on the four knobs; the other lanes stay */
+        volatile br_sound_t *kit=&br_part[BR_DRUM_PART].sound;
+        uint32_t lane=2u, was, mask;
+        br_gate_select_lane(lane); was=br_drum_lane_choice(kit->drum_voice_mask,lane); mask=kit->drum_voice_mask;
+        br_control_turn(0,1); HD_CHECK(br_drum_lane_choice(kit->drum_voice_mask,lane)==((was+1u)&3u),"SOUND steps the lane's sound");
+        br_control_turn(0,-1); HD_CHECK(kit->drum_voice_mask==mask,"SOUND steps back");
+        br_control_turn(1,7); HD_CHECK(br_drum_lane_shape(kit->drum_lane_tune,lane)==7 && kit->drum_lane_tune==(7u<<16u),"PITCH is the open lane's alone");
+        br_control_turn(1,60); HD_CHECK(br_drum_lane_shape(kit->drum_lane_tune,lane)==24,"PITCH stops at +24");
+        br_control_turn(1,-99); HD_CHECK(br_drum_lane_shape(kit->drum_lane_tune,lane)==-24,"PITCH stops at -24");
+        br_control_turn(2,-9); HD_CHECK(br_drum_lane_shape(kit->drum_lane_decay,lane)==-5 && kit->drum_lane_decay==(0xfbu<<16u),"DECAY stops at -5");
+        br_control_turn(3,9); HD_CHECK(br_drum_lane_shape(kit->drum_lane_tone,lane)==5 && kit->drum_lane_tone==(5u<<16u),"TONE stops at +5");
+        { br_control_t c=br_control(1); char text[12]; br_control_text(1,&c,text);
+          HD_CHECK(!strcmp(c.label,"PITCH") && c.low==-24 && c.high==24 && c.value==-24 && !strcmp(text,"-24"),"PITCH tile reads the lane (%s)",text); }
+        br_gate_select_lane(0u);
+        { br_control_t c=br_control(1); HD_CHECK(!c.value,"another lane is neutral"); }
+        kit->drum_lane_tune=kit->drum_lane_decay=kit->drum_lane_tone=0u;
+    }
     br_buttons(1u<<BTN_EDIT); HD_CHECK(br_ui.screen[BR_PAGE_ROUTE]==0u,"EDIT enters patch 1");
     br_buttons(1u<<BTN_EDIT); HD_CHECK(br_ui.screen[BR_PAGE_ROUTE]==1u,"EDIT enters patch 2");
     br_buttons(1u<<BTN_EDIT); HD_CHECK(br_gate_page(),"EDIT cycles without MOD DEPTHS");

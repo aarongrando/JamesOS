@@ -185,10 +185,10 @@ static void pattern_cue_test(void)
     static uint16_t first[240u * 24u], second[240u * 24u];
     br_ui.page = BR_PAGE_PS; s->mode = FM1_SONG_MODE_PATTERN;
     fm1_ms = 0u; br_ui.message_until = fm1_ms; br_ui.redraw = 1u; settle(150);
-    CHECK(!strcmp(br_arr_hint(), "[PATTERN KEYS] QUEUE NEXT"));
+    CHECK(!strcmp(br_arr_hint(), BR_PRODUCT_SMK37 ? "[PADS 1-11] QUEUE NEXT" : "[PATTERN KEYS] QUEUE NEXT"));
     memcpy(first, fb + 216u * 240u, sizeof first); shot("pattern-cue-queue");
     fm1_ms = 4096u; br_ui.message_until = fm1_ms; br_ui.redraw = 1u; settle(150);
-    CHECK(!strcmp(br_arr_hint(), "HOLD [PATTERN KEYS] TO CHAIN"));
+    CHECK(!strcmp(br_arr_hint(), BR_PRODUCT_SMK37 ? "HOLD [PADS 1-11] TO CHAIN" : "HOLD [PATTERN KEYS] TO CHAIN"));
     memcpy(second, fb + 216u * 240u, sizeof second); shot("pattern-cue-chain");
     CHECK(memcmp(first, second, sizeof first));
     fm1_ms = 8192u; br_ui.message_until = fm1_ms; br_ui.redraw = 1u; settle(150);
@@ -198,6 +198,19 @@ static void pattern_cue_test(void)
     br_ui.message_until = fm1_ms; br_ui.redraw = 1u; settle(150);
     CHECK(!memcmp(first, fb + 216u * 240u, sizeof first));
 }
+#if BR_PRODUCT_SMK37
+/* Compare the full cell, including its margins, against the expected order and repeat label. */
+static void expect_chain_label(unsigned pad, const char *label)
+{
+    unsigned x = pad % 8u * 30u, y = 42u + pad / 8u * 48u;
+    CHECK(br_widget_text_width(label) <= 29);
+    for (const char *c = label; *c; ++c) CHECK(hd_text_index(*c, 1));
+    cv_begin(30, 14, BR_BACKGROUND);
+    br_arr_centre(14, 4, label, BR_GLOBAL_ACC);
+    for (unsigned i = 0; i < 14u * 30u; ++i)
+        CHECK(fb[(y + i / 30u) * 240u + x + i % 30u] == swap16(cv_px[i]));
+}
+#endif
 static unsigned playing_note(void)
 {
     return br_seq_note[0] >= 50u && br_seq_note[0] < 50u + FM1_PATTERN_COUNT ? br_seq_note[0] - 50u : 99u;
@@ -282,8 +295,9 @@ static void mode_transition_test(void)
 static void transition_case_select(unsigned i, unsigned passes)
 {
     br_ui.part = i == 0u ? 0u : BR_DRUM_PART;
-    br_ui.page = i <= 1u ? BR_PAGE_SEQ : i == 2u ? BR_PAGE_PATTERN : BR_PAGE_PS;
-    br_ui.screen[br_ui.page] = 0u;
+    br_ui.page = i <= 1u ? BR_PAGE_SEQ : i == 2u ? BR_PAGE_PATTERN :
+                 i <= 4u ? BR_PAGE_PS : i <= 6u ? BR_PAGE_ROUTE : BR_PAGE_MIX;
+    br_ui.screen[br_ui.page] = i == 5u ? 3u : i == 6u ? 4u : 0u;
     s->mode = i == 4u ? FM1_SONG_MODE_SONG : FM1_SONG_MODE_PATTERN;
     br_ui.message_until = fm1_ms; br_ui.redraw = 1u;
     while (passes--) br_app_tick();
@@ -303,8 +317,17 @@ static void transition_case_tests(void)
     fm1_arr_clear(s); CHECK(fm1_arr_insert(s, 0u, 2u, 8u) == FM1_ARR_OK);
     CHECK(fm1_arr_insert(s, 1u, 5u, 3u) == FM1_ARR_OK); br_arr.cursor = 1u;
     br_playing = 1u; br_step_pos[BR_DRUM_PART] = br_step_pos[0] = 9u;
-    for (unsigned target = 0; target < 5u; ++target)
-        for (unsigned source = 0; source < 5u; ++source)
+    /* Enter KIT SHAPE through KIT LEVEL with the arranger compiled in.
+     * Comparing two normal frames alone would accept the wrong renderer twice. */
+    transition_case_select(5u, 150u);
+    transition_case_select(6u, 150u);
+    CHECK(br_shape_page() && !strcmp(br_header_title(), "KIT SHAPE"));
+    shot("kit-shape");
+    memcpy(expected, fb, sizeof expected);
+    br_draw_kit_shape(1u);
+    CHECK(!memcmp(expected, fb, sizeof expected));
+    for (unsigned target = 0; target < 8u; ++target)
+        for (unsigned source = 0; source < 8u; ++source)
             for (unsigned k = 0; k < sizeof pauses / sizeof pauses[0]; ++k) {
                 lcd_fill(0, 0, 240, 240, BR_BACKGROUND);
                 br_draw_layout_old = 0xffffffffu;
@@ -403,11 +426,21 @@ int main(void)
         br_part[0].division = 0u; CHECK(br_chain_pattern_bars() == 4u);
         br_part[0].division = 1u;
         fm1_in.notes |= 1u << k; host_note_pressed |= 1u << k; tick();
-        key(1); key(1);
+        key(1);
+#if BR_PRODUCT_SMK37
+        settle(20); expect_chain_label(1, "2");
+#endif
+        key(1);
+#if BR_PRODUCT_SMK37
+        settle(20); expect_chain_label(1, "2X2");
+#endif
         CHECK(br_chain.gesture && br_chain.draft_count == 2u && br_chain.draft_repeats[1] == 2u);
         fm1_in.notes &= ~(1u << k); tick(); settle(20);
         CHECK(br_chain.count == 2u && br_chain.pattern[0] == 0u && br_chain.pattern[1] == 1u);
         quiet(); shot("pattern-chain");
+#if BR_PRODUCT_SMK37
+        expect_chain_label(0, "1"); expect_chain_label(1, "2X2");
+#endif
         play_start();
         n = run_bars(8u, heard, block);
         {
@@ -441,6 +474,18 @@ int main(void)
         fm1_in.notes &= ~(1u << k); tick(); settle(20);
         CHECK(br_chain.count == 2u && br_chain.pattern[0] == 0u && br_chain.pattern[1] == 1u);
         key(0); settle(20); CHECK(!br_chain.count);
+#if BR_PRODUCT_SMK37
+        expect_chain_label(0, ""); expect_chain_label(1, "");
+        /* Both rows, the widest possible labels and replacement without a forced repaint. */
+        fm1_in.notes |= 1u << k; host_note_pressed |= 1u << k; tick();
+        for (unsigned i = 1; i < FM1_PATTERN_COUNT; ++i) key(i);
+        for (unsigned i = 1; i < 99; ++i) { key(9); key(10); }
+        settle(20); expect_chain_label(7, "8"); expect_chain_label(8, "9");
+        expect_chain_label(9, "10X99"); expect_chain_label(10, "11X99");
+        fm1_in.notes &= ~(1u << k); tick(); shot("pattern-chain-full");
+        key(0); settle(20); CHECK(!br_chain.count);
+        for (unsigned i = 0; i < FM1_PATTERN_COUNT; ++i) expect_chain_label(i, "");
+#endif
     }
     button(BTN_SEQ); CHECK(view() == 0u);           /* SEQ does not change modes */
     quiet(); shot("perform-pattern");
@@ -455,7 +500,7 @@ int main(void)
     quiet(); shot("arr-empty");
     press(BTN_OCT_UP);
     CHECK(!strcmp(knob_text(0), "-") && !strcmp(knob_text(1), "4 BARS"));
-    CHECK(!strcmp(br_arr_hint(), "[PATTERN KEY] INSERT"));
+    CHECK(!strcmp(br_arr_hint(), BR_PRODUCT_SMK37 ? "[PAD 1-11] INSERT" : "[PATTERN KEY] INSERT"));
     CHECK(!strstr(br_arr_hint(), "OCT+"));
     raw_knob(1, 1); CHECK(!strcmp(knob_text(1), "5 BARS"));
     raw_knob(1, -1); release(BTN_OCT_UP);
@@ -467,14 +512,14 @@ int main(void)
     /* A block tap replaces its pattern; its length and neighboring blocks are unchanged. */
     knob(0, -2); CHECK(br_arr_at() == 1u && !br_arr_gap() && !strcmp(knob_text(0), "2/3"));
     { uint32_t when = fm1_ms;
-      fm1_ms = 0u; CHECK(!strcmp(br_arr_hint(), "[PATTERN KEY] CHANGE"));
+      fm1_ms = 0u; CHECK(!strcmp(br_arr_hint(), BR_PRODUCT_SMK37 ? "[PAD 1-11] CHANGE" : "[PATTERN KEY] CHANGE"));
       fm1_ms = 4096u; CHECK(!strcmp(br_arr_hint(), "[OCT-] + [REC] REMOVE"));
       fm1_ms = when; }
     key(4); CHECK(song("1:4 5:4 3:4") && br_arr_at() == 1u && !br_arr_gap());
     key(1); CHECK(song("1:4 2:4 3:4"));
     /* One detent selects the gap before block 2; a key inserts there. */
     raw_knob(0, -1); CHECK(br_arr_gap() && br_arr_at() == 1u && !strcmp(knob_text(0), "GAP 2"));
-    CHECK(!strcmp(br_arr_hint(), "[PATTERN KEY] INSERT"));
+    CHECK(!strcmp(br_arr_hint(), BR_PRODUCT_SMK37 ? "[PAD 1-11] INSERT" : "[PATTERN KEY] INSERT"));
     quiet(); shot("arr-gap-between");
     key(3); CHECK(song("1:4 4:4 2:4 3:4") && br_arr_at() == 2u && br_arr_gap());
     knob(0, 0); CHECK(!br_arr_gap() && br_arr_at() == 2u);

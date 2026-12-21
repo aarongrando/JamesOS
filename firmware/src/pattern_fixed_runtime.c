@@ -96,6 +96,7 @@ int fm1_fixed_runtime_set_write_version(fm1_fixed_runtime *r, unsigned version) 
     r->compact_writes = version == FM1_PROJECT_COMPACT_VERSION;
     return PFS_OK;
 }
+/* 1 captured, 0 denied, -1 invalid staging layout. */
 static int capture(fm1_fixed_runtime *r) {
     fm1_project_adapter *a = r->adapter;
     const fm1_project_adapter_ops *o = r->ops;
@@ -108,8 +109,20 @@ static int capture(fm1_fixed_runtime *r) {
     /* SAVE and the post-load working copy share the same format preference.
      * Never shorten a session that cannot be rebuilt from its active pattern. */
     unsigned version = compact_enabled(r) ? FM1_PROJECT_COMPACT_VERSION : FM1_PROJECT_ENVELOPE_VERSION;
-    rc = fm1_project_source_init_version(&a->source, a->session, &a->bank, a->live, &a->song,
-                                         o->validate, o->context, a->work, version);
+    /* The destination sector buffer is idle until the pair is opened. Borrow
+     * its payload area for the CRC pass, then discard it. Without this, each
+     * 256-byte slice encodes the same 4,256-byte pattern again. begin() has
+     * already excluded the adapter, runtime, park, ops and port. The bank and
+     * session are known only now, after export (including LOAD recapture). */
+    if (!fm1_fixed_stage_source_separate(&r->stage, a->sector, PPS_MAX_PAYLOAD) ||
+        fm1_mem_overlap(a->sector, PPS_MAX_PAYLOAD, a->session, FM1_PROJECT_SESSION) ||
+        fm1_mem_overlap(a->sector, PPS_MAX_PAYLOAD, a->previous, FM1_PROJECT_SESSION) ||
+        fm1_mem_overlap(a->sector, PPS_MAX_PAYLOAD, a->live, sizeof *a->live) ||
+        fm1_mem_overlap(a->sector, PPS_MAX_PAYLOAD, a->bank.arena, a->bank.capacity))
+        return -1;
+    rc = fm1_project_source_init_buffered(&a->source, a->session, &a->bank, a->live, &a->song,
+                                          o->validate, o->context, a->work, version, a->sector,
+                                          PPS_MAX_PAYLOAD);
     if (rc != FM1_PROJECT_OK)
         return 0;
     r->mode = 0;
@@ -243,7 +256,7 @@ static int begin(fm1_fixed_runtime *r, uint32_t slot, int mode, int working_writ
         !fm1_fixed_stage_source_separate(&r->stage, &r->pair, sizeof r->pair))
         goto error;
     if (mode == 0) {
-        if (!capture(r))
+        if ((x = capture(r)) != 1)
             goto denied;
     } else if (!o->export_bank(o->context, &r->old_bank, a->previous_live, &r->old_state))
         goto denied;
@@ -440,8 +453,9 @@ static int recapture(void *v, fm1_fixed_bridge_transaction *t) {
     fm1_fixed_runtime *r = v;
     if (!fence(r) || r->pinned.set_mode(r->pinned.ctx, r->token, 0) != 1)
         return -1;
-    if (!capture(r))
-        return faulted(r) ? -1 : 0;
+    int rc = capture(r);
+    if (rc != 1)
+        return faulted(r) ? -1 : rc;
     t->source = &r->adapter->source;
     t->write_pair = fm1_pair_bridge_write;
     t->write_ctx = &r->pair;

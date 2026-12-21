@@ -69,18 +69,18 @@ static const uint16_t rv2_ap_off[4] RV2_TABLE(rv2_ap_off) = {0, RV2_AP0_LEN, RV2
  * a quantum makes the new biased error just the low bits of the sum:
  * (acc + 8192) - (((acc + 8192) >> 14) << 14). Restore the signed error
  * once per line. The truncating tail still clears the error. */
-#define RV2_SHELF(i, error) \
+#define RV2_SHELF(i, error, shelf) \
     if (!end) { \
-        int32_t acc = ((RV2_LN(s, i, b) * r[i]) >> 1) - ((RV2_LN(s, i, a) * RV2_LN(s, i, s)) >> 1) + error; \
+        int32_t acc = ((RV2_LN(s, i, b) * r[i]) >> 1) - ((RV2_LN(s, i, a) * shelf) >> 1) + error; \
         int32_t q = acc >> 14; \
         error = acc & 16383; \
-        RV2_LN(s, i, s) += q; \
-        o[i] = RV2_LN(s, i, s) + ((RV2_LN(s, i, dd) * r[i] + 16384) >> 15); \
+        shelf += q; \
+        o[i] = shelf + ((RV2_LN(s, i, dd) * r[i] + 16384) >> 15); \
     } else { \
-        int32_t t = (RV2_LN(s, i, s) << 14) + ((RV2_LN(s, i, b) * r[i]) >> 1) - ((RV2_LN(s, i, a) * RV2_LN(s, i, s)) >> 1); \
-        RV2_LN(s, i, s) = (t + ((t >> 31) & 16383)) >> 14; \
+        int32_t t = (int32_t)((uint32_t)shelf << 14) + ((RV2_LN(s, i, b) * r[i]) >> 1) - ((RV2_LN(s, i, a) * shelf) >> 1); \
+        shelf = (t + ((t >> 31) & 16383)) >> 14; \
         RV2_LN(s, i, e) = 0; \
-        o[i] = RV2_LN(s, i, s) + RV2_TZ15(RV2_LN(s, i, dd) * r[i]); \
+        o[i] = shelf + RV2_TZ15(RV2_LN(s, i, dd) * r[i]); \
     }
 
 /* Run `frames` input frames (even, <= 2*RV2_SUB) at 44.1 kHz. Sets s->loud
@@ -95,7 +95,7 @@ static RV2_RAM void rv2_core_run(rv2_state_t *s, const int32_t *in, int32_t *out
     const int32_t gain = s->gout_q10;
     int32_t hp_error = s->hp_e + 16384;   /* carry the rounding bias in the Q15 residue */
 #if RV2_LOUD_MAX
-    uint32_t lmax = 0u;   /* largest (w + 1) written; loud bit 0 = any line write beyond 1 LSB, tested once after the loop */
+    uint32_t lmax = 0u;   /* values above 2 mark a write beyond 1 LSB (loud bit 0) */
 #endif
     /* The two 2:1 filters have short histories. Keep each in registers
      * across the whole plan. Even left slots first hold decimated input.
@@ -104,26 +104,32 @@ static RV2_RAM void rv2_core_run(rv2_state_t *s, const int32_t *in, int32_t *out
     {
         int32_t h[11];
         for (unsigned k = 0; k < 11; ++k) h[k] = s->dec_h[k];
-        for (unsigned f = 0; f < frames / 2u; ++f) {
-            int32_t x0 = in[2u * f], x1 = in[2u * f + 1u];
+        int32_t *dec = out_l;
+        for (unsigned remaining = frames / 2u; remaining; --remaining, in += 2, dec += 2) {
+            int32_t x0 = in[0], x1 = in[1];
             x0 = x0 > 250000 ? 250000 : x0 < -250000 ? -250000 : x0;
             x1 = x1 > 250000 ? 250000 : x1 < -250000 ? -250000 : x1;
             for (int i = 10; i >= 2; --i) h[i] = h[i - 2];
             h[1] = x0; h[0] = x1;
             /* 11-tap half-band. |h| <= 250,000 keeps the sum below 2^28. */
-            out_l[2u * f] = (256 * h[5] + 150 * (h[4] + h[6]) - 25 * (h[2] + h[8]) +
-                             3 * (h[0] + h[10]) + 256) >> 9;
+            dec[0] = (256 * h[5] + 150 * (h[4] + h[6]) - 25 * (h[2] + h[8]) +
+                      3 * (h[0] + h[10]) + 256) >> 9;
         }
         for (unsigned k = 0; k < 11; ++k) s->dec_h[k] = h[k];
     }
-    /* Read eight samples of one line at a time so the fractional delay and
+    /* Read up to sixteen samples of one line at a time so the fractional delay and
      * shelf state can stay in registers. Each tap predates the first write:
      * rv2_design starts at >= 40 samples, modulation takes at most 20 and
      * rv2_plan rounds its 32 increments down by less than 32 Q16 units in
      * total. Even the nearer allpass tap is at least 19 samples back.
      * Thus w can advance without wrapping during reads (w - N < blen).
      * Only the writes advance wpos. Each recurrence keeps its sample order. */
+#if defined(BR_PRODUCT) && defined(BR_PRODUCT_ID_SMK37) && BR_PRODUCT == BR_PRODUCT_ID_SMK37
+    /* The keyboard has a smaller remaining RAM code budget. */
     enum { RV2_TILE = 8 };
+#else
+    enum { RV2_TILE = 16 };
+#endif
     struct { int32_t r[8], o[8]; } tile[RV2_TILE];
 
     for (unsigned base = 0; base < frames / 2u; base += RV2_TILE) {
@@ -134,16 +140,20 @@ static RV2_RAM void rv2_core_run(rv2_state_t *s, const int32_t *in, int32_t *out
          * D = N + 0.5 + frac, eta = (0.5 - frac)/2 (Q15, |eta| <= 1/4),
          * y = eta (x[n-N] - y[-1]) + x[n-N-1]; unit magnitude at all eta. */
         for (i = 0; i < 8; ++i) {
+            /* Only this line consumes its allpass and shelf history during
+             * the tile. Carry both locally across samples, including wraps,
+             * and commit the final values before the next tile. */
             const int16_t *buf = RV2_BUF(s, mem, i);
             int32_t blen = RV2_BLEN(s, i), w = RV2_LN(s, i, wpos), dq = RV2_LN(s, i, d);
 #if RV2_FUSE_SHELF
-            int32_t error = RV2_LN(s, i, e) + 8192;
+            int32_t error = RV2_LN(s, i, e) + 8192, shelf = RV2_LN(s, i, s);
 #endif
+            int32_t yap = RV2_LN(s, i, yap);
             int32_t inc = RV2_LN(s, i, inc);
             int32_t phase = dq - 32768;
 #if !RV2_INT_READS
             /* The delay ramp is linear. If the integer tap stays put through
-             * the next eight steps and neither tap wraps, the older sample is
+             * the next tile and neither tap wraps, the older sample is
              * the newer sample from the previous iteration. The full tile
              * check is conservative for a partial group. */
             int32_t whole = phase >> 16;
@@ -161,12 +171,12 @@ static RV2_RAM void rv2_core_run(rv2_state_t *s, const int32_t *in, int32_t *out
 #endif
                     int32_t next = 4 * buf[start + t];
                     int32_t eta = fraction >> 2;
-                    int32_t y = ((eta * (next - RV2_LN(s, i, yap)) + 16384) >> 15) + old;
-                    RV2_LN(s, i, yap) = r[i] = y;
+                    int32_t y = ((eta * (next - yap) + 16384) >> 15) + old;
+                    yap = r[i] = y;
                     old = next;
                     fraction -= inc;
 #if RV2_FUSE_SHELF
-                    RV2_SHELF(i, error)
+                    RV2_SHELF(i, error, shelf)
 #endif
                 }
                 dq += inc * (int32_t)count;
@@ -191,20 +201,22 @@ static RV2_RAM void rv2_core_run(rv2_state_t *s, const int32_t *in, int32_t *out
                         if (i0 < 0) i0 += blen;
                         i1 = i0 - 1; if (i1 < 0) i1 += blen;
                         /* eta < 2^13, (4 buf - y) < 2^18 */
-                        y = ((eta * (4 * buf[i0] - RV2_LN(s, i, yap)) + 16384) >> 15) + 4 * buf[i1];
-                        RV2_LN(s, i, yap) = y;
+                        y = ((eta * (4 * buf[i0] - yap) + 16384) >> 15) + 4 * buf[i1];
+                        yap = y;
                         r[i] = y;
                     }
                     phase += inc;
 #if RV2_FUSE_SHELF
-                    RV2_SHELF(i, error)
+                    RV2_SHELF(i, error, shelf)
 #endif
                 }
                 dq = phase + 32768;
             }
 #if RV2_FUSE_SHELF
+            RV2_LN(s, i, s) = shelf;
             if (!end) RV2_LN(s, i, e) = error - 8192;
 #endif
+            RV2_LN(s, i, yap) = yap;
             RV2_LN(s, i, d) = dq;
         }
         for (unsigned j = 0; j < count; ++j) {
@@ -381,6 +393,32 @@ static RV2_RAM void rv2_core_run(rv2_state_t *s, const int32_t *in, int32_t *out
         for (i = 0; i < 8; ++i) {
             int32_t w, p = RV2_LN(s, i, wpos), length = RV2_BLEN(s, i);
             int32_t error = RV2_LN(s, i, es) + 2;   /* same bias trick, now Q2 */
+#if RV2_LOUD_MAX && !defined(RV2_HOST_DIAG)
+            /* All reads are complete and this job owns each ring. For a
+             * contiguous run, write the linear result and check its peak
+             * once, before narrowing can hide an overload. If the knee
+             * was crossed, replay from the original residue below. The
+             * slow path overwrites the entire run before any tap sees it. */
+            if (RV2_TILE == 16 && !end && (uint32_t)p + count < (uint32_t)length) {
+                int32_t e = error;
+                uint32_t peak = 0;
+                int16_t *dst = RV2_BUF(s, mem, i) + p;
+                for (unsigned j = 0; j < count; ++j) {
+                    int32_t t = tile[j].o[i] + e;
+                    e = t & 3;
+                    int32_t value = t >> 2;
+                    dst[j] = (int16_t)value;
+                    uint32_t a = (uint32_t)(value < 0 ? -value : value);
+                    peak = peak > a ? peak : a;
+                }
+                if (__builtin_expect(peak <= RV2_KNEE, 1)) {
+                    if (peak > 1) lmax = 3u;
+                    RV2_LN(s, i, es) = e - 2;
+                    RV2_LN(s, i, wpos) = (uint16_t)(p + count);
+                    continue;
+                }
+            }
+#endif
             for (unsigned j = 0; j < count; ++j) {
                 const int32_t *v = tile[j].o;
                 if (!end) { int32_t t = v[i] + error; w = t >> 2; error = t & 3; }
@@ -415,17 +453,17 @@ static RV2_RAM void rv2_core_run(rv2_state_t *s, const int32_t *in, int32_t *out
         int32_t *u = ch ? s->up_r : s->up_l;
         int32_t a[6];
         for (int k = 0; k < 6; ++k) a[k] = u[k];
-        for (unsigned f = 0; f + 1u < frames; f += 2u) {
+        for (unsigned remaining = frames / 2u; remaining; --remaining, out += 2) {
             int32_t m;
             for (int k = 5; k >= 1; --k) a[k] = a[k - 1];
-            a[0] = out[f];
+            a[0] = out[0];
 #if RV2_UPSAMPLE_TAPS == 4
             m = (9 * (a[2] + a[3]) - (a[1] + a[4]) + 8) >> 4;
 #else
             m = (150 * (a[2] + a[3]) - 25 * (a[1] + a[4]) + 3 * (a[0] + a[5]) + 128) >> 8;
 #endif
-            out[f] = m > RV2_OUT_MAX ? RV2_OUT_MAX : m < -RV2_OUT_MAX ? -RV2_OUT_MAX : m;
-            out[f + 1u] = a[2] > RV2_OUT_MAX ? RV2_OUT_MAX : a[2] < -RV2_OUT_MAX ? -RV2_OUT_MAX : a[2];
+            out[0] = m > RV2_OUT_MAX ? RV2_OUT_MAX : m < -RV2_OUT_MAX ? -RV2_OUT_MAX : m;
+            out[1] = a[2] > RV2_OUT_MAX ? RV2_OUT_MAX : a[2] < -RV2_OUT_MAX ? -RV2_OUT_MAX : a[2];
         }
         for (int k = 0; k < 6; ++k) u[k] = a[k];
     }

@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the live track/master filter with the frozen per-sample reference, sample for sample and
-state for state, on the host; never access hardware. Builds the test for the three output rates
-(44.1 kHz, 32 kHz, 48 kHz) because the slew and the coefficient tables differ."""
+"""Exercise the current transition and replay the original fade against the frozen scalar reference."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -11,8 +9,9 @@ BASE = ['-std=c11', '-O2', '-fwrapv', '-Wall', '-Wno-unused-function', '-Ifirmwa
 # One rate: the instrument runs at 44.1 kHz and the firmware has no other (29 Nov 2026).
 RATES = {
     '44k': [],
+    '44k-original': ['-DBR_TEST_ORIGINAL_FILTER_FADE'],
     '44k-fb-mode-1 (tolerance)': ['-DBR_FILTER_FB_MODE=1'],
-    '44k-cube-split': ['-DBR_FILTER_CUBE_SPLIT=1'],
+    '44k-cube-split': ['-DBR_FILTER_CUBE_SPLIT=1', '-DBR_TEST_ORIGINAL_FILTER_FADE'],
 }
 
 def main():

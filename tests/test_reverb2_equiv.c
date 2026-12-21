@@ -172,8 +172,8 @@ static void short_delay_wrap(void)
  * ramps crossing the integer tap at a tile edge, and partial final tiles. */
 static void tap_boundaries(void)
 {
-    static const int32_t starts[8] = {0, 1, 2, -1, -7, -8, -9, 90};
-    static const int32_t frac[] = {0, 1, 7, 8, 32768, 65527, 65528, 65534, 65535};
+    static const int32_t starts[][8] = {{0, 1, 2, -1, -7, -8, -9, 90}, {0, 1, 2, -1, -15, -16, -17, 90}};
+    static const int32_t frac[] = {0, 1, 7, 8, 15, 16, 17, 32768, 65519, 65520, 65521, 65527, 65528, 65534, 65535};
     static const int32_t slope[] = {-2048, -1, 0, 1, 2048};
     uint32_t ph[3] = {0};
     init_pair();
@@ -182,12 +182,12 @@ static void tap_boundaries(void)
     for (unsigned j = 0; j < RV2_POOL16_LEN; ++j) P.pa16[j] = P.pb16[j] = (int16_t)rnd();
     for (unsigned f = 0; f < sizeof frac / sizeof frac[0]; ++f)
         for (unsigned m = 0; m < sizeof slope / sizeof slope[0]; ++m)
-            for (unsigned n = 2; n <= 16; n += 2) {
+            for (unsigned n = 2; n <= 34; n += 2) {
                 int32_t d = (90 << 16) + 32768 + frac[f];
                 int32_t target = d + RV2_SUB * slope[m];
                 for (unsigned i = 0; i < RV2_LINES; ++i) {
                     P.a.ln[i].d = P.b.ln[i].d = d;
-                    P.a.ln[i].wpos = P.b.ln[i].wpos = (uint16_t)(90 + starts[i]);
+                    P.a.ln[i].wpos = P.b.ln[i].wpos = (uint16_t)(90 + starts[n > 16][i]);
                     P.a.target[i] = P.b.target[i] = P.a.base[i] = P.b.base[i] = target;
                 }
                 run_block(n, 1, ph);

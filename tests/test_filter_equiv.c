@@ -1,4 +1,4 @@
-/* The live track/master filter (firmware/src/instrument_filter.c) must stay bit-for-bit identical to the
+/* With the original transition, the track/master filter (firmware/src/instrument_filter.c) must stay bit-for-bit identical to the
  * per-sample implementation it replaced, which is kept frozen in tests/filter_ref_impl.h as ref_filter_*.
  * Every comparison is sample for sample and state for state (all fields of the filter struct), over:
  *  - every control 0..127 x several resonances x key-track settings, through the per-sample entry points;
@@ -13,6 +13,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#ifdef BR_TEST_ORIGINAL_FILTER_FADE
+/* Preserve the historical comparison without changing the frozen reference. */
+static int32_t br_filter_slew(int32_t current, int32_t target)
+{
+    int32_t d = target - current;
+    return current + (d / 8 ? d / 8 : (d > 0) - (d < 0));
+}
+static uint32_t br_filter_wet(uint32_t q) { return q; }
+#define br_filter_lp_seed(prior, resonance) (prior)
+#define br_filter_hp_seed(prior, control) (prior)
+#endif
 #include "../firmware/src/instrument_filter.c"
 #include "filter_ref_impl.h"
 
@@ -437,6 +448,53 @@ static void test_tolerance(void)
     printf("tolerance mode: worst rms error %.1f dB, worst peak error %d LSB\n", worst_db, worst_max);
 }
 #ifdef BR_FILTER_HAS_BLOCK
+/* Hold the coefficient tick for the entire run. Exercise both sides of
+ * the signed high-word multiply boundary with a larger post gain. */
+static void test_ladder_high_word(void)
+{
+    static const int32_t in[] = {-262145, 0, 262145, 1, -1, 30001, -7001, -32768, 0, 0, 17, -17};
+    static const int32_t gains[] = {
+        1, (1 << 29) - 1, 1 << 29, (1 << 29) + 1, 731234567, 904596288, (1 << 30) - 1
+    };
+    for (unsigned j = 0; j < sizeof gains / sizeof gains[0]; ++j) {
+        /* At initialization the post gain can still be zero before
+         * the first tick. Also exercise each side of its own midpoint. */
+        const int32_t post[] = {
+            (int32_t)(((uint64_t)gains[j] << 31) / ((1u << 30) + gains[j])),
+            0, (1 << 29) - 1, 1 << 29, (1 << 30) - 1
+        };
+        for (unsigned k = 0; k < sizeof post / sizeof post[0]; ++k) {
+            for (unsigned res = 0; res <= 127; ++res) {
+                br_filter_t a, b;
+                br_filter_init(&a);
+                a.mix = 32767;
+                a.ladder_tick = 16;
+                a.ladder_g = gains[j];
+                a.post_g = post[k];
+                /* Include non-integral products of both signs on the first sample. */
+                a.ladder_s[0] = res & 1 ? -17321 : 17321;
+                a.ladder_s[1] = -3793;
+                a.ladder_s[2] = 989023;
+                a.ladder_s[3] = -271;
+                a.extra_s[0] = -17021;
+                a.extra_s[1] = 45289;
+                a.ladder_res = 255;
+                br_filter_ladder_coeffs(&a, res);
+                b = a;
+                int32_t out[sizeof in / sizeof in[0]];
+                memcpy(out, in, sizeof in);
+                br_filter_block(&a, out, sizeof in / sizeof in[0], 48, res);
+                for (unsigned i = 0; i < sizeof in / sizeof in[0]; ++i) {
+                    ++g_checked;
+                    if (br_filter_process_controls(&b, in[i], 48, res, 0, 60) != out[i])
+                        fail("high-word ladder output differs", "cutoff boundary", g_checked);
+                }
+                if (memcmp(&a, &b, sizeof a)) fail("high-word ladder state differs", "cutoff boundary", g_checked);
+            }
+        }
+    }
+}
+
 static void test_block_vs_live(uint64_t samples)
 {
     br_filter_t a, b; gen_t g; uint64_t done = 0; int32_t in[300], out[300];
@@ -456,9 +514,57 @@ static void test_block_vs_live(uint64_t samples)
 }
 #endif
 
+#ifndef BR_TEST_ORIGINAL_FILTER_FADE
+/* Compare steady states against the unchanged scalar reference, independently
+ * of how much dry signal each path mixes in during the first samples. */
+static void test_open_crossing(void)
+{
+    for (uint32_t q = 0; q < 32768u; q += 512u) {
+        double t = q / 32768.0, want = 32768.0 * (t < 0.5 ? 2.0*t*t : 1.0 - 2.0*(1.0-t)*(1.0-t));
+        if (fabs((double)br_filter_wet(q) - want) > 1.0) fail("curve", "fade", q);
+    }
+    if (br_filter_wet(32767u) != 32767u) fail("full mix", "fade", 0);
+    if (br_filter_lp_seed(-5000, 0) != -5000 ||
+        br_filter_lp_seed(0, 120) || br_filter_lp_seed(5000, 120) >= 4000 ||
+        br_filter_hp_seed(5000, 68) || br_filter_hp_seed(5000, 69) != 5000)
+        fail("unexpected restart sample", "fade", 0);
+    for (uint32_t c = 0; c < 128; ++c) {
+        br_filter_t a; ref_filter_t b;
+        init_pair(&a, &b);
+        for (uint32_t i = 0; i < 512; ++i) {
+            int32_t x = (int32_t)rnd_n(32768) - 16384;
+            int32_t live = br_filter_run(&a, x, c, 10u, 0);
+            int32_t ref = ref_filter_run(&b, x, c, 10u);
+            if (i >= 74u && live != ref) fail("settled output", "fade", c);
+        }
+        same_state(&a, &b, "settled");
+        for (uint32_t i = 0; i < 64; ++i) {
+            int32_t dry = br_filter_run(&a, 5000, 63u, 10u, 0);
+            if (i == 63 && (a.mix || dry != 5000)) fail("dry deadline", "fade", c);
+        }
+        if (c) continue;
+        /* Hold a flat input at a nonzero phase. On the old first sample the
+         * HP restart changed the output by about 625 counts. */
+        for (uint32_t i = 0; i < 96; ++i) br_filter_run(&a, 5000, 64u, 10u, 0);
+        int32_t last = 5000;
+        for (uint32_t i = 0; i < 128; ++i) {
+            int32_t y = br_filter_run(&a, 5000, i < 64 ? 65u : 64u, 10u, 0);
+            /* At full wet the underlying HP continues settling toward zero. */
+            int32_t limit = (i == 0 || i == 127) ? 6 : 80;
+            if (abs(y - last) > limit) fail("abrupt high-pass transition", "fade", i);
+            last = y;
+        }
+        if (last != 5000 || a.mix || a.low != last) fail("did not return to dry", "fade", c);
+    }
+}
+#endif
+
 int main(int argc, char **argv)
 {
     uint64_t scale = argc > 1 ? (uint64_t)atoll(argv[1]) : 1u;
+#ifdef BR_FILTER_HAS_BLOCK
+    test_ladder_high_word();
+#endif
     if (BR_FILTER_FB_MODE) {
         test_tolerance();
 #ifdef BR_FILTER_HAS_BLOCK
@@ -467,6 +573,13 @@ int main(int argc, char **argv)
         printf("filter equivalence (tolerance mode, BR_FILTER_FB_MODE=%d): %llu samples within tolerance, block == live per-sample\n", BR_FILTER_FB_MODE, (unsigned long long)g_checked);
         return 0;
     }
+#ifndef BR_TEST_ORIGINAL_FILTER_FADE
+    test_open_crossing();
+    test_block_vs_live(5000000u * scale);
+    printf("filter fade: steady reference, OPEN crossings and %llu block samples passed\n",
+           (unsigned long long)g_checked);
+    return 0;
+#endif
     test_every_control();
     test_random_per_sample(1500000u * scale);
 #ifdef BR_FILTER_HAS_BLOCK

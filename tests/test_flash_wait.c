@@ -18,6 +18,7 @@
 #include <string.h>
 
 #define FL_HOST_MODEL 1
+#define FL_APP_UNIT_ID 1
 #define RAMFN __attribute__((noinline))
 #define US(x) ((uint64_t)(x) * 24u)
 #define MS(x) ((uint64_t)(x) * 24000u)
@@ -54,6 +55,7 @@ static uint32_t fn, rxi;
 static uint64_t busy_until, erase_ticks = MS(18), prog_ticks = US(700);
 static int hard_erase_at, erases, progs, part_resets, enters;
 static uint32_t jedec_id = 0xB36014u;
+static unsigned id_timeout_at, id_octet;
 typedef struct { uint8_t b[4]; uint32_t n; int busy; uint64_t t; } frame_t;
 static frame_t trace[4096];
 static uint32_t ntrace;
@@ -82,6 +84,10 @@ static void frame_end(void)
     if (cmd != 0x66 && cmd != 0x99) rst_en = 0;
     switch (cmd) {
     case 0x05: case 0x35: case 0x9F: case 0x0B: break;
+    case 0x4B:
+        if (id_timeout_at) break;
+        assert(fn==5 && !fr[1] && !fr[2] && !fr[3] && !fr[4] && rxi==16);
+        break;
     case 0x06: wel = 1; break;
     case 0x20:
         if (fn != 4 || !wel) trap("bad erase");
@@ -124,13 +130,14 @@ static void fl_cs(int high)
         cs_high = 1; frame_end();
     }
 }
-static void fl_tx(uint8_t b)
+static int fl_tx(uint8_t b)
 {
     if (cs_high) trap("tx without chip select");
     if (fn < sizeof fr) fr[fn] = b;
     fn++; now += 8u;
+    return id_timeout_at && ++id_octet == id_timeout_at ? -1 : 0;
 }
-static uint8_t fl_rx(void)
+static uint8_t read_octet(void)
 {
     uint32_t a;
     if (cs_high) trap("rx without chip select");
@@ -139,12 +146,20 @@ static uint8_t fl_rx(void)
     case 0x05: return (uint8_t)((busy() ? 1u : 0u) | (wel ? 2u : 0u));
     case 0x35: return 0;
     case 0x9F: return (uint8_t)(jedec_id >> (16u - 8u * (rxi++ % 3u)));
+    case 0x4B:
+        assert(fn==5 && rxi<16);
+        return (uint8_t)(rxi++*17u);
     case 0x0B:
         if (busy()) trap("data read while busy");
         a = ((uint32_t)fr[1] << 16 | (uint32_t)fr[2] << 8 | fr[3]) + rxi++;
         return mem[a & 0xFFFFFu];
     default: trap("rx in unknown command"); return 0;
     }
+}
+static int fl_rx_checked(uint8_t *v)
+{
+    *v = read_octet();
+    return id_timeout_at && ++id_octet == id_timeout_at ? -1 : 0;
 }
 static int fl_enter(fl_saved_t *s)
 {
@@ -312,7 +327,30 @@ static void units(uint32_t base_addr)
     assert(fl_erase4k_ram(0x1000u, &took) == -1 && fl_erase4k_ram((A0 + 1u), &took) == -1);
     assert(fl_prog_ram((A0 + 0x1000u), mem, 0, &took) == -1 && fl_prog_ram((A0 + 0x10F0u), mem, 32, &took) == -1);
     /* the JEDEC ID is kept for the diagnostic */
-    jedec_id = 0xB36014u; assert(fl_jedec_ram() == 0xB36014u && fl_stats.jedec == 0xB36014u && xip);
+    { const uint32_t ids[]={0x856014u,0xEB6014u,0xFFFFFFu,0xB36014u};
+      for(unsigned k=0;k<4;k++){
+        unsigned before=ntrace;
+        memset(fl_unit_id,0x99,sizeof fl_unit_id);
+        jedec_id=ids[k];
+        assert(fl_jedec_ram()==ids[k] && fl_stats.jedec==ids[k] && xip && cs_high);
+        int serial=fl_jedec_known(ids[k]) && (k==0 || k==3);
+        assert(ntrace==before+1u+serial && trace[before].b[0]==0x9F);
+        if(serial)assert(trace[before+1].b[0]==0x4B);
+        for(unsigned j=0;j<16;j++)assert(fl_unit_id[j]==(serial?17*j:0));
+      }
+    }
+    /* One injected timeout at each byte on the wire. A good JEDEC result
+     * survives failure of the optional serial transaction. */
+    jedec_id=0x856014u;
+    for (id_timeout_at=1;id_timeout_at<=25;++id_timeout_at) {
+        memset(fl_unit_id,0x99,sizeof fl_unit_id);
+        id_octet=0;
+        uint32_t expected=id_timeout_at<=4u?0u:jedec_id;
+        assert(fl_jedec_ram()==expected && fl_stats.jedec==expected);
+        assert(xip && cs_high && id_octet==id_timeout_at);
+        for(unsigned j=0;j<16;++j)assert(fl_unit_id[j]==0);
+    }
+    id_timeout_at=0;
     /* fl_erase4k / fl_write: FL_LATE is success (0), FL_EHARD fails, watchdog fed per erase */
     {
         uint8_t src[600];

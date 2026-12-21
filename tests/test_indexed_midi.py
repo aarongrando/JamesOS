@@ -26,6 +26,16 @@ names = backend.input_names()
 assert names == ['FM-1 [index 0]', 'FM-1 [index 1]']
 assert backend.output_names() == names
 assert fm.pair_output(names[1], backend.output_names()) == names[1]
+for suffix in ([' [index 0]', ' [index 1]'], [' 0', ' 1'], [' 22:0', ' 23:1']):
+    inputs = ['FM-1 JamesOS' + suffix[0], 'FM-1' + suffix[1]]
+    assert fm.port_matches('FM-1', inputs) == ([inputs[1]], [inputs[0]])
+    outputs = ['FM-1' + suffix[0], 'FM-1 JamesOS' + suffix[1]]
+    assert fm.pair_output(inputs[1], outputs, inputs) == outputs[0]
+shifted = ['Interface [index 0]', 'FM-1 [index 1]', 'FM-1 [index 2]']
+for i in range(2):
+    assert fm.pair_output(shifted[i+1], names, shifted) == names[i]
+    assert fm.pair_output(shifted[i+1], names[:1], shifted) is None
+assert fm.pair_output('FM-1', ['Other Synth']) is None
 link = backend.open(names[1], names[1])
 assert link.inp.index == link.out.index == 1
 assert link.send(b'\xf0\x01\xf7') and link.out.message == [0xf0, 1, 0xf7]

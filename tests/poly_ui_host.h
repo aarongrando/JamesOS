@@ -27,6 +27,7 @@ static void fm1_uac_diagnostic_snapshot(uint32_t out[19]) { memset(out, 0, 76u);
 #undef main
 #endif
 #include "../firmware/src/instrument_audio_unit.c"
+#include "app_profile.h"
 #if !BR_POLY_UI
 #error "poly_ui_host.h needs a polyphony build (BR_CAP_POLY=1) so that BR_POLY_UI is on"
 #endif

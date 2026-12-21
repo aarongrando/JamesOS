@@ -103,7 +103,8 @@ def main():
         planner=d/'planner.o'; binary=d/'audit'
         subprocess.run(['cc',*flags,'-c',str(d/'firmware/src/audio_fixed8_plan_unit.c'),'-o',str(planner)],cwd=ROOT,check=True)
         subprocess.run(['c++','-x','c',*flags,str(d/'tests/test_font_fit.c'),'-x','none',str(planner),*map(str,objects),'-o',str(binary)],cwd=ROOT,check=True)
-        result=subprocess.run([str(binary)],cwd=ROOT,capture_output=True,text=True,check=True)
+        # Let the suite see sanitizer reports even when the audit aborts.
+        result=subprocess.run([str(binary)],cwd=ROOT,stdout=subprocess.PIPE,text=True,check=True)
         print(result.stdout,end='')
         if args.strict and ('CLIPPED ' in result.stdout or 'COLLISION ' in result.stdout): return 1
     return 0

@@ -64,6 +64,10 @@ int main(void)
     }
     assert(!strcmp(br_bank[0].name, "LADDER SEQ") && !strcmp(br_bank[127].name, "ENDLS LITE"));
     assert(!strcmp(br_bank_category(31u), "FAVORITES") && !strcmp(br_bank_category(32u), "BASS"));
+    { char count[16];
+      br_sel_count_text(count, 0u, 127u); assert(!strcmp(count, "128/128"));
+      br_sel_count_text(count, BR_DRUM_PART, 0u); assert(!strcmp(count, "1/9"));
+      br_sel_count_text(count, BR_DRUM_PART, 8u); assert(!strcmp(count, "9/9")); }
     assert(br_sel_wrap(0u, -1) == 127u && br_sel_wrap(127u, 1) == 0u && br_sel_wrap(5u, 200) == (5u + 200u) % 128u);
     { char line[16]; br_ui.part = 0u; br_sel_row_text(line, 99u); assert(!strncmp(line, "100 ", 4));
       br_sel_row_text(line, 127u); assert(!strncmp(line, "128 ", 4)); }
@@ -326,23 +330,28 @@ int main(void)
             for (uint32_t j = 0; j < k; ++j) assert(hashes[k] != hashes[j]);
         }
     }
-    /* Both replacement kits must sound on each of the four drum lanes. */
+    /* Play all lanes of every current kit, including 80S KIT and 90S KIT.
+     * app_audio mixes over its input, so give it a fresh block as on device. */
     {
         const uint8_t notes[] = {36u, 38u, 46u, 49u};
-        for (uint32_t kit = 6u; kit <= 9u; kit += 3u) {
-            for (uint32_t lane = 0u; lane < 4u; ++lane) {
+        _Static_assert(sizeof notes / sizeof notes[0] == BR_DRUM_LANES, "one note per lane");
+        for (uint32_t kit = 0u; kit < BR_KIT_BANK_COUNT; ++kit) {
+            for (uint32_t lane = 0u; lane < BR_DRUM_LANES; ++lane) {
                 int32_t audio[BR_BLOCK * 2u]; uint32_t nonzero = 0u;
                 setup(); br_ui.part = BR_DRUM_PART;
                 br_kit_bank_apply(&br_kit_bank[kit], &br_part[BR_DRUM_PART].sound);
                 br_part[BR_DRUM_PART].revision += 2u;
+                assert(br_drum_lane(notes[lane]) == lane);
                 br_engine_note_on(BR_DRUM_PART, notes[lane], 100u);
                 for (uint32_t b = 0; b < 24u; ++b) {
+                    memset(audio, 0, sizeof audio);
                     assert(app_audio(audio, BR_BLOCK) == FM1_AUDIO_RENDER_OK);
                     for (uint32_t x = 0; x < BR_BLOCK * 2u; ++x) nonzero |= (uint32_t)audio[x];
                 }
                 assert(nonzero);
             }
         }
+        printf("%u drum kits x %u lanes produced audio\n", (unsigned)BR_KIT_BANK_COUNT, (unsigned)BR_DRUM_LANES);
     }
     printf("sound bank table, browse, audition, load, confirm, octave and leave checks passed\n");
     return 0;

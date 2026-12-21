@@ -99,6 +99,12 @@ int main(void) {
    br_fx_comp_key_part=c.source==BR_COMP_ALL ? BR_PARTS : br_comp_source_part(c.source);
    ++br_fx_block_seq;
    br_gr_run=(block/18)%2; br_gr_out_seq=br_fx_block_seq; br_gr_cur=block&1u;
+#if BR_FX_GLOBAL_DELAY
+   /* Dual returns, delay alone and stale stamps all use these two rows. */
+   br_gd_run=(block/12)%2;
+   br_gd_out_seq=br_fx_block_seq-(block%11u==0u);
+   br_gr_out_seq-=block%7u==0u;
+#endif
    for (uint32_t i=0;i<n;++i) {
      br_gr_send[br_gr_cur^1u][BR_GR_WET_L_ROW][i]=(int32_t)(i*13u+333u);
      br_gr_send[br_gr_cur^1u][BR_GR_WET_R_ROW][i]=-(int32_t)(i*17u+777u);
@@ -108,12 +114,12 @@ int main(void) {
      br_fx_job_kit[p]=(p==BR_DRUM_PART);
      for (uint32_t i=0;i<BR_BLOCK;++i) {
        bus[p][i]=silent ? 0 : (int32_t)((p+1)*4000 + i*7);
-       br_comp_key[p][i]=bus[p][i];
+       if (br_fx_job_kit[p]) br_comp_key_row(p)[i]=bus[p][i];
        br_fx_track_stereo[p][i][0]=silent ? 0 : (int32_t)((p+1)*5000+i*9);
        br_fx_track_stereo[p][i][1]=silent ? 0 : -(int32_t)((p+1)*6000+i*11);
      }
    }
-   memset(out,0,sizeof out);
+   for (uint32_t i=0;i<2*BR_BLOCK;++i) out[i]=(int32_t)(i*13u)-1700;
    initial_meter=br_fx_meter_value[0];
    uint32_t peak=silent ? 0 : (dry ? (4000+(n-1)*7)/4 : 6000+(n-1)*11);
    uint32_t fall=initial_meter>8 ? initial_meter-(initial_meter>>3) : 0;

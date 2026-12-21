@@ -273,6 +273,4 @@ static const br_bank_t br_bank[BR_BANK_COUNT] = {
     {"SPACE ALRM", 1, 90, 85, 90, 5, 8, 4, 18, 22, 1},
     {"ENDLS LITE", 12, 55, 58, 70, 9, 5, 1, 40, 23, 1},
 };
-#if BR_PRODUCT_FM1
 static const br_bank_t br_init_analog_vcf = {"ANALOG VCF", 0, 63, 64, 64, 0, 13, 24, 24, 24, 0};
-#endif

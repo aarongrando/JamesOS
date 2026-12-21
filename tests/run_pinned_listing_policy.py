@@ -63,6 +63,8 @@ def audit(text, strict, env=None):
 
 
 def main():
+    from test_offline_runtime import check_offline
+    check_offline(c, ROOT)
     c.LLVM_TOOLCHAIN = True
     pinned = listing()
     # pin the synthetic listing as if it were the inspected one

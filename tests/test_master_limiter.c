@@ -58,7 +58,8 @@ static double tone(const double *x, uint32_t n, double freq)
 static void check_partial_blocks(void)
 {
     static const int32_t peaks[] = {
-        0, 24576, -24577, 26000, -26001, 32767, -40960, INT32_MIN, INT32_MAX
+        0, -1, 1, -24575, 24575, -24576, 24576, -24577, 24577, 26000, -26001,
+        32767, -40959, -40960, 40961, INT32_MIN, INT32_MAX
     };
     static const uint32_t cuts[] = {0, 1, 8, 128, 17001, 32768};
     int32_t in[2u * BR_BLOCK], out[2u * BR_BLOCK];
@@ -70,8 +71,10 @@ static void check_partial_blocks(void)
                 int32_t cut = (int32_t)old - (int32_t)(old / 32 + old / 128) - 8;
                 int32_t target = peak > 26000 ? 32768 - (26000 * 32768) / peak : 0;
                 if (cut < target) cut = target;
-                for (uint32_t i = 0; i < 2u * BR_BLOCK; ++i)
-                    in[i] = i & 1u ? 0 : (int32_t)(peak * (i % 97u) / 97);
+                for (uint32_t i = 0; i < 2u * BR_BLOCK; ++i) {
+                    int32_t v = (int32_t)(peak * (i % 97u) / 97);
+                    in[i] = i & 1u ? -v : v;
+                }
                 if (n) in[2u * n - 1u] = peaks[k];
                 memcpy(out, in, sizeof in);
                 br_master_state.limit_cut = old;

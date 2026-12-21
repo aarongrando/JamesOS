@@ -5,14 +5,17 @@
  * Channel messages share the USB MIDI queue and routing. Clock and transport
  * get the current timer timestamp; song position is forwarded for the same
  * fail-closed handling as USB. Other system messages and SysEx are ignored. */
+#if !defined(DINGHY_HOST)
 #include "../hal/fm1_uart.h"   /* registers */
+#endif
 #include "midi_sensing.h"
+#include "instrument_midi_routes.h"
 
 #define UM_RING 128u
 static volatile uint8_t um_ring[UM_RING] __attribute__((aligned(16)));
 static volatile uint32_t midi_in_overflow;
 static volatile uint32_t uart_midi_paused;
-static br_midi_sensing_t br_midi_sensing;          /* Active Sensing (midi_sensing.h) */
+static br_midi_sensing_t br_midi_sensing;
 static struct {
     uint32_t rd, pend;
     volatile uint32_t bytes, drops, msgs;          /* TIMER5 writes; read-only CDC diagnostics */
@@ -72,6 +75,7 @@ static void um_byte(uint32_t b)
         uint32_t d1 = um.need == 2u ? um.d0 : b, d2 = um.need == 2u ? b : 0u;
         uint32_t pkt = (um.st == 0xF2u ? 3u : (um.st >> 4)) | (uint32_t)um.st << 8 | d1 << 16 | d2 << 24;
         if (um.st == 0xF2u) um.st = 0;
+        else pkt |= BR_MIDI_JACK_BIT << 16;
         um.got = 0;
         if (uart_midi_enqueue(pkt)) {
             um.msgs++;
@@ -84,7 +88,7 @@ static void um_byte(uint32_t b)
 
 static void uart_midi_take(uint32_t n)
 {
-    if (n) br_midi_sensing_rx(&br_midi_sensing, fm1_ms, 0);
+    if (n) br_midi_sensing.last = fm1_ms;
     um.pend += n;
     if (um.pend > UM_RING) {
         um.drops += um.pend - UM_RING;
@@ -105,5 +109,10 @@ static void uart_midi_poll(void)                   /* TIMER5 ISR, same context a
 {
     if (uart_midi_paused) return;
     uart_midi_take(fm1_uart1_rx_take());
-    if (!um.pend) br_midi_sensing_check(&br_midi_sensing, fm1_ms);   /* nothing left to read: the wire is silent */
+    if (!um.pend && br_midi_sensing_lost(&br_midi_sensing, fm1_ms)) {
+        /* Keep the disconnect in wire order. A note queued before the timeout must end,
+         * while a reconnected sender's notes must survive. Real FE bytes never queue. */
+        um.st = um.got = um.sysex = 0u;
+        uart_midi_enqueue(0xFu | BR_MIDI_JACK_LOST << 8);
+    }
 }

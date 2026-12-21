@@ -114,8 +114,53 @@ static void shaper_boundaries(void)
     }
 }
 
+/* Compare finish state and output against the original Q12 DC and tone passes. */
+static void check_drive_finish(void)
+{
+    static const int32_t edge[] = {
+        -6145, -6144, -6143, -2049, -2048, -2047, -1, 0, 1,
+        2047, 2048, 2049, 6143, 6144, 6145
+    };
+    uint32_t rng = 71u;
+    for (uint32_t mode = 0; mode <= 1u; ++mode)
+        for (uint32_t n = 0; n <= N; ++n)
+            for (uint32_t k = 0; k < sizeof edge / sizeof edge[0]; ++k) {
+                int32_t expected[N];
+                br_drive_run_t r = {0};
+                /* The first zero sample leaves floor(511 * dc / 512).
+                 * Start at ceil(512 * edge / 511) to hit each rounding boundary. */
+                int32_t dc = r.dc = edge[k] + (edge[k] + (edge[k] > 0 ? 510 : 0)) / 511;
+                int32_t lp = r.lp = -edge[k];
+                r.alpha = (int32_t)br_drive_lerp17(br_drive_gain_q15, (n + k) & 127u);
+                r.g = 0.5f;
+                r.step = -1.0f / 1024.0f;
+                float g = r.g, sd = 0.0f, sw = 0.0f;
+                for (uint32_t i = 0; i < N; ++i) {
+                    rng = rng * 1664525u + 1013904223u;
+                    in[i] = (int32_t)(rng >> 16) - 32768;
+                    int32_t y = out[i] = i ? (int32_t)(rng & 65535u) - 32768 : 0;
+                    if (i >= n) { expected[i] = y; continue; }
+                    if (mode) {
+                        dc += (y * 4096 - dc) >> 9;
+                        if (!i) assert(dc == edge[k]);
+                        y -= (dc + 2048) >> 12;
+                    }
+                    lp += (int32_t)(((int64_t)(y * 4096 - lp) * r.alpha) >> 15);
+                    float d = (float)in[i], w = (float)((lp + 2048) >> 12);
+                    sd += d * d;
+                    sw += w * w;
+                    g += r.step;
+                    expected[i] = in[i] + (int32_t)(w * g);
+                }
+                br_drive_finish(in, out, n, &r, mode);
+                assert(!memcmp(out, expected, sizeof expected));
+                assert(r.dc == dc && r.lp == lp && r.sd == sd && r.sw == sw);
+            }
+}
+
 int main(void)
 {
+    check_drive_finish();
     shaper_boundaries();
     br_app_init();
     /* Anti-aliasing: the shapers are band-limited by first-order ADAA, so folded-back energy stays small
@@ -403,7 +448,10 @@ int main(void)
         br_control_turn(3u, 40); assert(br_part_pending[1].mod_feedback == 40u);
         br_ui.screen[BR_PAGE_FX] = BR_FX_REVERB;
         assert(!strcmp(br_control(3u).label, "PRE DELAY"));
-        br_control_turn(3u, 11 - br_master.reverb_extra[0]); assert(br_master.reverb_extra[0] == 11u && (br_master.reverb_manual & 32u));
+        /* AUTO displays 0 even when the stored free-time value is outside
+         * the sync menu. Turn from the visible position on either product. */
+        br_control_turn(3u, 11 - br_control(3u).value);
+        assert(br_master.reverb_extra[0] == 11u && (br_master.reverb_manual & 32u));
         assert(!strcmp(br_control(3u).text, "1/8"));
         br_ui.screen[BR_PAGE_FX] = BR_FX_DRIVE;
         for (uint32_t mode = 0u; mode < 3u; ++mode) {

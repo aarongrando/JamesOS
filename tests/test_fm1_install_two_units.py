@@ -220,7 +220,7 @@ def test_loader_twin_appearing_while_waiting():
         b_unit.mode = 'loader'
     a_unit.to_loader = both_to_loader
     code, out, err = install(TwoBackend(b_unit, a_unit), FM1, FM1_LDR, '--port', 'FM-1')
-    assert code == 2 and 'cannot be told' in err and 'Nothing was written' in err, err
+    assert code == 4 and 'cannot be told' in err and 'Nothing was written' in err, err
     assert a_unit.written is None and b_unit.written is None and a_unit.upgrades == ['app'] and not b_unit.upgrades
 
 
@@ -239,8 +239,8 @@ def test_loader_twin_plugged_in_before_own_loader_shows():
         plug(b_unit)
     a_unit.to_loader = slow_loader
     code, out, err = install(TwoBackend(b_unit, a_unit), FM1, FM1_LDR, '--port', 'FM-1')
-    assert code in (2, 7) and 'done' not in out, (code, err)
-    assert code == 2 or 'still answers as the update loader' in err, err
+    assert code in (4, 7) and 'done' not in out, (code, err)
+    assert code == 4 or 'still answers as the update loader' in err, err
     assert a_unit.written is None
 
 
@@ -441,7 +441,9 @@ def test_started_after():
         assert up.started_after('FM-1', FM1, since) is want, (halves, want)
     a_unit.halves = 0
     assert fm.parse_halves(sel.load_packet(7)) == 7
+    assert fm.parse_halves(sel.load_packet(7, legacy=True)) == 7
     good = bytes(fm.unpack7(sel.load_packet(7)[1:-1]))
+    assert good[3] == 44 and len(good) == 6 + 44 + 1
     assert fm.parse_halves(b'\xF0' + fm.pack7(good) + b'\xF7') == 7
     other = bytearray(good)
     other[2] = 0x61                                                  # another command's reply, sound otherwise

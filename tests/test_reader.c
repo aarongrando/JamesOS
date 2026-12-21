@@ -122,11 +122,7 @@ int main(void)
     printf("HELLO answer    \"%s\"\n", hello_text);
     CHECK(hellos == 1u && rd_host_out[4] == RD_HELLO && rd_host_out[5] == 1u && !strcmp(hello_text, text));
     CHECK(rd_host_out[rd_host_len - 2u] == 0u && rd_host_out[rd_host_len - 1u] == 0xF7);   /* empty link */
-#if BR_PRODUCT_FM1
     expect_say("home", RD_NOW, "ANALOG VCF. TIMBRE 50%, HARMONICS 50%, MORPH 50%, OSC MIX 25% AUX");
-#else
-    expect_say("home", RD_NOW, "ANALOG VCF. TIMBRE 45%, HARMONICS 50%, MORPH 6%, OSC MIX MAIN");
-#endif
 
     /* 3. walking the screens (exact bytes) */
     tap(BTN_ENV);
@@ -233,6 +229,28 @@ int main(void)
     run(5100); tap(BTN_ENV); turn(ENC_KNOB1, 1); br_message("HOLD ON"); run(1000);
     CHECK(decode() == 0u && !br_reader.on);
 
+#if BR_PRODUCT_SMK37
+    /* The latch changes the OCT keys, including in bank two. Read its notes, not the insertion defaults. */
+    {
+        rd_msg_t m;
+        br_ui.page = BR_PAGE_SEQ; br_ui.screen[BR_PAGE_SEQ] = 0;
+        br_ui.part = 0; br_part[0].length = 32; br_ui.step_bank = 1;
+        br_part[0].step[18] = BR_NOTE_STEP(60, 90) | 4u | (7u << 5);
+        br_chord_entry_begin(18, 0);
+        rd_begin(&m); rd_screen(&m); m.b[m.n] = 0;
+        CHECK(!strcmp((char *)m.b + 6, "SEQUENCER. STEP 19. CHORD ENTRY. C4 E4 G4. OCT-/+ OCTAVE. CHORD TO STORE AND EXIT"));
+        br_chord_entry_end();
+        /* The sound of the hit takes priority over its lane. */
+        br_ui.part = BR_DRUM_PART; br_ui.lane = 0; br_ui.step_bank = 0;
+        br_part[BR_DRUM_PART].step[0] = 1u;
+        br_part[BR_DRUM_PART].sound.drum_voice_mask = 0;
+        br_step_press_begin(0, 1, 1); br_step_edit_begin();
+        br_seq_kit_retrig[0][0] = (uint8_t)(br_drum_step_code(0, 1) << 6);
+        rd_begin(&m); rd_focus(&m); m.b[m.n] = 0;
+        CHECK(!strcmp((char *)m.b + 6, "STEP 1 KICK2"));
+        br_step_edit_end();
+    }
+#endif
     if (failures) { printf("reader: %d checks failed\n", failures); return 1; }
     printf("reader: all checks passed (%u SAYs, %u HELLO answers)\n", said_n, hellos);
     return 0;

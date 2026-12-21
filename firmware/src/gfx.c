@@ -6,10 +6,8 @@
 #ifndef CV_MAX
 #define CV_MAX (240u * 40u)       /* 19,200 B; fits every instrument canvas */
 #endif
-#if BR_PRODUCT_FM1
 /* The icon renderer reads pairs. cv_begin also aligns the far end. */
 __attribute__((aligned(4)))
-#endif
 #if defined(DINGHY_HOST) || defined(DINGHY_WEB)
 static uint16_t cv_store[CV_MAX];                /* Native/browser emulation does not place device RAM sections */
 #else
@@ -69,6 +67,20 @@ static uint16_t cv_background;
 /* Sliced drawing (instrument_ui.c br_draw_pass_with): the last cv_held rows of the canvas, bound for screen
  * (cv_held_x, cv_held_y + cv_h - cv_held), are still to be sent; a later pass sends them. */
 static uint16_t cv_held, cv_held_x, cv_held_y;
+/* Up to four disjoint runs packed in place in one canvas. The
+ * current run always uses cv_held, including while a previous DMA reads.
+ * A nonzero queue length therefore also blocks the storage scratch loan. */
+typedef struct { uint16_t offset; uint8_t x, y, w, h; } cv_window;
+static cv_window cv_windows[4];
+static uint8_t cv_next, cv_count;
+static void cv_advance(void)
+{
+    const cv_window *v = &cv_windows[cv_next++];
+    cv_px = cv_store + v->offset;
+    cv_held_x = v->x; cv_held_y = v->y;
+    cv_w = v->w; cv_h = cv_held = v->h;
+    if (cv_next == cv_count) cv_next = cv_count = 0;
+}
 static void cv_send_held(uint32_t rows)       /* the next `rows` held rows (all when more are asked) */
 {
     uint32_t r0 = cv_h - cv_held;
@@ -76,6 +88,7 @@ static void cv_send_held(uint32_t rows)       /* the next `rows` held rows (all 
     if (!rows) return;
     cv_submit(cv_held_x, cv_held_y, r0, rows);
     cv_held = (uint16_t)(cv_held - rows);
+    if (!cv_held && cv_count) cv_advance();
 }
 /* A synchronous foreground transaction may reuse the strip only between
  * drawing passes. Never discard held rows or lend bytes still owned by DMA.
@@ -91,7 +104,7 @@ static void cv_begin(uint32_t w, uint32_t h, uint16_t bg)
     uint32_t i, n;
     if (w * h > CV_MAX)
         h = CV_MAX / w;
-    cv_send_held(CV_MAX);           /* a drawing outside the sliced passes: finish the held rows first */
+    while (cv_held) cv_send_held(CV_MAX);  /* synchronous takeover drains the whole canvas */
     /* Draw at either end of the existing strip buffer while DMA reads the
      * other end. Wait only if neither gap fits, including full-screen art. */
     n = w * h;
@@ -104,11 +117,9 @@ static void cv_begin(uint32_t w, uint32_t h, uint16_t bg)
     cv_w = w;
     cv_h = h;
     cv_background = bg;
-#if BR_PRODUCT_FM1
     /* A whole icon can be cleared before its first band. The FM-1's
      * memset uses four word stores per iteration on a black canvas. */
     if (bg == C_BLACK) { memset(cv_px, 0, n * sizeof *cv_px); return; }
-#endif
     for (i = 0; i < n; i++)
         cv_px[i] = swap16(bg);
 }

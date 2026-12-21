@@ -208,13 +208,18 @@ static int32_t br_v17_get(uint32_t row, uint32_t rep, uint32_t k)
             return br_master.reverb_engine == BR_REVERB_HALL ? 1 :
                 br_master.reverb_engine == BR_REVERB_SPACE || br_master.reverb_engine == BR_REVERB_ETHEREAL ? 2 : 0;
         case BR_VS_PRESET: return (int32_t)br_part[rep].sound.preset;
-        case BR_VS_VOICE: return (int32_t)br_drum_lane_choice(br_part[BR_DRUM_PART].sound.drum_voice_mask, k);
+        case BR_VS_VOICE:   /* v23: the lane's sound with its PITCH above it */
+            return (int32_t)br_v23_voice_byte(br_drum_lane_choice(br_part[BR_DRUM_PART].sound.drum_voice_mask, k),
+                br_drum_lane_shape(br_part[BR_DRUM_PART].sound.drum_lane_tune, k));
         case BR_VS_PLAY_A: case BR_VS_PLAY_B: return (int32_t)br_v17_play_byte(b->off == BR_VS_PLAY_B);
         case BR_VS_CHORD_STYLE: case BR_VS_CHORD_EXT: case BR_VS_CHORD_SECRETS:
             return (int32_t)br_v17_play_byte(2u + (b->off - BR_VS_CHORD_STYLE));
         case BR_VS_GLOBAL_LFO_SYNC: return (int32_t)br_global_lfo_sync_div;
         case BR_VS_CLOCK: return br_midi_clock_enabled ? 1 : 0;   /* SEND and CLOCK are saved in their bits (BR_V17_CLOCK_SEND_BIT, _HAND_BIT): 1.0 takes a 2 here for 1 */
-        default: return (int32_t)((br_kit_mute_mask >> k) & 1u);  /* BR_VS_LANE_MUTE */
+        default:   /* BR_VS_LANE_MUTE; v23: the lane's DECAY and TONE above the mute */
+            return (int32_t)br_v23_mute_byte(br_kit_mute_mask >> k,
+                br_drum_lane_shape(br_part[BR_DRUM_PART].sound.drum_lane_decay, k),
+                br_drum_lane_shape(br_part[BR_DRUM_PART].sound.drum_lane_tone, k));
         }
     }
     p = br_v17_home(b, rep, k);
@@ -243,18 +248,24 @@ static void br_v17_set(uint32_t row, uint32_t rep, uint32_t k, int32_t v)
             br_part[rep].sound = sound;
             break;
         }
-        case BR_VS_VOICE:
-            br_part[BR_DRUM_PART].sound.drum_voice_mask =
-                br_drum_set_lane_choice(br_part[BR_DRUM_PART].sound.drum_voice_mask, k, (uint32_t)v);
+        case BR_VS_VOICE: {
+            volatile br_sound_t *kit = &br_part[BR_DRUM_PART].sound;
+            kit->drum_voice_mask = br_drum_set_lane_choice(kit->drum_voice_mask, k, (uint32_t)v);
+            kit->drum_lane_tune = br_drum_set_lane_shape(kit->drum_lane_tune, k, br_v23_tune((uint32_t)v));
             break;
+        }
         case BR_VS_PLAY_A: case BR_VS_PLAY_B: case BR_VS_CHORD_STYLE: case BR_VS_CHORD_EXT: case BR_VS_CHORD_SECRETS:
             break;   /* applied together after the walk, see br_restore */
         case BR_VS_GLOBAL_LFO_SYNC: br_global_lfo_sync_div = (uint8_t)v; break;
         case BR_VS_CLOCK:   /* 2: a record of a 1.1 build up to 3575; CLOCK comes from its bit after the walk */
             br_midi_clock_enabled = (uint8_t)(v == 1); br_midi_clock_out = (uint8_t)(v == 2); br_midi_clock_hand = 0u; break;
-        default:
-            br_kit_mute_mask = (br_kit_mute_mask & ~(1u << k)) | ((uint32_t)v << k);
+        default: {
+            volatile br_sound_t *kit = &br_part[BR_DRUM_PART].sound;
+            br_kit_mute_mask = (br_kit_mute_mask & ~(1u << k)) | (((uint32_t)v & 1u) << k);
+            kit->drum_lane_decay = br_drum_set_lane_shape(kit->drum_lane_decay, k, br_v23_shape((uint32_t)v, 0u));
+            kit->drum_lane_tone = br_drum_set_lane_shape(kit->drum_lane_tone, k, br_v23_shape((uint32_t)v, 1u));
             break;
+        }
         }
         return;
     }
@@ -300,7 +311,7 @@ static int br_v17_scan(const uint8_t *in, uint32_t len, br_v17_found_t *f)
     memset(f, 0, sizeof *f);
     if (!in || len < BR_V17_HEADER_LEN) return BR_V17_ERR_SHORT;
     if ((br_v17_rd16(in) | br_v17_rd16(in + 2) << 16) != BR_V17_MAGIC) return BR_V17_ERR_MAGIC;
-    if (br_v17_rd16(in + 4) != BR_V17_VERSION && br_v17_rd16(in + 4) != BR_V21_VERSION && br_v17_rd16(in + 4) != BR_V20_VERSION && br_v17_rd16(in + 4) != BR_V19_VERSION && br_v17_rd16(in + 4) != BR_V18_VERSION && br_v17_rd16(in + 4) != BR_V17_LEGACY_VERSION) return BR_V17_ERR_VERSION;
+    if (br_v17_rd16(in + 4) != BR_V17_VERSION && br_v17_rd16(in + 4) != BR_V22_VERSION && br_v17_rd16(in + 4) != BR_V21_VERSION && br_v17_rd16(in + 4) != BR_V20_VERSION && br_v17_rd16(in + 4) != BR_V19_VERSION && br_v17_rd16(in + 4) != BR_V18_VERSION && br_v17_rd16(in + 4) != BR_V17_LEGACY_VERSION) return BR_V17_ERR_VERSION;
     header_len = in[6]; count = in[7]; total = br_v17_rd16(in + 8);
     if (header_len < BR_V17_HEADER_LEN) return BR_V17_ERR_HEADER;
     if (total > len || total < header_len) return BR_V17_ERR_TOTAL;
@@ -585,13 +596,21 @@ static int br_restore_bytes(const uint8_t *in, uint32_t len)
                             if (br_v17_kit_defaults[o].slot == slot) v = br_v17_kit_defaults[o].value;
                     }
                     /* v22: before v22 this byte was a dead punch mode: the GLOBAL LFO runs free, nothing clamps */
-                    if (i == BR_V17_ROW(K, global_lfo_sync) && br_v17_rd16(in + 4) < BR_V17_VERSION) { br_v17_set(i, rep, k, 0); continue; }
+                    if (i == BR_V17_ROW(K, global_lfo_sync) && br_v17_rd16(in + 4) < BR_V22_VERSION) { br_v17_set(i, rep, k, 0); continue; }
                     if (at + n <= stride) {
                         const uint8_t *q = src + rep * stride + at;
                         v = (int32_t)(n == 2u ? br_v17_rd16(q) : q[0]);
                         if (r->min < 0) v = n == 2u ? (int16_t)(uint16_t)v : (int8_t)(uint8_t)v;
                     }
                     if (br_v17_rd16(in + 4) >= BR_V18_VERSION && i == BR_V17_ROW(T, route_enabled)) v &= 1;
+                    if (i == BR_V17_ROW(K, voice_choice) || i == BR_V17_ROW(K, lane_mute)) {
+                        /* before v23 the byte held only the sound (0..2) or the mute; since v23 the lane's shaping too */
+                        int32_t top = i == BR_V17_ROW(K, voice_choice) ? 2 : 1;
+                        int32_t y = br_v17_rd16(in + 4) < BR_V17_VERSION ? (v > top ? top : v) :
+                            (int32_t)(i == BR_V17_ROW(K, voice_choice) ? br_v23_voice_fix((uint32_t)v) : br_v23_mute_fix((uint32_t)v));
+                        if (y != v) ++br_v17_clamps;
+                        v = y;
+                    }
                     if (br_v17_rd16(in + 4) < BR_V19_VERSION &&
                         (i == BR_V17_ROW(T, timbre_mod) || i == BR_V17_ROW(T, pitch_mod) || i == BR_V17_ROW(T, morph_mod))) {
                         if (at + n > stride) v = 127;
@@ -638,7 +657,7 @@ static int br_restore_bytes(const uint8_t *in, uint32_t len)
              * (0..3 are legitimate there): ignored, the settings take their defaults, no clamp. */
             uint32_t cat = br_v17_row_at(3u, BR_V17_ROW(K, chord_style), &size);
             uint8_t c[3] = {0u, 0u, 0u};
-            if (br_v17_rd16(in + 4) >= BR_V17_VERSION && f.p[BR_V17_SEC_KIT] && cat + 2u < f.len[BR_V17_SEC_KIT])
+            if (br_v17_rd16(in + 4) >= BR_V22_VERSION && f.p[BR_V17_SEC_KIT] && cat + 2u < f.len[BR_V17_SEC_KIT])
                 memcpy(c, f.p[BR_V17_SEC_KIT] + cat, 3u);
             br_play_chord_unpack(c, &ps, &br_v17_clamps);
         }
@@ -649,6 +668,9 @@ static int br_restore_bytes(const uint8_t *in, uint32_t len)
 #endif
     }
 #if BR_USB_AUDIO_FULL
+#if BR_USB_TRACK_CAPTURE
+    br_usb_track.request = 0u;     /* loading a project ends a temporary recording selection */
+#endif
     {   /* USB AUDIO: MASTER unless the record holds the bit (a record saved by 1.0 never does) */
         uint32_t size, at = br_v17_row_at(2u, BR_V17_ROW(T, route_enabled), &size) + BR_V17_USB_FULL_BIT / 7u;
         uint32_t stride = f.len[BR_V17_SEC_TRACKS] / BR_V17_TRACKS;
@@ -747,6 +769,7 @@ static uint32_t br_saved_sound_row(uint32_t i)
             !(i >= BR_V17_ROW(T, seq_length) && i <= BR_V17_ROW(T, rec_quantize)) &&
             !(i >= BR_V17_ROW(T, seq_def_note) && i <= BR_V17_ROW(T, seq_def_condition));
     return i == BR_V17_ROW(K, voice_choice) || i == BR_V17_ROW(K, lane_level) || i == BR_V17_ROW(K, kit_gate) ||
+        i == BR_V17_ROW(K, lane_mute) ||   /* for the lanes' DECAY and TONE; br_saved_sound_part keeps the mutes */
         i == BR_V17_ROW(K, drum_snap) || i == BR_V17_ROW(K, global_lfo_sync) ||
         (i >= BR_V17_ROW(K, punch_echo_feedback) && i <= BR_V17_ROW(K, punch_trem_depth));
 }
@@ -798,7 +821,11 @@ static void br_saved_sound_part(uint32_t p)
         br_part[p].sound.glide_mode = g[1] & 3u;
         br_part[p].sound.amp_mode = (g[1] >> 2u) & 1u;
         br_part[p].sound.lpg_gate = g[1] >> 3u;
-    } else br_saved_sound_rows(3u, 0u);   /* the kit's lanes with its track, so no block hears half a kit */
+    } else {   /* the kit's lanes with its track, so no block hears half a kit */
+        uint32_t mutes = br_kit_mute_mask;
+        br_saved_sound_rows(3u, 0u);
+        br_kit_mute_mask = mutes;
+    }
     RING_PUBLISH(); br_part[p].revision++;
 }
 

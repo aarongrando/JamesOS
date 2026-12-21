@@ -27,17 +27,21 @@ def main():
         planner = out / 'planner.o'
         subprocess.run(['cc', *FLAGS, '-c', 'firmware/src/audio_fixed8_plan_unit.c', '-o', str(planner)], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
         data = []
-        for enabled in (0, 1):
-            binary = out / ('fixture-%d' % enabled)
-            subprocess.run(['c++', '-x', 'c', *FLAGS,
+        for split, enabled, handoff in ((1, 0, 0), (1, 1, 0), (0, 0, 0), (0, 1, 0), (0, 1, 1)):
+            extra = ['-DBR_TEST_LAST_CHANNEL=1', '-DBR_FX_MASTER_CENTER_WOW_XIP=1', '-pthread'] if handoff else []
+            binary = out / ('fixture-%d-%d-%d' % (split, enabled, handoff))
+            subprocess.run(['c++', '-x', 'c', *FLAGS, *extra,
+                            '-UBR_MASTER_SPLIT_CORES', '-DBR_MASTER_SPLIT_CORES=%d' % split,
                             '-DBR_FX_STREAM_COALESCE_READY=%d' % enabled,
                             'tests/test_stream_coalesce_ready.c', '-x', 'none', str(planner),
                             *map(str, objects), '-o', str(binary)], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
             data.append(subprocess.check_output([str(binary)], cwd=ROOT))
-    if data[0] != data[1]:
+    for ix, candidate in enumerate(data[1:], 1):
+        if data[0] == candidate:
+            continue
         a = out / 'reference.bin'; b = out / 'candidate.bin'
-        a.write_bytes(data[0]); b.write_bytes(data[1])
-        raise SystemExit('master output/state hash mismatch; streams retained in %s' % out)
+        a.write_bytes(data[0]); b.write_bytes(candidate)
+        raise SystemExit('master output/state hash mismatch for variant %d in %s' % (ix, out))
     print('master stream coalescing: output, full state and WOW line match after every range')
 
 

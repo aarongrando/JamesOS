@@ -166,7 +166,7 @@ def known_macros(tgt=None, with_poly=None):
             'BR_POLY_SCHEDULER': 1 if p else None,
             'defined(BR_POLY_SCHEDULER)': p,
             'BR_POLY_SUPPORT': int(p or smk),
-            'BR_POLY_SIZE_CONSTRAINED': int(p and not smk)}
+            'BR_POLY_SIZE_CONSTRAINED': int(p)}
 
 
 def eval_condition(expr, known):

@@ -151,23 +151,23 @@ int main(void)
     down(BTN_GLO); turn(ENC_SELECT,1);
     assert(br_ui.page==BR_PAGE_HOME && br_master.fx.filter==50u);
     up(BTN_GLO);
-#else
+#endif
+    const uint32_t global_turn = BR_PRODUCT_SMK37 ? ENC_KNOB1 : ENC_SELECT;
     br_ui.page=BR_PAGE_HOME; br_master.fx.filter=50u;
-    down(BTN_GLO); turn(ENC_SELECT,1);
+    down(BTN_GLO); turn(global_turn,1);
     assert(br_ui.page==BR_PAGE_MIX && br_ui.screen[BR_PAGE_MIX]==1u && br_master.fx.filter==51u);
     up(BTN_GLO); assert(br_ui.page==BR_PAGE_MIX && br_ui.screen[BR_PAGE_MIX]==1u);
 
     /* A release and final encoder detent can arrive in the same scan. */
     br_ui.page=BR_PAGE_HOME; br_master.fx.filter=50u; down(BTN_GLO);
     fm1_in.buttons &= ~(1u<<BTN_GLO); host_released |= 1u<<BTN_GLO;
-    host_encoder[ENC_SELECT]=1; tick();
+    host_encoder[global_turn]=1; tick();
     assert(br_ui.page==BR_PAGE_MIX && br_ui.screen[BR_PAGE_MIX]==1u && br_master.fx.filter==51u);
 
     /* Arriving by holding GLO and turning does not snap: only a fresh press made on the page does. */
-    br_ui.page=BR_PAGE_HOME; br_master.fx.filter=50u; down(BTN_GLO); turn(ENC_SELECT,1); turn(ENC_SELECT,1);
+    br_ui.page=BR_PAGE_HOME; br_master.fx.filter=50u; down(BTN_GLO); turn(global_turn,1); turn(global_turn,1);
     assert(br_ui.page==BR_PAGE_MIX && br_master.fx.filter==52u);
     up(BTN_GLO);
-#endif
     for (uint32_t e=BR_PRODUCT_SMK37 ? ENC_KNOB1 : ENC_SELECT; e<=ENC_KNOB1; e+=ENC_KNOB1-ENC_SELECT) {
         snap(e,0,1,64); snap(e,20,1,64); snap(e,64,1,127); snap(e,127,1,127);
         snap(e,127,-1,64); snap(e,100,-1,64); snap(e,64,-1,0); snap(e,0,-1,0);
@@ -184,9 +184,7 @@ int main(void)
     br_ui.message_until=0; br_master.fx.filter=20u; down(BTN_GLO);
     for (uint32_t i=0; i<450u; ++i) tick();
     assert(!br_ui.message[0] || (int32_t)(br_ui.message_until-fm1_ms)<=0);
-#if !BR_PRODUCT_SMK37
-    turn(ENC_SELECT,1); assert(br_master.fx.filter==64u);
-#endif
+    turn(global_turn,1); assert(br_master.fx.filter==64u);
     up(BTN_GLO);
 
     /* Global filter has the same OCT- + knob 1 gesture as the track filter. */

@@ -48,7 +48,7 @@ int main(void)
     assert(br_ui.part == 1u);
     br_draw(); assert(br_gate_page());
     fm1_ms += 5000u; br_smk_fader_peek_tick(); assert(br_gate_page());          /* no fade */
-    assert(br_smk_fader_bank_select(0u));                                        /* a second tap: the other bank */
+    assert(br_smk_fader_bank_select(0u));                                        /* select the track bank */
     assert(br_ui.page == BR_PAGE_MIX && !br_ui.screen[BR_PAGE_MIX] && !br_smk_fader_peek.active);
     assert(br_smk_fader_bank_select(1u) && br_gate_page());
     /* OCT-/OCT+ on KIT LEVEL are the lane mute and solo, as on that page before. */

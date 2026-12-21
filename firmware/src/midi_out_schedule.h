@@ -12,10 +12,9 @@
 #include <stdint.h>
 #include "../product.h"
 
-/* The sequencer's notes and the MIDI clock go out on the FM-1. JamesOS-K (SMK-37 Pro) has no memory
- * left for the two buffers: there only the keys send MIDI, as before. */
+/* Both instruments schedule sequencer, arp and clock packets on USB MIDI. */
 #ifndef BR_MIDI_SEQ_OUT
-#define BR_MIDI_SEQ_OUT (!BR_PRODUCT_SMK37)
+#define BR_MIDI_SEQ_OUT 1
 #endif
 
 #define FM1_MIDI_OUT_SLOTS 64u

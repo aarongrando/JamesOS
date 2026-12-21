@@ -78,6 +78,37 @@ static void check_pair(int read_state, int write_state) {
  assert(pps_pair_state(&s,0,pair_scratch,0)==read_state);
  assert(pps_pair_state(&s,0,pair_scratch,1)==write_state);
 }
+#if defined(BR_TEST_INSTRUMENT_AUDIO)
+/* A named project with 1.1 settings must remain visible and loadable.
+ * Listing the slot must leave the edited session and both copies alone. */
+static void instrument_project(void) {
+ fm1_project_list_entry page[FM1_PROJECT_LIST_PAGE];
+ setup();
+ br_midi_clock_enabled = br_midi_clock_hand = 1u;
+ br_midi_clock_out = 0u;
+ br_part[1].mod.lfo[0].target = BR_TARGET_MODEL;
+ br_part[0].fx.delay_feedback = 51u;
+ br_part[0].sound.delay = 72u;
+ br_part[1].sound.delay = 46u;
+ assert(fm1_fixed_bridge_save(&runtime.bridge,0,"CLOCK")==PFS_OK);
+ br_midi_clock_enabled = br_midi_clock_hand = 0u;
+ br_part[1].mod.lfo[0].target = BR_TARGET_OFF;
+ br_part[0].fx.delay_feedback = br_part[0].sound.delay = br_part[1].sound.delay = 0u;
+ assert(br_capture(&before_import));
+ memcpy(pair_before,pair_flash,sizeof pair_flash);
+ assert(fm1_fixed_runtime_list(&runtime,0,page)==PFS_OK);
+ assert(page[0].state==FM1_LIST_PRESENT && !strcmp(page[0].name,"CLOCK"));
+ preview_matches(0,page);
+ assert(br_capture(&target_factory) && !memcmp(&target_factory,&before_import,sizeof before_import));
+ assert(!memcmp(pair_before,pair_flash,sizeof pair_flash));
+ assert(fm1_fixed_bridge_load(&runtime.bridge,0)==PFS_OK);
+ assert(br_midi_clock_enabled && br_midi_clock_hand && !br_midi_clock_out);
+ assert(br_part[1].mod.lfo[0].target==BR_TARGET_MODEL);
+ assert(br_part[0].fx.delay_feedback==51u);
+ assert(br_part[0].sound.delay==72u && br_part[1].sound.delay==46u);
+ puts("named project keeps clock mode, MODEL and both global delay sends through listing and load");
+}
+#endif
 int main(void){
  fm1_project_list_entry out[FM1_PROJECT_LIST_PAGE], before[FM1_PROJECT_LIST_PAGE];
  unsigned erases,writes; setup(); assert(br_capture(&before_import));
@@ -125,5 +156,8 @@ int main(void){
  assert(fm1_fixed_runtime_preview(&runtime,0,(fm1_project_list_entry *)(void *)&runtime)==PFS_INVALID);
  assert(fm1_fixed_runtime_list(&runtime,7,out)==PFS_INVALID);
  assert(fm1_fixed_runtime_list(&runtime,0,(fm1_project_list_entry *)(void *)&runtime)==PFS_INVALID);
+#if defined(BR_TEST_INSTRUMENT_AUDIO)
+ instrument_project();
+#endif
  puts("project listing: CRC, erased sectors, foreign siblings, busy and read-only passed");return 0;
 }

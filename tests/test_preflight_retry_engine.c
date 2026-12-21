@@ -285,7 +285,9 @@ static void setup(void)
     memset(&br_audio_c1_late_record, 0, sizeof br_audio_c1_late_record);
     memset(bus, 0, sizeof bus);
     memset(br_audio_kit_partial, 0, sizeof br_audio_kit_partial);
+#if BR_KIT_KEY_ROWS
     memset(br_audio_kit_key_partial, 0, sizeof br_audio_kit_key_partial);
+#endif
     memset(br_comp_key, 0, sizeof br_comp_key);
     memset(br_env, 0, sizeof br_env);
     memset(br_mode, 0, sizeof br_mode);
@@ -1077,7 +1079,7 @@ int main(void)
     assert(br_fx_fusion_done[3]);
     assert(bus[3][0] != 0); /* actual finalizer and post-processing ran */
     memcpy(on_time_bus, bus[3], sizeof on_time_bus);
-    memcpy(on_time_key, br_comp_key[3], sizeof on_time_key);
+    memcpy(on_time_key, br_comp_key_row(BR_DRUM_PART), sizeof on_time_key);
 
     setup();
     expire_on_return = 1u;
@@ -1086,7 +1088,7 @@ int main(void)
     assert(br_audio_source_queue.completed == 7u && br_audio_source_jobs[7].state == 1u);
     assert(br_fx_fusion_done[3] && bus[3][0] != 0); /* useful callback already ran */
     assert(!memcmp(on_time_bus, bus[3], sizeof on_time_bus));
-    assert(!memcmp(on_time_key, br_comp_key[3], sizeof on_time_key));
+    assert(!memcmp(on_time_key, br_comp_key_row(BR_DRUM_PART), sizeof on_time_key));
 
     setup();
     br_audio_source_jobs[7].predecessor4 = 8u; /* malformed dependency */

@@ -17,14 +17,14 @@ class IndexedLink:
         self.q = queue.Queue()
         self.inp, self.out = rtmidi.MidiIn(), rtmidi.MidiOut()
         self.inp.ignore_types(sysex=False, timing=True, active_sense=True)
-        self.inp.open_port(index)
         try:
+            self.inp.open_port(index)
             self.out.open_port(output_index)
             self.inp.set_callback(self._rx)
-        except Exception:
-            self.inp.close_port()
+            time.sleep(fm1_install.DELAY['open'])
+        except BaseException:
+            self.close()
             raise
-        time.sleep(fm1_install.DELAY['open'])
     def _rx(self, event, _data=None):
         message = bytes(event[0])
         if message and message[0] == 0xf0 and message[-1] == 0xf7:
@@ -47,9 +47,12 @@ class IndexedLink:
     def drain(self):
         while not self.q.empty(): self.q.get_nowait()
     def close(self):
-        self.inp.cancel_callback()
-        self.inp.close_port()
-        self.out.close_port()
+        # A USB endpoint may leave during the final reply. Still release both MIDI ports.
+        for release in (self.inp.cancel_callback, self.inp.close_port, self.out.close_port):
+            try:
+                release()
+            except Exception:
+                pass
 
 class IndexedBackend:
     @staticmethod

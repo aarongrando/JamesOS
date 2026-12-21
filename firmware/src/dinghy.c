@@ -59,7 +59,14 @@ static volatile uint32_t br_diagnostic_restore_in_progress;
 #include "pattern_frozen.h"
 static br_frozen_save br_frozen;
 #endif
-static br_pattern_snapshot br_ps_target_live, br_ps_target_stage;
+static br_pattern_snapshot br_ps_target_live;
+#if BR_PRODUCT_SMK37
+/* Keep the staged pattern with the other zero-initialized pattern
+ * buffers so the keyboard can keep its control tables in fast RAM. */
+static br_pattern_snapshot br_ps_target_stage __attribute__((section(".pool"), aligned(4)));
+#else
+static br_pattern_snapshot br_ps_target_stage;
+#endif
 /* A loaded project can have 4096 bytes of inactive patterns. The audio
  * handoff must also reserve a worst-case 4335-byte outgoing pattern, even
  * if the pattern is edited after the next one was queued. */
@@ -211,8 +218,10 @@ static struct {
      * built from step_chord_root (the step note when the page opened) with smk37_chord.h. */
     uint8_t step_chord_page, step_chord_root, step_chord_type, step_chord_ext, step_chord_spread;
     int8_t step_chord_voicing;
-    uint8_t chord_entry, chord_entry_part, chord_entry_step;   /* FM-1 Chord Entry latched on a step */
+    uint8_t chord_entry, chord_entry_part, chord_entry_step;   /* Chord Entry latched on a step */
+#if !BR_PRODUCT_SMK37
     uint32_t chord_entry_ignore;                              /* keys down when it began: not notes */
+#endif
     uint8_t step_press_created;   /* SMK-37: the held pad's step was placed by this press (its release keeps it) */
 #if BR_PRODUCT_SMK37
     uint8_t retrig_key, retrig_step, retrig_lane, retrig_part; /* key+1, zero when released */
@@ -1390,14 +1399,10 @@ static void br_app_init(void)
         br_part[p].mod = mod; br_part[p].fx = fx;
 #if BR_ENABLE_PLAITS
         /* Capture the starting sounds for INIT before loading the working
-         * project. Keep the FM-1's Analog VCF patch separate from SEL slot 1. */
+         * project. Keep the Analog VCF patch separate from SEL slot 1. */
         if (p < BR_SYNTH_PARTS) {
             static const br_bank_t *const default_sound[BR_SYNTH_PARTS] = {
-#if BR_PRODUCT_FM1
                 &br_init_analog_vcf,
-#else
-                &br_bank[0],
-#endif
                 &br_bank[23], &br_bank[12]
             };
             br_bank_state_t state;
@@ -1420,7 +1425,7 @@ static void br_app_init(void)
         }
         br_step_pos[p] = 0;
     }
-#if BR_ENABLE_PLAITS && BR_PRODUCT_FM1
+#if BR_ENABLE_PLAITS
     /* The shared delay lives on track 1. Capture its settings and the
      * master return with the patch so INIT also restores the wet sound. */
     br_part[0].fx.delay_engine = BR_DELAY_TAPE;
@@ -1565,13 +1570,17 @@ static int br_ps_tick_service(void)
 #endif
 /* Every waiting MIDI message, each under the foreground guard. The guard is taken before the message is:
  * taken first, a message was lost when the guard refused (audio halted, a restore under way). */
-#define BR_FOREGROUND_MIDI(handler) for (;;) { \
-    uint32_t br_midi_irq_state; \
-    if (!br_foreground_mutation_begin(&br_midi_irq_state)) return; \
-    if (!midi_get(&status, &d1, &d2)) { br_foreground_irq_restore(br_midi_irq_state); break; } \
-    handler(status, d1, d2); \
-    br_foreground_mutation_end(br_midi_irq_state); \
-    if (br_engine_pipeline_uncontained_fault_get()) return; \
+static int br_foreground_midi(void)
+{
+    uint8_t status, d1, d2;
+    uint32_t state;
+    for (;;) {
+        if (!br_foreground_mutation_begin(&state)) return 0;
+        if (!br_midi_input(&status, &d1, &d2)) { br_foreground_irq_restore(state); return 1; }
+        br_midi_played(status, d1, d2);
+        br_foreground_mutation_end(state);
+        if (br_engine_pipeline_uncontained_fault_get()) return 0;
+    }
 }
 static void br_app_tick_inner(void)
 {
@@ -1588,31 +1597,12 @@ static void br_app_tick_inner(void)
         br_foreground_mutation_end(irq_state);
     }
 #endif
-#if BR_CAP_DIN_MIDI
-#if !defined(FM1_DEVICE)
-    br_midi_sensing_check(&br_midi_sensing, fm1_ms);   /* (the device checks in its jack poll) */
-#endif
-    if (br_midi_sensing.lost) {                      /* the jack's sender is gone: let go of its notes */
-        uint32_t irq_state;
-        if (br_foreground_mutation_begin(&irq_state)) {
-            (void)br_midi_sensing_take(&br_midi_sensing);
-            br_midi_release_all();
-            br_foreground_mutation_end(irq_state);
-        }
-    }
-#endif
 #if BR_CHORD_VOICE && defined(FM1_DEVICE)
     {   /* Chord voices: how many may start now, from a decaying peak of the half times (instrument.h). */
         static uint32_t peak;
-        uint32_t last = fm1_audio_metrics.last_ticks, load = fm1_audio_metrics.load_q6 >> FM1_AUDIO_LOAD_SHIFT, room;
-        if (last > peak) peak = last; else peak -= (peak - last) >> 7;
-        if (peak > load) load = peak;
-        room = load < BR_CHORD_VOICE_LOAD_MAX ? (BR_CHORD_VOICE_LOAD_MAX - load) / BR_CHORD_VOICE_COST : 0u;
-        if (room > 7u) room = 7u;
-        /* With the count of overrun blocks since boot (a block that ran over lets a chord voice go; not the
-         * count 0x61 clears, whose fall would let one go too) and the time of this reading, never 0
-         * (instrument.h). */
-        br_chord_voice_room = BR_CHORD_ROOM(room, fm1_audio_metrics.overruns_boot, fm1_ms | 0x8000u);
+        uint32_t last = fm1_audio_metrics.last_ticks, average = fm1_audio_metrics.load_q6 >> FM1_AUDIO_LOAD_SHIFT;
+        /* 0x61 clears the interval counter. Only a new overrun since boot should prompt a fade. */
+        br_chord_voice_room = br_chord_room_reading(&peak, last, average, fm1_audio_metrics.overruns_boot, fm1_ms);
     }
 #endif
     uint32_t released, keys, handled_down = 0u;
@@ -1631,9 +1621,12 @@ static void br_app_tick_inner(void)
     buttons|=br_project_diag_down;released|=br_project_diag_up;
     br_project_diag_down=br_project_diag_up=0;
 #endif
-    uint32_t edges = fm1_input_note_snapshot(&keys);
 #if BR_PRODUCT_SMK37 && defined(FM1_DEVICE)
-    BR_FOREGROUND_MUTATE(br_smk_controls(buttons, released, &keys, &edges));
+    uint16_t outer_held, outer_edges;
+    uint32_t edges = smk_note_snapshot(&keys, &outer_held, &outer_edges);
+    BR_FOREGROUND_MUTATE(br_smk_controls(buttons, released, &keys, &edges, outer_held, outer_edges));
+#else
+    uint32_t edges = fm1_input_note_snapshot(&keys);
 #endif
 #if defined(FM1_PATTERN_PANEL_TEST) && FM1_PATTERN_PANEL_TEST
     /* Test input joins the ordinary key scan; physical input cancels it. */
@@ -1656,7 +1649,6 @@ static void br_app_tick_inner(void)
     uint32_t seq_grid;
     int32_t turn, select_turn;
     uint32_t save_active = 0u;
-    uint8_t status, d1, d2;
     /* A new press edge on a previously held key proves it was released and
      * pressed again between snapshots. Release the old voice before handling
      * the new press, including when that press was already released too. */
@@ -1667,17 +1659,53 @@ static void br_app_tick_inner(void)
             up &= ~bit;
         }
     }
-    br_ui.previous_keys = keys;
-    if (br_ui.retrig_key && !br_retrig_editing()) { br_ui.retrig_key = 0u; br_ui.redraw = 1u; }
+    /* A refused guard must not consume a key-up. Acknowledge it in the same
+     * critical section as the voice release below. */
+    br_ui.previous_keys = keys | up;
+    if (br_ui.retrig_key && (!br_retrig_editing()
+#if BR_PRODUCT_SMK37
+        || (down && (up & (1u << (br_ui.retrig_key - 1u))))   /* another pad takes over in this scan */
+#endif
+        )) { br_ui.retrig_key = 0u; br_ui.redraw = 1u; }
 #if defined(DINGHY_EMULATOR_SAVE) || defined(FM1_DEVICE) || defined(DINGHY_DEVICE_SAVE_TEST)
     save_active = es.mode != 0;
 #endif
-#if !BR_PRODUCT_SMK37
+#if BR_PRODUCT_SMK37
+    /* CHORD first + a lit pad latches that step. Pad first + CHORD keeps the step's four chord knobs.
+     * A pad selected while latched never falls through to a step toggle, even on an empty slot. */
+    if (br_ui.chord_entry && (save_active || (buttons & (1u << BTN_SAVE))))
+        BR_FOREGROUND_MUTATE(br_chord_entry_end());
+    if (!save_active && !locked_at_start && br_seq_grid_page() && br_ui.part < BR_SYNTH_PARTS &&
+        !br_is_kit(br_part[br_ui.part].sound.preset)) {
+        const uint32_t chord = 1u << BTN_EDIT;
+        if (br_ui.chord_entry && (buttons & chord)) {
+            BR_FOREGROUND_MUTATE(br_chord_entry_end());
+            buttons &= ~chord;
+            handled_down |= down;
+        } else if (br_ui.chord_entry || ((buttons | (br_ui.mode_pending & ~br_ui.mode_fired)) & chord)) {
+            for (k = 0; k < 27u; ++k) {
+                if (!(down & (1u << k)) || br_black_key(k)) continue;
+                uint32_t step = br_ui.step_bank * BR_BANK_STEPS + br_key_place(k);
+                BR_FOREGROUND_MUTATE(br_chord_entry_begin(step, 0u));
+                br_ui.mode_pending &= ~chord;
+                buttons &= ~chord;
+                handled_down |= down;
+                break;
+            }
+        }
+    }
+#endif
     /* Chord Entry: OCT-/OCT+ are the keyboard octave (not the step bank or their other gestures). */
     if (br_ui.chord_entry && !save_active && (buttons & ((1u << BTN_OCT_DOWN) | (1u << BTN_OCT_UP)))) {
         int32_t shift = ((buttons >> BTN_OCT_UP) & 1) - ((buttons >> BTN_OCT_DOWN) & 1);
         buttons &= ~((1u << BTN_OCT_DOWN) | (1u << BTN_OCT_UP));
         BR_FOREGROUND_MUTATE(br_chord_entry_octave(shift));
+    }
+#if BR_PRODUCT_SMK37
+    /* Consume delete on press, before the deferred bank and filter shortcuts. */
+    if (!save_active && !locked_at_start && (buttons & (1u << BTN_OCT_DOWN)) && br_smk_lock_held()) {
+        BR_FOREGROUND_MUTATE(br_plock_edit(BR_PLOCK_SLOTS));
+        buttons &= ~(1u << BTN_OCT_DOWN);
     }
 #endif
     if (reload_sounds && !locked_at_start) {   /* OCT- was the shift key: its own action does not follow */
@@ -1818,7 +1846,7 @@ static void br_app_tick_inner(void)
     /* GLO is a tap on release unless a SELECT gesture consumes the hold. */
     select_turn = fm1_enc_take(ENC_SELECT);
 #if BR_PRODUCT_SMK37
-    select_turn = 0;   /* no SELECT knob on the SMK-37 (the HAL gives none): K5..K8 are the page's knobs */
+    select_turn = 0;   /* Physical K5 is sampled below, once its modifier is known. */
 #endif
     if (buttons & (1u << BTN_GLO)) {
         if (!locked_at_start) {
@@ -1829,6 +1857,28 @@ static void br_app_tick_inner(void)
         }
         buttons &= ~(1u << BTN_GLO);
     }
+#if BR_PRODUCT_SMK37
+    /* KNOB BANK gives K5/K7 the FM-1 SELECT/PRESETS jobs. Sample before the deferred button
+     * taps (a final detent can arrive on release), and only once per scan. SEQ + KNOB BANK
+     * and OCT- + KNOB BANK keep their existing gestures. */
+    const uint32_t bank_bit = 1u << BTN_HOME;
+    uint32_t smk_bank = !save_active && !br_plock_keys() &&
+        ((buttons | released | fm1_in.buttons) & bank_bit) &&
+        !(fm1_in.buttons & ((1u << BTN_SEQ) | (1u << BTN_OCT_DOWN)));
+    uint32_t smk_filter = br_ui.glo_pending && !save_active && !locked_at_start &&
+        !br_retrig_editing() && !(fm1_in.buttons & (1u << BTN_SEQ));
+    int32_t smk_preset = smk_bank ? fm1_enc_take(ENC_KNOB3) : 0;
+    if (smk_bank || smk_filter) select_turn = fm1_enc_take(ENC_KNOB1);
+    if (smk_bank && (select_turn || smk_preset)) {
+        buttons &= ~bank_bit;
+        br_ui.mode_pending &= ~bank_bit;
+    }
+    if (smk_filter && select_turn && br_ui.glo_snap) {
+        br_ui.glo_used = 1u;
+        BR_FOREGROUND_MUTATE(br_select_turn(br_filter_snap_delta(select_turn)));
+        select_turn = 0;
+    }
+#endif
     /* GLO held + PLAY: the click track on or off. The transport does not change; a count-in is dropped. */
     if (br_ui.glo_pending && (buttons & (1u << BTN_PLAY)) && !save_active && !locked_at_start) {
         br_ui.glo_used = 1u; buttons &= ~(1u << BTN_PLAY);
@@ -1836,7 +1886,8 @@ static void br_app_tick_inner(void)
         br_message(br_click_on ? "CLICK ON" : "CLICK OFF");
         br_ui.redraw = 1u;
     }
-    if (br_ui.glo_pending && select_turn && !save_active && !locked_at_start && br_ui.page != BR_PAGE_SEQ) {
+    if (br_ui.glo_pending && select_turn && !save_active && !locked_at_start &&
+        (BR_PRODUCT_SMK37 || br_ui.page != BR_PAGE_SEQ)) {
         br_ui.glo_used = 1u;
         br_ui.page = BR_PAGE_MIX; br_ui.screen[BR_PAGE_MIX] = 1u;
         br_ui.edit_key = 0xffffffffu; br_ui.redraw = 1u;
@@ -1896,7 +1947,15 @@ static void br_app_tick_inner(void)
         const char *cue = 0;
 #if BR_PRODUCT_SMK37
         for (k = 0u; k < 4u; ++k) {
-            if (!BR_MODE_FIRES(k)) continue;
+            if (k == 2u) {
+                if ((br_ui.mode_pending & bank_bit) && smk_bank && fm1_ms - br_ui.mode_start[k] >= 400u) {
+                    if (br_kit_page() || br_retrig_page() || (br_seq_grid_page() && br_ui.part == BR_DRUM_PART))
+                        cue = "K5 LANE   K7 SOUND";
+                    else if (!br_sel_browse() && !br_ui.chord_entry)
+                        cue = br_ui.part == BR_DRUM_PART ? "K5 MASTER FILTER" : "K5 MASTER FILTER   K7 ENGINE";
+                }
+                continue;
+            }
 #else
         for (k = 0u; k < 2u; ++k) {
 #endif
@@ -1937,7 +1996,7 @@ static void br_app_tick_inner(void)
 #if defined(DINGHY_EMULATOR_SAVE) || defined(FM1_DEVICE) || defined(DINGHY_DEVICE_SAVE_TEST)
     if (es_input(&buttons, &released, keys)) {
         if (buttons & (1u << BTN_PLAY)) BR_FOREGROUND_MUTATE(br_buttons(1u << BTN_PLAY));
-        BR_FOREGROUND_MIDI(br_midi_played)
+        if (!br_foreground_midi()) return;
         br_ps_tick_transport();
         br_ps_tick_release();
         br_ps_tick_service();
@@ -1989,8 +2048,8 @@ static void br_app_tick_inner(void)
     }
     /* Release notes held across a transition to a non-playable page. */
     if (!br_page_plays_keys() && br_ui.page != BR_PAGE_PUNCH
-#if BR_PRODUCT_SMK37 && defined(FM1_DEVICE)
-        && !br_seq_grid_page()
+#if BR_PRODUCT_SMK37
+        && !br_seq_grid_page()  /* physical keybed plays independently of the step pads */
 #endif
         ) {
         for (k = 0; k < BR_PLAY_KEYS; ++k)
@@ -2002,7 +2061,8 @@ static void br_app_tick_inner(void)
     if (!locked_at_start && turn != 0) {
         if (br_retrig_page()) {
             if (!br_retrig_editing()) { br_ui.lane = (uint32_t)br_clip((int32_t)br_ui.lane + turn, 0, BR_DRUM_LANES - 1); br_ui.redraw = 1u; }
-        } else if (seq_grid && br_is_kit(br_part[br_ui.part].sound.preset)) {
+        } else if ((seq_grid && br_is_kit(br_part[br_ui.part].sound.preset)) || br_shape_page() ||
+                   (BR_PRODUCT_SMK37 && br_gate_page())) {   /* the open lane */
             BR_FOREGROUND_MUTATE(br_gate_select_lane((uint32_t)br_clip((int32_t)br_ui.lane + turn, 0, BR_DRUM_LANES - 1)));
         } else if (br_sel_browse()) {
             BR_FOREGROUND_MUTATE(br_sel_move(br_clip(turn, -4, 4)));
@@ -2022,18 +2082,18 @@ static void br_app_tick_inner(void)
         BR_FOREGROUND_MUTATE(br_algorithm_encoder_turn(turn));
     }
     turn = fm1_enc_take(ENC_PRESETS);
-#if BR_PRODUCT_SMK37
-    turn = 0;          /* no PRESETS knob: a later HOME page chooses the engine */
-#endif
-    if (!locked_at_start && turn != 0) {
+#if !BR_PRODUCT_SMK37
+    /* A held drum step takes the PRESETS encoder as its own sound (br_drum_lane_sound_turn). */
+    if (turn != 0 && (!locked_at_start || (br_step_press_pending() && br_ui.step_press_kit))) {
         BR_FOREGROUND_MUTATE(br_preset_encoder_turn(turn));
     }
+#endif
 
 #if BR_PRODUCT_SMK37
     /* Establish the step target before controls are sampled. Kit lane keys
      * sort ahead of white trigger keys; tonal black keys set insertion pitch
      * before a simultaneous white-key tap uses it. */
-    if (seq_grid && locked_at_start) {
+    if (seq_grid && (locked_at_start || br_ui.chord_entry)) {
         /* While a step is pending/editing, additional keyboard presses must
          * not audition or record a second target behind the held-step lock. */
         handled_down |= down & ((1u << 27) - 1u);
@@ -2041,7 +2101,7 @@ static void br_app_tick_inner(void)
         for (uint32_t pass = 0u; pass < 2u; ++pass) {
             for (k = 0; k < 27u; ++k) {
                 uint32_t bit = 1u << k;
-                if (!(down & bit) || (uint32_t)br_black_key(k) != (1u - pass)) continue;
+                if (!(down & bit) || (handled_down & bit) || (uint32_t)br_black_key(k) != (1u - pass)) continue;
                 BR_FOREGROUND_MUTATE(br_key_down(k, (keys & bit) != 0u));
                 handled_down |= bit;
             }
@@ -2086,6 +2146,13 @@ static void br_app_tick_inner(void)
         handled_down |= down & ((1u << 27) - 1u);
     }
 #endif
+#if BR_PRODUCT_SMK37
+    /* Decide the target after this scan's pad press and before its release. A chord or a held
+     * melodic step must never turn a SOUND gesture into an engine change. */
+    if (smk_preset && !br_retrig_page() && !br_ui.chord_entry &&
+        (!br_step_press_pending() || br_ui.step_press_kit))
+        BR_FOREGROUND_MUTATE(br_preset_encoder_turn(smk_preset));
+#endif
     if (br_step_press_pending() && br_ui.step_press_active &&
         (fm1_in.buttons & (1u << BTN_SEQ))) {
         if (!br_ui.step_edit_active) BR_FOREGROUND_MUTATE(br_step_edit_begin());
@@ -2103,10 +2170,27 @@ static void br_app_tick_inner(void)
                 BR_FOREGROUND_MUTATE(br_key_down(k, (keys & bit) != 0u)); handled_down |= bit;
             }
         }
+#if BR_PRODUCT_SMK37
+        if (smk_preset) BR_FOREGROUND_MUTATE(br_preset_encoder_turn(smk_preset));
+#endif
     }
     if (!br_fx_snap_context()) br_ui.fx_snap_pending = br_ui.fx_snap_used = 0u;
     br_encoder_sync(); /* Track/preset edits above can change the knob target. */
-    for (k = 0; k < 4u; k++) if ((turn = fm1_enc_take(ENC_KNOB1 + k)) != 0) {
+#if BR_PRODUCT_SMK37
+    /* Select the drum before a simultaneous K6..K8 edit. Consume K1..K4
+     * only once, even when a synth track is selected behind KIT SHAPE. */
+    const uint32_t kit_sounds = br_shape_page();
+    if (kit_sounds) {
+        for (k = 0; k < BR_DRUM_LANES; ++k)
+            if ((turn = fm1_enc_take(ENC_HOME1 + k)) != 0)
+                BR_FOREGROUND_MUTATE(br_smk_kit_sound_turn(k, turn));
+    }
+#endif
+    for (k = 0; k < 4u; k++) {
+#if BR_PRODUCT_SMK37
+        if ((!k && (smk_bank || smk_filter)) || (k == 2u && smk_bank)) continue;
+#endif
+        if (!(turn = fm1_enc_take(ENC_KNOB1 + k))) continue;
         if (br_step_press_pending()) {
             BR_FOREGROUND_MUTATE(br_step_edit_begin());
         }
@@ -2119,14 +2203,18 @@ static void br_app_tick_inner(void)
         } else adjusted = !k && (fm1_in.buttons & (1u << BTN_SEQ)) ? turn : br_control_input(k, turn);
         if (!br_ui.step_edit_active && !k && (fm1_in.buttons & (1u << BTN_SEQ)))
             BR_FOREGROUND_MUTATE(br_length_turn(adjusted));
-        else BR_FOREGROUND_MUTATE(br_control_turn(k, adjusted));
+        else BR_FOREGROUND_MUTATE(br_panel_turn(k, adjusted));
     }
 #if BR_PRODUCT_SMK37
-    /* K1..K4: the HOME main knobs of the selected track, whatever page is shown. Plain sound edits: never a
-     * step edit, never the SEQ-held length gesture, no snaps; they work while a step is held. */
-    for (k = 0; k < 4u; k++) if ((turn = fm1_enc_take(ENC_HOME1 + k)) != 0) {
-        br_encoder_sync();
-        BR_FOREGROUND_MUTATE(br_smk_home_knob_turn(k, turn));
+    /* A page change on SEQ release or a shorter track can invalidate the target. */
+    if (br_ui.chord_entry && !br_smk_entry_valid()) BR_FOREGROUND_MUTATE(br_chord_entry_end());
+    /* Outside KIT SHAPE, K1..K4 are the selected track's HOME main knobs.
+     * They can write a pinned parameter lock, but never change step length or use snaps. */
+    if (!kit_sounds) {
+        for (k = 0; k < 4u; k++) if ((turn = fm1_enc_take(ENC_HOME1 + k)) != 0) {
+            br_encoder_sync();
+            BR_FOREGROUND_MUTATE(br_smk_home_knob_turn(k, turn));
+        }
     }
 #endif
     /* A note played before release commits an ordinary octave gesture first. */
@@ -2160,13 +2248,13 @@ static void br_app_tick_inner(void)
 #endif
         }
         if ((up >> k) & 1u) {
-            BR_FOREGROUND_MUTATE(br_key_played(k, 0u, 0));
+            BR_FOREGROUND_MUTATE(br_key_played(k, 0u, 0); br_ui.previous_keys &= ~(1u << k));
 #if defined(BR_PATTERN_SONG) && defined(BR_PATTERN_OWNER_HOST)
             BR_PS_SERVICE_SELECTION();
 #endif
         }
     }
-    BR_FOREGROUND_MIDI(br_midi_played)
+    if (!br_foreground_midi()) return;
     BR_FOREGROUND_MUTATE(br_arp_record_drain());
     br_ps_tick_transport();
     br_ps_tick_release();
@@ -2179,19 +2267,28 @@ static void br_app_tick_inner(void)
     {   /* LED levels change at human speed: recompute them at most once a millisecond. */
         static uint32_t leds_ms = 0xffffffffu;
         if (fm1_ms != leds_ms) { leds_ms = fm1_ms; br_leds(); }
+        {   /* playback applied a step's parameter locks: the pages show the new values */
+            static uint32_t locks_seen;
+            if (locks_seen != br_plock_fired) { locks_seen = br_plock_fired; br_ui.redraw = 1u; }
+        }
 #if BR_PRODUCT_SMK37 && defined(FM1_DEVICE)
         br_smk_pad_lights();
 #endif
     }
     /* A frame goes out over several passes of this loop, at most BR_PASS_BYTES each (br_draw_pass_with), so
-     * input is serviced between its parts; a frame starts every BR_FRAME_MS or at once after an edit. */
-    if (br_ui.redraw || br_draw_more || fm1_ms - br_ui.last_draw >= BR_FRAME_MS) {
+     * input is serviced between its parts; a new edit bypasses the periodic refresh interval. */
+    if (br_ui.redraw || br_draw_more ||
+        (br_chart_shown.pending && fm1_ms - br_chart_shown.at >= BR_CHART_MS) ||
+        fm1_ms - br_ui.last_draw >= br_frame_interval()) {
 #if BR_AUDIO_FOREGROUND_FIXED8_PLAN
         /* A screen draw can hold the loop for milliseconds; hand the audio scheduler
          * any plan it is waiting on first. */
         br_audio_fixed8_foreground_service();
 #endif
-        if (!br_draw_more) br_ui.last_draw = fm1_ms;
+        if (!br_draw_more) {
+            br_ui.last_draw = fm1_ms;
+            if (++br_motion_third == 3u) br_motion_third = 0u;
+        }
         br_draw_more = (uint8_t)br_draw_pass_with(br_draw);
     } else if (br_mon.on && fm1_ms - br_mon.at >= BR_MON_MS) {
         br_monitor_overlay();

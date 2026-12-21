@@ -29,7 +29,7 @@
  *
  * FL_HOST_MODEL (tests/test_flash_wait.c): the test defines RAMFN, T4_CNT,
  * FL_CPU_RESET and FL_WDT_FEED first and the SFR primitives (fl_cs, fl_tx,
- * fl_rx, fl_enter, fl_exit, fl_inval) and irq_save / irq_restore after; all
+ * fl_rx_checked, fl_enter, fl_exit, fl_inval) and irq_save / irq_restore after; all
  * the rest is the device code.
  */
 #pragma once
@@ -124,20 +124,22 @@ RAMINL int fl_spi_wait(void)
     SPI0_CON |= 0x4000u;
     return n ? 0 : -1;
 }
-RAMINL void fl_tx(uint8_t b)
+RAMINL int fl_tx(uint8_t b)
 {
     SPI0_CON |= 8u; SPI0_CON &= ~0x1000u;
-    SPI0_BUF = b; fl_spi_wait();
+    SPI0_BUF = b;
+    int rc = fl_spi_wait();
     SPI0_CON &= ~8u;
+    return rc;
 }
-RAMINL uint8_t fl_rx(void)
+RAMINL int fl_rx_checked(uint8_t *v)
 {
-    uint8_t v;
     SPI0_CON |= 8u; SPI0_CON |= 0x1000u;
-    SPI0_BUF = 0xFFu; fl_spi_wait();
-    v = (uint8_t)SPI0_BUF;
+    SPI0_BUF = 0xFFu;
+    int rc = fl_spi_wait();
+    *v = (uint8_t)SPI0_BUF;
     SPI0_CON &= ~8u;
-    return v;
+    return rc;
 }
 RAMINL int fl_enter(fl_saved_t *s)
 {
@@ -180,14 +182,15 @@ RAMINL void fl_inval(uint32_t off, uint32_t len)
 #else
 /* host model (tests/test_flash_wait.c): the simulated part, defined by the test */
 static void fl_cs(int high);
-static void fl_tx(uint8_t b);
-static uint8_t fl_rx(void);
+static int fl_tx(uint8_t b);
+static int fl_rx_checked(uint8_t *v);
 static int fl_enter(fl_saved_t *s);
 static void fl_exit(const fl_saved_t *s);
 static void fl_inval(uint32_t off, uint32_t len);
 static uint32_t irq_save(void);
 static void irq_restore(uint32_t old);
 #endif /* !FL_HOST_MODEL */
+RAMINL uint8_t fl_rx(void) { uint8_t v; fl_rx_checked(&v); return v; }
 RAMINL void fl_addr(uint32_t a) { fl_tx((uint8_t)(a >> 16)); fl_tx((uint8_t)(a >> 8)); fl_tx((uint8_t)a); }
 RAMINL uint8_t fl_rdsr(uint8_t cmd) { uint8_t v; fl_cs(0); fl_tx(cmd); v = fl_rx(); fl_cs(1); return v; }
 RAMINL void fl_wren(void) { fl_cs(0); fl_tx(0x06); fl_cs(1); }
@@ -205,6 +208,11 @@ RAMINL void fl_wren(void) { fl_cs(0); fl_tx(0x06); fl_cs(1); }
  * read (word by word) by diagnostic 0xA1. */
 typedef struct { uint32_t late, erase_max_us, prog_max_us, resets, jedec; } fl_stats_t;
 static fl_stats_t fl_stats;
+#ifdef FL_APP_UNIT_ID
+/* Set once during the existing boot probe, before USB and audio start.
+ * A missed probe leaves BSS zero and HELLO omits this optional field. */
+static uint8_t fl_unit_id[16];
+#endif
 
 /* Poll busy from t0 (taken before the command). See the header comment.
  * After the part reset the same poll runs once more with no time left: busy
@@ -240,14 +248,51 @@ RAMINL int fl_wait_done(uint32_t t0, uint32_t normal_us, uint32_t ext_us,
 
 /* ---- entry points: IRQs OFF, args/buffers in RAM ---- */
 
+#ifdef FL_APP_UNIT_ID
+/* Share the command, dummy clocks and receive loop in copied RAM. A
+ * timeout terminates this transfer with CS high. Do not publish a partial
+ * serial, or let a failed optional read hide a successful JEDEC probe. */
+RAMINL int fl_identity_read(uint8_t cmd, uint8_t *dst, unsigned count)
+{
+    unsigned header = cmd == 0x4Bu ? 5u : 1u;
+    int rc = 0;
+    fl_cs(0);
+    for (unsigned i = 0; !rc && i < header; ++i) rc = fl_tx(i ? 0u : cmd);
+    for (unsigned i = 0; !rc && i < count; ++i) rc = fl_rx_checked(dst + i);
+    fl_cs(1);
+    return rc;
+}
+#endif
+
 static RAMFN uint32_t fl_jedec_ram(void)                 /* 24-bit JEDEC ID */
 {
     fl_saved_t s; uint32_t id;
     if (fl_enter(&s)) return 0;
+#ifndef FL_APP_UNIT_ID
     fl_cs(0); fl_tx(0x9F);
     id = (uint32_t)fl_rx() << 16; id |= (uint32_t)fl_rx() << 8; id |= fl_rx();
     fl_cs(1);
+#else
+    /* A single loop keeps both transfers in the no-call RAM section.
+     * Only P25Q80H and UC25HQ80 have a known 16-byte RUID layout. */
+    uint8_t jedec[3];
+    int valid = 0;
+    id = 0u;
+#if defined(__clang__)
+#pragma clang loop unroll(disable)
+#endif
+    for (unsigned serial = 0; serial < 2u; ++serial) {
+        if (fl_identity_read(serial ? 0x4Bu : 0x9Fu, serial ? fl_unit_id : jedec,
+                             serial ? sizeof fl_unit_id : sizeof jedec)) break;
+        if (serial) { valid = 1; break; }
+        id = (uint32_t)jedec[0] << 16 | (uint32_t)jedec[1] << 8 | jedec[2];
+        if (!fl_jedec_known(id) || (id != 0x856014u && id != 0xB36014u)) break;
+    }
+#endif
     fl_exit(&s);
+#ifdef FL_APP_UNIT_ID
+    if (!valid) for (unsigned i = 0; i < sizeof fl_unit_id; ++i) fl_unit_id[i] = 0;
+#endif
     fl_stats.jedec = id;
     return id;
 }

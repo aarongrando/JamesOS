@@ -54,9 +54,21 @@ enum {
     BR_TS_ACC_DELAY = 116,
     BR_TS_ACC_SEND = 120
 };
+/* Only the detailed trace consumes per-job timestamps and lap totals.
+ * The stage-only diagnostic reports slots 0..23. Avoid measuring the
+ * cost of the unused trace, particularly inside the streaming loops. */
+#if BR_AUDIO_TRACE
 #define BR_IDLE_STAMPS 124u
+#else
+#define BR_IDLE_STAMPS BR_IDLE_CHAIN
+#endif
 extern volatile uint32_t br_idle_stamp[BR_IDLE_STAMPS];
 #define BR_IDLE_STAMP(i) (br_idle_stamp[i] = fm1_ticks())
+#else
+#define BR_IDLE_STAMP(i) ((void)0)
+#endif
+#if BR_AUDIO_TRACE && defined(FM1_DEVICE)
+#define BR_TRACE_STAMP(i) BR_IDLE_STAMP(i)
 #define BR_IDLE_VAL(i, v) (br_idle_stamp[i] = (v))
 #define BR_IDLE_NOW() fm1_ticks()
 /* lap: add the ticks since `t` to accumulator i and restart the lap */
@@ -64,12 +76,10 @@ extern volatile uint32_t br_idle_stamp[BR_IDLE_STAMPS];
 #define BR_IDLE_JOB(job) ((uint32_t)((job) - br_audio_source_jobs) & 15u)
 #define BR_IDLE_CLEAR_ACC() do { uint32_t acc_; for (acc_ = BR_TS_ACC_WAITP; acc_ <= BR_TS_ACC_C0CH1; ++acc_) br_idle_stamp[acc_] = 0u; \
     for (acc_ = BR_TS_ACC_DRIVE; acc_ < BR_IDLE_STAMPS; ++acc_) br_idle_stamp[acc_] = 0u; } while (0)
-#if BR_AUDIO_TRACE
 uint32_t br_audio_trace_commit(uint32_t seq, uint32_t render_ticks, uint32_t ui_lcd_bytes, uint32_t ui_lcd_ticks);
 uint32_t br_audio_trace_read(uint32_t after, uint8_t *out);
-#endif
 #else
-#define BR_IDLE_STAMP(i) ((void)0)
+#define BR_TRACE_STAMP(i) ((void)0)
 #define BR_IDLE_VAL(i, v) ((void)0)
 #define BR_IDLE_NOW() 0u
 #define BR_IDLE_LAP(i, t) ((void)(t))

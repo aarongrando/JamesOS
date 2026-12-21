@@ -143,9 +143,15 @@ static uint32_t br_smk_link_chord(smk_link_chord_t *c, uint32_t repeat_pressed, 
  * entirely (no value, no peek, no pickup). */
 static void br_smk_faders_step(smk_fader_state_t *s, const uint8_t values[4], uint32_t bank_press)
 {
-    if (bank_press && br_smk_fader_bank_select(s->bank ^ 1u)) {
-        s->bank ^= 1u;
-        smk_fader_reset_pickup(s, values);
+    if (bank_press) {
+        /* KIT LEVEL and KIT SHAPE share a bank. Keep pickup and the LED
+         * when advancing to SHAPE. A held step only switches banks. */
+        uint32_t shape = s->bank && br_gate_page() && !br_step_press_pending() && !br_ui.step_edit_active;
+        uint32_t next = shape ? 1u : s->bank ^ 1u;
+        if (br_smk_fader_bank_select(next) && next != s->bank) {
+            s->bank = (uint8_t)next;
+            smk_fader_reset_pickup(s, values);
+        }
     }
     if (s->link != br_smk_fader_link) {         /* switched (chord or LOAD): fader 2 picks up anew */
         s->link = br_smk_fader_link;

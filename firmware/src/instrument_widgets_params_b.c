@@ -383,7 +383,7 @@ static uint32_t br_param_env_b(uint32_t k, const br_control_t *c, uint32_t kind,
     (void)k; (void)c; (void)kind; (void)env;
     return 0u;
 }
-/* FX/MOD RATE turns with the evolving clock (still when silent and stopped). */
+/* FX/MOD RATE follows the effect's rate through the orbit's own clock. */
 static uint32_t br_param_animated_b(uint32_t k, uint32_t kind)
 {
     (void)k;

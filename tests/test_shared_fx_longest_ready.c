@@ -62,8 +62,120 @@ static void measured_tail(void)
     memset(br_audio_fusion_job_history, 0, sizeof br_audio_fusion_job_history);
 }
 
+static void split_edges(void)
+{
+    setup();
+    br_audio_source_fx_fusion_active = 1u;
+    br_audio_split_state[0] = 0u;
+    br_fx_job_cost[0] = UINT32_MAX;
+    assert(!br_audio_split_track(0u, BR_BLOCK));
+    br_fx_job_cost[0] = BR_AUDIO_SPLIT_ON_TICKS;
+    assert(!br_audio_split_track(0u, BR_BLOCK));
+    ++br_fx_job_cost[0];
+    assert(!br_audio_split_track(0u, BR_BLOCK - 1u));
+    assert(br_audio_split_track(0u, BR_BLOCK));
+    br_fx_job_cost[0] = BR_AUDIO_SPLIT_OFF_TICKS;
+    assert(br_audio_split_track(0u, BR_BLOCK));
+    --br_fx_job_cost[0];
+    assert(!br_audio_split_track(0u, BR_BLOCK));
+    br_fx_job_cost[0] = 0u;
+}
+
+/* With all three effects split, the four drum lanes and independent
+ * return still have to fit and retain their exact dependencies. */
+static void full_queue(void)
+{
+    setup();
+    br_gd_run = 1u;
+    for (uint32_t p = 0; p < BR_SYNTH_PARTS; ++p)
+        br_fx_job_cost[p] = BR_AUDIO_SPLIT_ON_TICKS + 1u;
+    assert(br_audio_build_fusion_jobs(bus, BR_BLOCK) == 12u);
+    br_audio_source_queue.count = 12u;
+    assert(br_audio_source_graph_layout(bus, BR_BLOCK, 12u, br_audio_source_queue.deadline_tick));
+    br_audio_source_job_t lane = br_audio_source_jobs[3];
+    assert(lane.kind == BR_AUDIO_JOB_SOURCE);
+    lane.activity_class = 1u;
+    assert(br_audio_fusion_robust_activity_floor(&lane) ==
+           (BR_AUDIO_FM1_SCHEDULER ? 4608u : 3584u) * (BR_BLOCK / BR_AUDIO_NATIVE_RENDER_MAX));
+    assert(br_audio_source_jobs[7].kind == BR_AUDIO_JOB_KIT_FINALIZE);
+    assert(br_audio_source_jobs[11].kind == BR_AUDIO_JOB_SHARED_REVERB);
+    for (uint32_t p = 0; p < BR_SYNTH_PARTS; ++p) {
+        assert(br_audio_source_jobs[p].kind == BR_AUDIO_JOB_TRACK_SOURCE);
+        assert(br_audio_source_jobs[8u + p].kind == BR_AUDIO_JOB_TRACK_FX);
+        assert(br_audio_source_jobs[8u + p].predecessor == p);
+        br_fx_job_cost[p] = BR_AUDIO_SPLIT_OFF_TICKS - 1u;
+    }
+    assert(br_audio_build_fusion_jobs(bus, BR_BLOCK) == 9u);
+    for (uint32_t p = 0; p < BR_SYNTH_PARTS; ++p) {
+        assert(br_audio_source_jobs[p].kind == BR_AUDIO_JOB_FUSED_TRACK);
+        br_fx_job_cost[p] = 0u;
+    }
+}
+
+static uint32_t layout_ok(uint32_t count)
+{
+    return br_audio_source_graph_layout(bus, BR_BLOCK, count, br_audio_source_queue.deadline_tick);
+}
+
+/* The exact shape must reject every malformed descriptor even when the
+ * queue does not use a fixed plan. Change just one field at a time. */
+static void check_descriptors(uint32_t count)
+{
+    br_audio_source_queue.count = count;
+    assert(br_audio_worker_source_queue_context_valid(&br_audio_source_queue));
+    assert(layout_ok(count));
+    for (uint32_t i = 0; i < count; ++i) {
+        br_audio_source_job_t *j = &br_audio_source_jobs[i];
+        br_audio_source_job_t saved = *j;
+#define REJECT(change) do { change; assert(!layout_ok(count)); *j = saved; } while (0)
+        REJECT(j->frames = 0u);
+        REJECT(j->frames += 1u);
+        REJECT(j->output = 0);
+        REJECT(j->part = BR_PARTS);
+        REJECT(j->kind = BR_AUDIO_JOB_KIND_LIMIT);
+        REJECT(j->lane_mask ^= 1u);
+        REJECT(j->predecessor ^= 1u);
+        REJECT(j->predecessor2 ^= 1u);
+        REJECT(j->predecessor3 ^= 1u);
+        REJECT(j->predecessor4 ^= 1u);
+#undef REJECT
+    }
+    br_audio_source_queue.fixed_plan_active = 1u;
+    assert(!layout_ok(count));  /* no assignments */
+    br_audio_source_queue.fixed_plan_active = 0u;
+    assert(layout_ok(count));
+}
+
+/* The four-lane FM-1 omits the two-group planner. Check the actual
+ * job counts for all split masks, with and without the independent FX
+ * return, and for short blocks that cannot take either kind of tail. */
+static void four_lane_counts(void)
+{
+    for (unsigned kit = 0; kit < 2; ++kit)
+        for (unsigned fx = 0; fx < 2; ++fx)
+            for (unsigned split = 0; split < 8; ++split) {
+                setup();
+                br_mode[BR_DRUM_PART] = kit ? 4u : 0u;
+                br_gd_run = fx;
+                unsigned expected = kit ? 8u + fx : 4u;
+                for (unsigned p = 0; p < BR_SYNTH_PARTS; ++p) {
+                    unsigned on = (split >> p) & 1u;
+                    br_fx_job_cost[p] = on ? BR_AUDIO_SPLIT_ON_TICKS + 1u : 0u;
+                    if (kit) expected += on;
+                }
+                assert(br_audio_build_fusion_jobs(bus, BR_BLOCK) == expected);
+                if (kit) check_descriptors(expected);
+                assert(br_audio_build_fusion_jobs(bus, BR_BLOCK / 2u) == (kit ? 8u : 4u));
+            }
+    br_gd_run = 0u;
+    for (unsigned p = 0; p < BR_SYNTH_PARTS; ++p) br_fx_job_cost[p] = 0u;
+}
+
 int main(void)
 {
+    four_lane_counts();
+    split_edges();
+    full_queue();
     measured_tail();
     /* Delay alone also consumes the previous block. A second return
      * shares that same job, even when every track stays fused. */

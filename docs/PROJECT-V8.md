@@ -38,7 +38,7 @@ covers the stored envelope with the checksum field zeroed.
 
 Decode the active pattern and reconstruct the omitted 3,008 bytes before
 validating the complete session. Compact output requires canonical JSES
-versions 17 through 22 and an exact match for every reconstructed byte.
+versions 17 through 23 and an exact match for every reconstructed byte.
 A mismatch makes the original ineligible for compact conversion.
 
 The C interface returns the input envelope version in

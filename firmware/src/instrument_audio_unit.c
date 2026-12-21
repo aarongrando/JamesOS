@@ -31,9 +31,9 @@ uint8_t br_leveler_on;
 br_compressor_config_t br_source_compressor = BR_COMP_DEFAULTS;
 uint32_t br_source_compressor_revision = 0xffffffffu;
 #if defined(__ELF__) && !defined(DINGHY_HOST) && !defined(DINGHY_WEB)
-int32_t br_comp_key[BR_PARTS][BR_BLOCK] __attribute__((section(".pool")));
+int32_t br_comp_key[BR_COMP_KEY_ROWS][BR_BLOCK] __attribute__((section(".pool")));
 #else
-int32_t br_comp_key[BR_PARTS][BR_BLOCK];
+int32_t br_comp_key[BR_COMP_KEY_ROWS][BR_BLOCK];
 #endif
 
 #include "instrument_presets.c"

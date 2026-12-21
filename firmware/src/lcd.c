@@ -96,14 +96,18 @@ static void lcd_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint1
 }
 
 /* ST7789V init. Format: cmd, n, n data bytes; cmd 0x00 = wait (data byte: ms on the TIMER4 crystal timebase). */
+/* Both displays draw the same low-level RGB565 glow. Use the FM-1 1.1 curve
+ * for both polarities so the SMK does not depend on the screen's default gamma. */
+#define LCD_GAMMA_CURVE 14, 0xD0, 0x0D, 0x14, 0x0B, 0x0B, 0x07, 0x3A, 0x44, 0x50, 0x08, 0x13, 0x13, 0x2D, 0x32
 #if BR_PRODUCT_SMK37
-/* SMK-37 Pro: reset, then 16-bit colour, scan direction and IPS inversion; voltage and gamma stay at the
- * defaults. */
+/* SMK-37 Pro: keep the screen's own voltage and power settings. */
 static const uint8_t LCD_SEQ[] = {
     0x01, 0,                     /* SWRESET */
     0x00, 1, 150,
     0x11, 0,                     /* SLPOUT */
     0x00, 1, 120,
+    0xE0, LCD_GAMMA_CURVE,       /* PVGAMCTRL */
+    0xE1, LCD_GAMMA_CURVE,       /* NVGAMCTRL */
     0x3A, 1, 0x55,               /* COLMOD: RGB565 */
     0x36, 1, 0x00,               /* MADCTL: top-left origin, RGB order */
     0x21, 0,                     /* INVON: IPS panel */
@@ -133,8 +137,8 @@ static const uint8_t LCD_SEQ[] = {
     0xC4, 1, 0x20,               /* VDVS */
     0xC6, 1, 0x0F,               /* FRCTRL2: 60 Hz */
     0xD0, 2, 0xA6, 0xA1,         /* PWCTRL1 */
-    0xE0, 14, 0xD0, 0x0D, 0x14, 0x0B, 0x0B, 0x07, 0x3A, 0x44, 0x50, 0x08, 0x13, 0x13, 0x2D, 0x32,   /* PVGAMCTRL */
-    0xE1, 14, 0xD0, 0x0D, 0x14, 0x0B, 0x0B, 0x07, 0x3A, 0x44, 0x50, 0x08, 0x13, 0x13, 0x2D, 0x32,   /* NVGAMCTRL */
+    0xE0, LCD_GAMMA_CURVE,       /* PVGAMCTRL */
+    0xE1, LCD_GAMMA_CURVE,       /* NVGAMCTRL */
     0x36, 1, 0x00,               /* MADCTL: top-left origin, RGB order */
     0x3A, 1, 0x55,               /* COLMOD: RGB565 */
     0xE7, 1, 0x00,               /* SPI2EN: one data line */
@@ -143,6 +147,7 @@ static const uint8_t LCD_SEQ[] = {
     0x13, 0,                     /* NORON */
 };
 #endif
+#undef LCD_GAMMA_CURVE
 
 static void lcd_init(void)
 {

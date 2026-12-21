@@ -108,6 +108,7 @@ static void measure(uint32_t ms, uint64_t *avg, uint64_t *worst)
 {
     tot = frame_worst = frame_now = 0;
     run_ms(ms);
+    /* Normalize to the original 42 ms budget even during fast motion. */
     *avg = tot * BR_FRAME_MS / ms; *worst = frame_worst;
 }
 static void scene(uint32_t page, uint32_t screen, uint32_t part)
@@ -145,7 +146,122 @@ static void dma_reuse(void)
 }
 
 static void blank_art(void) {}
-#if BR_PRODUCT_FM1
+
+/* Exercise the black-span map through the real slicing and DMA machinery.
+ * The reference writes the full rectangles, including every skipped pixel. */
+static uint32_t checked_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                             uint32_t ink, uint32_t remaining)
+{
+    ui_test_lcd_pixel_bytes = ui_test_lcd_blits = 0;
+    br_pass.on = 1u; br_pass.more = 0u;
+    br_pass.sent = BR_PASS_BYTES - remaining;
+    cv_begin(w, h, C_BLACK);
+    for (uint32_t r = 0; r < h; ++r) {
+        for (uint32_t c = 0; c < w; ++c) {
+            uint16_t color = ink && c == ink - 1u && r == h / 2u ? 0x1234u : 0u;
+            cv_px[r * w + c] = swap16(color);
+            shot[(y + r) * 240u + x + c] = color;
+        }
+    }
+    br_canvas_send(x, y);
+    CHECK(ui_test_lcd_pixel_bytes <= remaining, "black trim overfilled the first pass");
+    br_pass.on = 0u; br_pass.sent = 0u;
+    uint32_t total = ui_test_lcd_pixel_bytes;
+    while (cv_held) {
+        ui_test_lcd_pixel_bytes = 0;
+        br_draw_pass_with(blank_art);
+        CHECK(ui_test_lcd_pixel_bytes <= BR_PASS_BYTES, "black trim overfilled a later pass");
+        total += ui_test_lcd_pixel_bytes;
+    }
+    lcd_sync();
+    CHECK(!memcmp(shot, fb, sizeof shot), "black trim differs at %u,%u size %ux%u ink %u", x, y, w, h, ink);
+    return total;
+}
+
+static void motion_budget(void)
+{
+    br_ui.page = BR_PAGE_HOME;
+    CHECK(br_frame_interval() == BR_FRAME_MS, "quiet screen ran fast");
+    br_playing = 1;
+    br_motion_load(79, 100, 0);
+    CHECK(br_frame_interval() == 16 && BR_CHART_MS == 16, "unexpected motion limit");
+    br_motion_load(80, 100, 0);
+    CHECK(br_frame_interval() == BR_FRAME_MS && BR_CHART_MS == 50, "load ignored");
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        br_motion_load(70, 100, 0);
+        br_motion_load(70, 100, 0);
+        CHECK(br_frame_interval() == BR_FRAME_MS, "motion resumed too soon");
+        if (!cycle) br_motion_load(71, 100, 0);
+    }
+    br_motion_load(70, 100, 0);
+    CHECK(br_frame_interval() == 16, "motion did not recover");
+    br_motion_load(20, 100, 1);
+    CHECK(br_frame_interval() == BR_FRAME_MS, "overrun ignored");
+    br_motion_hold = br_playing = 0;
+    br_ui.page = BR_PAGE_LFO;
+    CHECK(br_frame_interval() == 16, "stopped LFO ran slowly");
+    br_ui.page = BR_PAGE_HOME;
+}
+
+static void queued_curve(void)
+{
+    br_pass.epoch += 0x9e3779b9u;
+    cv_begin(60, 62, C_BLACK);
+    br_curve_blit(0);
+    lcd_sync();
+    memcpy(shot, fb, sizeof shot);
+    for (unsigned takeover = 0; takeover < 2; ++takeover) {
+        cv_begin(60, 62, C_BLACK);
+        for (unsigned i = 0; i < 4; ++i) {
+            unsigned x = i * 19, y = i * 16 + 1;
+            uint16_t ink = takeover ? 0 : BR_GLOBAL_ACC;
+            cv_px[y * 60 + x] = swap16(ink);
+            shot[(86 + y) * 240 + x] = ink;
+        }
+        br_pass.on = 1; br_pass.sent = BR_PASS_BYTES; br_pass.more = 0;
+        ui_test_lcd_pixel_bytes = 0;
+        br_curve_blit(0);
+        br_pass.on = br_pass.sent = 0;
+        CHECK(cv_held && cv_count == 4 && br_pass.more && !cv_idle_scratch(3584),
+              "four graph regions must own the canvas together");
+        host_note_pressed = 1;
+        CHECK(br_draw_pass_with(blank_art) && ui_test_lcd_pixel_bytes == 32u,
+              "graph did not yield between windows");
+        host_note_pressed = 0;
+        if (takeover) cv_begin(240, 40, C_BLACK);
+        else br_draw_pass_with(blank_art);
+        lcd_sync();
+        CHECK(!cv_held && !cv_count && ui_test_lcd_pixel_bytes == 128u &&
+              !memcmp(shot, fb, sizeof shot), "graph queue lost pixels (takeover %u)", takeover);
+    }
+    br_pass.epoch += 0x9e3779b9u;
+}
+
+static void black_trim(void)
+{
+    lcd_sync();
+    memcpy(shot, fb, sizeof shot);
+    /* Prime the whole band through three DMA passes, then skip a black repeat. */
+    checked_rect(0, 38, 240, 36, 0, BR_PASS_BYTES);
+    CHECK(!checked_rect(0, 38, 240, 36, 0, BR_PASS_BYTES), "empty route badge resent");
+    CHECK(checked_rect(0, 38, 240, 36, 127, 0) == 20u, "deferred cell did not stay tight");
+    CHECK(checked_rect(0, 38, 240, 36, 0, BR_PASS_BYTES) == 20u, "old badge not erased tightly");
+    /* A narrow mark crossing an edge invalidates both cells, even if its
+     * light is on just one side. Cover each edge of the display too. */
+    checked_rect(19, 53, 2, 1, 2, BR_PASS_BYTES);
+    CHECK(checked_rect(0, 38, 240, 36, 0, BR_PASS_BYTES) == 40u, "cross-cell mark lost");
+    for (uint32_t c = 1; c <= 240; ++c)
+        checked_rect(0, 38, 240, 36, c, c % 2 ? 0u : BR_PASS_BYTES);
+    checked_rect(0, 38, 240, 36, 0, BR_PASS_BYTES);
+    /* Both margins may coincide with header or cue rows. */
+    checked_rect(0, 32, 60, 60, 0, 6600u);
+    checked_rect(0, 31, 60, 2, 1, 0u);
+    checked_rect(0, 32, 60, 60, 0, 0u);
+    checked_rect(180, 156, 60, 60, 0, 0u);
+    checked_rect(180, 214, 60, 3, 60, 100u);
+    checked_rect(180, 156, 60, 60, 0, 0u);
+}
+
 /* An event can land after the band was drawn, while its predecessor
  * still owns the wire. The simulated transfer completes on poll three
  * unless an event arrives or mode 4 simulates a stalled SPI. */
@@ -172,10 +288,15 @@ static void input_during_dma(void)
         br_pass.sent = 1200u; br_pass.more = 0u; br_pass.t0 = BR_DRAW_NOW();
         dma_mode = mode; dma_polls = 0;
         br_canvas_send(0, 10);
-        dma_mode = 0;
         br_pass.on = 0u; br_pass.sent = 0u;
+        if (mode == 4u) {
+            CHECK(dma_polls == 3u && cv_held && br_pass.more && !ui_test_lcd_blits,
+                  "busy DMA did not return to the foreground with an intact canvas");
+            for (unsigned n = 0; n < 256u && cv_held; ++n) br_draw_pass_with(blank_art);
+        }
+        dma_mode = 0;
         if (!interrupt) {
-            CHECK(dma_polls == (mode == 1u ? 3u : BR_LCD_POLL_LIMIT) && !cv_held && !br_pass.more,
+            CHECK(dma_polls == (mode == 1u ? 3u : 3u * 256u) && !cv_held && !br_pass.more,
                   "DMA wait %u did not return to the driver", mode);
         } else {
             CHECK(dma_polls == 2u && br_pass.more && cv_held == rows &&
@@ -195,7 +316,6 @@ static void input_during_dma(void)
             CHECK(fb[y * 240u] == C_WHITE && fb[y * 240u + 59u] == C_WHITE, "lost row %u", y);
     }
 }
-#endif
 
 /* Include blank runs, a single lit pixel at each position, dense
  * strips, an unaligned start and every possible tail length. */
@@ -245,7 +365,7 @@ static void repeated_marks(void)
     br_art = saved;
 }
 
-#if BR_PRODUCT_FM1 && BR_PIXEL_ICONS
+#if BR_PIXEL_ICONS
 /* The two-column shortcut must follow the pen's exact tie rule in both
  * directions, including lines clipped at either edge of the canvas. */
 static void adjacent_columns(void)
@@ -869,9 +989,10 @@ int main(void)
     uint64_t avg, worst;
     host_init_resources();
     dma_reuse();
-#if BR_PRODUCT_FM1
     input_during_dma();
-#endif
+    black_trim();
+    motion_budget();
+    queued_curve();
     strip_hash();
     repeated_marks();
     br_app_init(); fm1_ms = 5000; br_intro_until = 0; br_ui.redraw = 1;
@@ -954,7 +1075,7 @@ int main(void)
     scene(BR_PAGE_HOME, 0, 0);
     printf("worst pass so far: %llu B\n", (unsigned long long)pass_worst);
     CHECK(pass_worst <= BR_PASS_BYTES, "a pass sent %llu B (budget %u)", (unsigned long long)pass_worst, BR_PASS_BYTES);
-#if BR_PRODUCT_FM1 && BR_PIXEL_ICONS
+#if BR_PIXEL_ICONS
     curve_windows();
     light_layouts();
     clean_labels();
@@ -977,7 +1098,7 @@ int main(void)
         static const uint8_t enc[4] = {2, 2, 2, 3};
         static const uint32_t budget[4] = {24000u, 26000u, 4000u, 12000u};
         btn(9); run_ms(1500);
-#if BR_PRODUCT_FM1 && BR_PIXEL_ICONS
+#if BR_PIXEL_ICONS
         lcd_sync();
         unsigned lit = 0;
         for (unsigned y = 128; y < 202; ++y)

@@ -28,6 +28,9 @@
 #include "../plaits/upstream/plaits/wavetable_pack.h"
 #include "../hal/fm1_drum_profile.h"
 #include "../hal/fm1_hot_code_policy.h"
+#if FM1_PACK_RAM_CODE
+#include "ram_code_unpack.h"
+#endif
 #include "../hal/fm1_led_levels.h"
 #include "../hal/fm1_battery.h"
 #include "../hal/fm1_runtime_trace.h"
@@ -179,6 +182,11 @@ static void fm1_runtime_irq_profile_snapshot(uint32_t out[7])
 static uint32_t platform_audio_render_half(int32_t *out, uint32_t frames)
 {
     uint32_t i, offset, result;
+#if BR_IDLE_STAGE_TICKS && defined(FM1_DEVICE) && !BR_AUDIO_TRACE
+    /* Mark optional stages absent before starting the measurement. */
+    uint32_t absent = fm1_ticks() - 1u;
+    for (i = 1u; i <= 20u; ++i) br_idle_stamp[i] = absent;
+#endif
     BR_IDLE_STAMP(0);
     if (br_engine_pipeline_uncontained_fault_get())
         return FM1_AUDIO_RENDER_UNCONTAINED;
@@ -228,8 +236,12 @@ enum { ENC_HOME1 = 8, ENC_HOME2 = 9, ENC_HOME3 = 10, ENC_HOME4 = 11 };
 /* USB AUDIO = MASTER / FULL (TEMPO, knob 4; saved with the project). MASTER: the MASTER knob also sets the level of the audio a
  * computer records over USB. FULL: the recording is taken before the knob, at the level the knob
  * gives all the way up; the knob then sets only the speaker and the phones. */
+#include "usb_track.h"
 #ifndef BR_USB_AUDIO_FULL
 #define BR_USB_AUDIO_FULL 1                     /* both products; 0 compiles all of it out */
+#endif
+#if BR_USB_TRACK_CAPTURE && !BR_USB_AUDIO_FULL
+#error "Track capture needs the wide USB input clamp"
 #endif
 #if BR_USB_AUDIO_FULL
 static volatile uint8_t fm1_usb_audio_full;     /* 0 MASTER, 1 FULL; written by the foreground only */
@@ -564,6 +576,9 @@ static volatile uint32_t midi_in_overflow;   /* no jack: set only after an updat
 #define SETTINGS_AT 0x000FC000u                 /* one 4 KiB sector of Felucca's globals area */
 #define FL_RANGE_OK(off, n) (FL_IN(off, n, FL_OTA_LO, FL_OTA_HI) || FL_IN(off, n, SETTINGS_AT, SETTINGS_AT + 0x1000u) || FL_IN(off, n, 0x97000u, 0xB1000u))
 #endif
+/* The normal application can offer an optional, read-only JCP unit ID.
+ * The loader has no JCP endpoint and does not need to read a serial. */
+#define FL_APP_UNIT_ID 1
 #include "fm1_flash.h"
 #include "fm1_cpu1_cache_start.h"
 #if FM1_MBOOT_RUNTIME_396
@@ -1120,6 +1135,15 @@ static void midi_send(uint32_t st, uint32_t d1, uint32_t d2)   /* from the main 
  * render it only scans, counts and feeds the USB audio stream (as sloopDX main.c) */
 /* Placed in the normal .ram_audio region copied by fm1_cstart.
  * This is not the strict, call-free .ram_text flash routine section. */
+#if BR_PRODUCT_SMK37 && BR_MIDI_SEQ_OUT
+/* Keep the keyboard's nested USB service behind one RAM-to-flash call.
+ * Both services already run from flash. Keep the audio endpoint first. */
+static void smk_render_usb_service(void)
+{
+    uac_service();
+    if (fm1_midi_out_pending(&br_midi_out_schedule)) midi_out_service();
+}
+#endif
 #define FM1_TIMER5_RAM_ATTR \
     __attribute__((section(".ram_audio.scanner"), noinline, used))
 FM1_TIMER5_RAM_ATTR void fm1_timer5_irq(void)
@@ -1173,10 +1197,14 @@ FM1_TIMER5_RAM_ATTR void fm1_timer5_irq(void)
 #endif
     if (in_audio) {
         if (usb_due) {
+#if BR_PRODUCT_SMK37 && BR_MIDI_SEQ_OUT
+            void (* volatile uac_service_fn)(void) = smk_render_usb_service;
+#else
             void (* volatile uac_service_fn)(void) = uac_service;
+#endif
             uac_service_fn();
         }
-#if BR_MIDI_SEQ_OUT
+#if BR_MIDI_SEQ_OUT && !BR_PRODUCT_SMK37
         /* The timed MIDI output does not wait for the render to end: what is due goes now. */
         if (usb_due && fm1_midi_out_pending(&br_midi_out_schedule)) {
             void (* volatile midi_out_service_fn)(void) = midi_out_service;
@@ -1349,6 +1377,9 @@ static void platform_audio_block_done(int32_t *out, uint32_t n)
     }
 #if FELUCCA_UAC
     if (!tapped) uac_tap(out, n);
+#if BR_USB_TRACK_CAPTURE
+    br_usb_track_release();
+#endif
 #endif
     (void)tapped;
     ++audio_block_commits;
@@ -1421,6 +1452,11 @@ static void br_idle_stage_finish(void)
     uint32_t s[BR_IDLE_CHAIN], d[BR_IDLE_WORDS], i;
     for (i = 0u; i < BR_IDLE_CHAIN; ++i) s[i] = br_idle_stamp[i];
     br_idle_stamp[22] = br_idle_stamp[23] = 0u;                 /* CPU1 marks: valid only if a stream job set them */
+    /* Muted callbacks can skip the engine, and silent blocks can skip
+     * the stream. A skipped stage has zero duration. Walk backwards to
+     * the next mark, comparing offsets so a TIMER4 wrap stays valid. */
+    for (i = 20u; i; --i)
+        if (s[i] - s[0] > s[i + 1u] - s[0]) s[i] = s[i + 1u];
     for (i = 0u; i < 21u; ++i) d[i] = s[i + 1u] - s[i];
     d[21] = s[21] - s[0];
     d[22] = s[22] ? s[22] - s[18] : 0u;
@@ -2565,8 +2601,19 @@ void fm1_cstart(void)
     d = _mboot_clock_end;
 #endif
     for (; d < _data_end; s++, d++) *d = *s;
+#if FM1_PACK_RAM_CODE
+    /* The guard above checked both destinations and their shared boundary.
+     * Keep CPU1 held and IRQs off until the complete image passes readback. */
+    extern const uint16_t _ram_pack_start[], _app_slot_end[];
+    uintptr_t packed = (uintptr_t)_ram_pack_start, limit = (uintptr_t)_app_slot_end;
+    if (packed >= limit ||
+        !fm1_unpack_ram_code(_ram_pack_start, limit - packed, (void *)_rt_start,
+                             ((uintptr_t)_ra_end - (uintptr_t)_rt_start) / 2u))
+        for (;;) { }  /* watchdog reset */
+#else
     for (s = _rt_load, d = _rt_start; d < _rt_end; s++, d++) *d = *s;
     for (s = _ra_load, d = _ra_start; d < _ra_end; s++, d++) *d = *s;
+#endif
 #if !defined(FM1_DEVELOPMENT_DIAGNOSTICS) || FM1_DEVELOPMENT_DIAGNOSTICS
     for (early_p33_i = 0u; early_p33_i < 6u; ++early_p33_i)
         fm1_early_p33_snapshot[early_p33_i] = early_p33[early_p33_i];

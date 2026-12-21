@@ -20,7 +20,7 @@
 #include "../hal/fm1_cpu1_snapshot.h"
 #include "../hal/fm1_cpu1_stack_march.h"
 #ifndef FM1_AUDIO_METRICS_WORDS
-#define FM1_AUDIO_METRICS_WORDS 10u    /* 0x60 reply words (platform.c fm1_audio_metrics_snapshot) */
+#define FM1_AUDIO_METRICS_WORDS 10u    /* the 0x60 prefix from platform.c, before the clock-stop word */
 #endif
 #if defined(DINGHY_HOST) || defined(DINGHY_WEB)
 #if !defined(BR_DIAGNOSTIC_TEST)
@@ -50,6 +50,7 @@ static uint32_t br_diagnostic_chunks[BR_DIAGNOSTIC_CHUNK_WORDS];
 static uint32_t br_diagnostic_upload_length;
 static uint32_t br_diagnostic_upload_ms;      /* fm1_ms at the upload's last piece: an abandoned upload ends after 120 s */
 #if defined(FM1_DEVICE) && defined(FM1_PATTERN_DEVICE) && FM1_PATTERN_DEVICE && defined(FM1_PATTERN_RUNTIME_TARGET_LINK_ONLY) && FM1_PATTERN_RUNTIME_TARGET_LINK_ONLY
+#include "project_restore_info.h"
 static uint32_t br_import_nonce, br_import_length, br_import_slot, br_import_state, br_import_last_ms;
 static int br_import_result;
 static char br_import_name[PS_NAME_BYTES];
@@ -530,7 +531,7 @@ static int fm1_app_command(uint32_t cmd, const uint8_t *body, uint32_t n,
         }
         *reply_n=2u+FM1_PROJECT_LIST_PAGE*(1u+PS_NAME_BYTES);return 1;
     }
-    if (cmd==0xdbu && !n) { reply[0]='P';reply[1]='E';reply[2]='X';reply[3]=1u;*reply_n=4u;return 1; }
+    if (cmd == 0xdbu) return fm1_project_restore_info(body, n, reply, reply_n);
     if (br_export_nonce && ((cmd>=0xd6u && cmd<=0xdau) || cmd==0x63u || cmd==0x64u || cmd==0x65u)) return 0;
 #if defined(FM1_PATTERN_RAW_EXPORT) && FM1_PATTERN_RAW_EXPORT
     if(cmd==0xe4u && !n) { reply[0]='P';reply[1]='R';reply[2]='X';reply[3]=1u;*reply_n=4u;return 1; }
@@ -674,7 +675,8 @@ static int fm1_app_command(uint32_t cmd, const uint8_t *body, uint32_t n,
      * last, worst, overruns, halves, UAC under/overruns, adjust up/down (as before; the UAC words
      * are zero in distribution builds, which do not keep them), then the
      * average half (ticks, exponential over 64 halves), the overruns since boot, and why a followed
-     * clock stopped the transport (midi_clock_diag.h; 0 without MIDI clock; 0x61 leaves it). */
+     * clock stopped the transport (midi_clock_diag.h; 0 without MIDI clock; 0x61 leaves it).
+     * tools/fm1_install.py reads word 4 (halves) to tell a recent restart from a running unit. */
     if (cmd == 0x60u && !n) {
         uint32_t metrics[FM1_AUDIO_METRICS_WORDS];
         fm1_audio_metrics_snapshot(metrics);
@@ -890,9 +892,9 @@ static int fm1_app_command(uint32_t cmd, const uint8_t *body, uint32_t n,
             br_diagnostic_snapshot_valid = 0u;
             br_diagnostic_upload_length = 0u;
             memcpy((uint8_t *)&br_diagnostic_session, body + 2u, count);
-            /* JSES versions 17 to 22 are accepted (br_restore validates the rest). */
+            /* JSES versions 17 to 23 are accepted (br_restore validates the rest). */
             if (memcmp(br_diagnostic_session.b, "JSES", 4) ||
-                (br_diagnostic_session.b[4] != BR_V17_VERSION && br_diagnostic_session.b[4] != BR_V21_VERSION && br_diagnostic_session.b[4] != BR_V20_VERSION && br_diagnostic_session.b[4] != BR_V19_VERSION &&
+                (br_diagnostic_session.b[4] != BR_V17_VERSION && br_diagnostic_session.b[4] != BR_V22_VERSION && br_diagnostic_session.b[4] != BR_V21_VERSION && br_diagnostic_session.b[4] != BR_V20_VERSION && br_diagnostic_session.b[4] != BR_V19_VERSION &&
                  br_diagnostic_session.b[4] != BR_V18_VERSION && br_diagnostic_session.b[4] != BR_V17_LEGACY_VERSION) || br_diagnostic_session.b[5]) return 0;
             br_diagnostic_upload_length = sizeof(br_session_t);
         }

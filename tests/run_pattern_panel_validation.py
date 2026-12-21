@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the real-app pattern/song UI test on the host; never access hardware."""
 import argparse
+from app_profile import app_flags
 from pathlib import Path
 import subprocess
 
@@ -23,6 +24,7 @@ def main():
                     help='Use existing host objects only when their C++ sources/headers are unchanged')
     ap.add_argument('--device-save', action='store_true')
     args = ap.parse_args()
+    FLAGS[:] = app_flags(FLAGS, default='historical')
     if args.device_save: FLAGS.append('-DPS_DEVICE_SAVE_TEST=1')
     out = ROOT / 'build/pattern-panel-validation-test'
     out.mkdir(parents=True, exist_ok=True)

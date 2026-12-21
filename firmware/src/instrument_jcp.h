@@ -216,7 +216,7 @@ static void jcp_step_read(uint32_t part, uint32_t lane, uint32_t step, uint8_t *
     memset(r, 0, JCP_STEP_BYTES);
     if (part == BR_DRUM_PART) {
         r[0] = (uint8_t)((BR_STEP_HIT(word) >> lane & 1u) | (BR_STEP_ACC(word) >> lane & 1u) << 2);
-        r[7] = (uint8_t)(br_seq_kit_retrig[step][lane] & 63u);
+        r[7] = br_seq_kit_retrig[step][lane];   /* bits 6-7: the step's own sound */
     } else {
         r[0] = (uint8_t)(((word & BR_STEP_ON) ? 1u : 0u) | ((word & BR_STEP_TIE) ? 2u : 0u));
         if (word & BR_STEP_ON) { r[7] = (uint8_t)BR_STEP_CHORD_OFFSET(word, 0u); r[8] = (uint8_t)BR_STEP_CHORD_OFFSET(word, 1u); r[9] = (uint8_t)BR_STEP_CHORD_OFFSET(word, 2u); }
@@ -239,7 +239,7 @@ static uint32_t jcp_step_write(uint32_t part, uint32_t lane, uint32_t step, cons
         word |= 1u << lane;
         word = (r[0] & 4u) ? word | (1u << (lane + 8u)) : word & ~(1u << (lane + 8u));
         br_part[part].step[step] = word;
-        br_seq_kit_retrig[step][lane] = (uint8_t)(r[7] & 63u);
+        br_seq_kit_retrig[step][lane] = r[7];
     } else {
         uint32_t word = BR_NOTE_STEP(note, velocity) | ((r[0] & 2u) ? BR_STEP_TIE : 0u);
         if (r[7] > 31u || r[8] > 31u || r[9] > 31u) return JCP_BAD_ARGUMENT;
@@ -276,7 +276,7 @@ static void jcp_stored_step_read(const br_pattern_snapshot *s, uint32_t part, ui
         r[2] = s->kit_velocity[step][lane];
         length = s->kit_length[step][lane];
         r[5] = s->kit_condition[step][lane]; r[6] = (uint8_t)s->kit_micro[step][lane];
-        r[7] = (uint8_t)(s->kit_retrig[step][lane] & 63u);
+        r[7] = s->kit_retrig[step][lane];
     } else {
         r[0] = (uint8_t)(((word & BR_STEP_ON) ? 1u : 0u) | ((word & BR_STEP_TIE) ? 2u : 0u));
         if (word & BR_STEP_ON) {
@@ -304,12 +304,12 @@ static uint32_t jcp_stored_step_write(br_pattern_snapshot *s, uint32_t part, uin
         if (!on) {                                  /* as br_step_trigger_clear leaves a drum step */
             s->step[part][step] = word;
             s->kit_retrig[step][lane] = 0u; s->kit_pitch[step][lane] = 255u; s->kit_micro[step][lane] = 0;
-            s->kit_note[step][lane] = 255u; s->kit_velocity[step][lane] = 100u;
+            s->kit_velocity[step][lane] = 100u;
             s->kit_length[step][lane] = 0u; s->kit_condition[step][lane] = BR_STEP_COND_ALWAYS;
             return JCP_OK;
         }
         s->step[part][step] = word | 1u << lane | ((r[0] & 4u) ? 1u << (lane + 8u) : 0u);
-        s->kit_retrig[step][lane] = (uint8_t)(r[7] & 63u);
+        s->kit_retrig[step][lane] = r[7];
         s->kit_pitch[step][lane] = (uint8_t)(note < 36u ? 36u : note > 84u ? 84u : note);
         s->kit_velocity[step][lane] = (uint8_t)velocity;
         s->kit_length[step][lane] = (uint16_t)length;
@@ -480,9 +480,9 @@ static uint32_t jcp_modes(uint8_t *o)
 #define JCP_LANES (BR_SYNTH_PARTS + BR_DRUM_LANES)
 static struct {
     uint32_t next_ms, state_ms, lane_hash[JCP_LANES];
-    uint16_t changes, seq, song, used;
+    uint16_t edits, seq, song, used;
     uint8_t state[20], mix[5], modes[4];
-    uint8_t lane, rehash, wait, told, primed;
+    uint8_t lane, rehash, wait, primed;
 } jcp_watch;
 
 static int jcp_notice(uint32_t cmd, uint32_t n)         /* the body is at jcp_out + 6; 0: sent */
@@ -496,7 +496,10 @@ static int jcp_notice(uint32_t cmd, uint32_t n)         /* the body is at jcp_ou
     w = 4u + jcp_pack7(jcp_out, 7u + n, jcp_wire_buf + 4u);
     jcp_wire_buf[w++] = 0xF7u;
     if (jcp_notice_wire(jcp_wire_buf, w)) return -1;
-    ++jcp_watch.seq; jcp_watch.told = 1u;
+    ++jcp_watch.seq;
+    /* STATE, SONG and PATTERN_INFO also move during playback. They cannot account for
+     * a pending sound edit. Only notices that describe edits can replace OTHER. */
+    if (cmd == 0x71u || cmd == 0x43u || cmd == 0x44u || cmd == 0x30u) jcp_watch.wait = 0u;
     return 0;
 }
 static uint32_t jcp_lane_hash(uint32_t k)       /* the steps a lane plays, and how many */
@@ -528,11 +531,20 @@ static uint16_t jcp_used_mark(void)
     return 1u;
 #endif
 }
+/* Watch edits independently of transport, tempo and song position. In particular a
+ * bar can coincide with a CC or OCT- + SAVE. PING and OTHER still include both. */
+static uint32_t jcp_edit_sum(void)
+{
+    uint32_t p, sum = br_master.revision + br_swing;
+    for (p = 0u; p < BR_PARTS; ++p) sum += br_part[p].revision * (p + 3u);
+    return sum;
+}
+static uint16_t jcp_edit_mark(void) { uint32_t sum = jcp_edit_sum(); return (uint16_t)(sum ^ sum >> 16); }
 /* What the client just did itself is not news: take it as the new mark. */
 static void jcp_watch_rebase(uint32_t cmd, const uint8_t *b, uint32_t n)
 {
     uint8_t mix[5];
-    jcp_watch.changes = jcp_changes();
+    jcp_watch.edits = jcp_edit_mark();
     (void)jcp_mixer(mix); memcpy(jcp_watch.mix, mix, sizeof mix);
     (void)jcp_modes(mix); memcpy(jcp_watch.modes, mix, sizeof jcp_watch.modes);
     jcp_watch.song = jcp_song_mark(); jcp_watch.used = jcp_used_mark();
@@ -548,7 +560,7 @@ static void br_jcp_watch(void)
 {
     uint8_t *o = jcp_out + 6u, now[20];
     uint32_t k, n;
-    uint16_t changes;
+    uint16_t edits;
     if (jcp_flush()) return;                     /* a kept reply goes first; nothing else may use the wire buffer */
     if (jcp_stream.on) { jcp_stream_next(); return; }
     if (!br_jcp.notices) { jcp_watch.primed = 0u; return; }
@@ -558,14 +570,14 @@ static void br_jcp_watch(void)
     if (!jcp_watch.primed) {                    /* a new listener: what is there now is the mark */
         for (k = 0u; k < JCP_LANES; ++k) jcp_watch.lane_hash[k] = jcp_lane_hash(k);
         (void)jcp_state(jcp_watch.state); (void)jcp_mixer(jcp_watch.mix); (void)jcp_modes(jcp_watch.modes);
-        jcp_watch.changes = jcp_changes(); jcp_watch.song = jcp_song_mark(); jcp_watch.used = jcp_used_mark();
-        jcp_watch.lane = jcp_watch.rehash = jcp_watch.wait = jcp_watch.told = 0u; jcp_watch.state_ms = fm1_ms;
+        jcp_watch.edits = jcp_edit_mark(); jcp_watch.song = jcp_song_mark(); jcp_watch.used = jcp_used_mark();
+        jcp_watch.lane = jcp_watch.rehash = jcp_watch.wait = 0u; jcp_watch.state_ms = fm1_ms;
         br_control_turned = 0u; jcp_watch.primed = 1u;
         return;
     }
-    /* the counter moved: by the end of one round of the lanes, a notice below has told why, or OTHER does */
-    changes = jcp_changes();
-    if (changes != jcp_watch.changes) { jcp_watch.changes = changes; if (!jcp_watch.wait) jcp_watch.told = 0u; jcp_watch.wait = (uint8_t)(JCP_LANES + 2u); }
+    /* Give a specific notice one round of the lanes to explain the counter. Coalesce a sweep of CCs. */
+    edits = jcp_edit_mark();
+    if (edits != jcp_watch.edits) { jcp_watch.edits = edits; jcp_watch.wait = (uint8_t)(JCP_LANES + 2u); }
     /* knobs a hand turned: the place and the value, as KNOB_SET would be asked. The step knobs are told as steps. */
     if (br_control_turned) {
         uint32_t page = br_ui.page, screen = br_ui.screen[page];
@@ -584,7 +596,7 @@ static void br_jcp_watch(void)
             if (page == BR_PAGE_SEQ) jcp_watch.rehash = JCP_LANES; /* a track's length: its lanes are read again */
         }
     }
-    /* the panel, the transport, the pattern, the tempo: at once when one changes, and four times a second while playing */
+    /* Show changes immediately. Refresh the playhead up to four times a second. */
     n = jcp_state(now);
     if (memcmp(now, jcp_watch.state, 12u) || memcmp(now + 16u, jcp_watch.state + 16u, 4u) ||
         (br_playing && (uint32_t)(fm1_ms - jcp_watch.state_ms) >= 250u && memcmp(now + 12u, jcp_watch.state + 12u, 4u))) {
@@ -623,19 +635,19 @@ static void br_jcp_watch(void)
         if (jcp_watch.rehash) --jcp_watch.rehash;
         jcp_watch.lane = (uint8_t)((k + 1u) % JCP_LANES);
     }
-    if (jcp_watch.wait && !--jcp_watch.wait && !jcp_watch.told) {       /* nothing above told why: something else changed */
+    if (jcp_watch.wait && !--jcp_watch.wait) {
+        uint16_t changes = jcp_changes();
         o[0] = JCP_OK; o[1] = (uint8_t)changes; o[2] = (uint8_t)(changes >> 8);
-        (void)jcp_notice(0x03u, 3u);
+        if (jcp_notice(0x03u, 3u)) jcp_watch.wait = 1u;    /* full send queue, try again next tick */
     }
 }
 
 static uint16_t jcp_changes(void)               /* moves whenever a setting, a step or the arrangement changes */
 {
-    uint32_t p, sum = br_master.revision + br_bpm + br_swing + br_playing * 7u;
+    uint32_t sum = jcp_edit_sum() + br_bpm + br_playing * 7u;
 #ifdef BR_PATTERN_SONG
     sum += br_ps_state.changes + br_ps_state.active * 11u + br_ps_state.used;
 #endif
-    for (p = 0u; p < BR_PARTS; ++p) sum += br_part[p].revision * (p + 3u);
     return (uint16_t)(sum ^ sum >> 16);
 }
 
@@ -728,6 +740,19 @@ static void jcp_handle(uint32_t head, uint32_t seq, uint32_t cmd, const uint8_t 
 #else
         len = jcp_text(o, 30u, "HOST");
 #endif
+#ifdef FL_APP_UNIT_ID
+        /* HELLO bit 2 requests the chip ID after the terminated identity.
+         * Reject a floating bus, erased bytes and any other constant fill.
+         * Normal discovery never exposes an ID or changes reply length. */
+        if ((b[4] & 4u) && len + sizeof fl_unit_id <= JCP_BODY_MAX) {
+            for (uint32_t i = 1u; i < sizeof fl_unit_id; ++i) if (fl_unit_id[i] != fl_unit_id[0]) {
+                o[25] = sizeof fl_unit_id;
+                memcpy(o + len, fl_unit_id, sizeof fl_unit_id);
+                len += sizeof fl_unit_id;
+                break;
+            }
+        }
+#endif
     } else if (cmd == 0x03u) {                                      /* PING */
         uint16_t c = jcp_changes();
         uint32_t dropped = jcp_dropped_requests();
@@ -774,11 +799,11 @@ static void jcp_handle(uint32_t head, uint32_t seq, uint32_t cmd, const uint8_t 
         if (chosen == BR_PRESET_COUNT) { o[0] = want == 255u ? JCP_NOT_AVAILABLE : JCP_BAD_ARGUMENT; goto send; }
         o[1] = (uint8_t)(want == 255u ? at : want); o[2] = (uint8_t)count; o[3] = (uint8_t)chosen; o[4] = (uint8_t)at;
         len = jcp_text(o, 5u, br_sound_name(chosen));               /* as the HOME page writes it */
-    } else if (cmd == 0x47u || cmd == 0x48u) {                      /* DRUM_VOICE: lane (its sound now), or lane and choice 0..2 -> choice, choices, the lane's choice now, name. DRUM_VOICE_SET: lane, choice; the same reply (capability 0x2000000) */
+    } else if (cmd == 0x47u || cmd == 0x48u) {                      /* DRUM_VOICE: lane (its sound now), or lane and choice 0..3 -> choice, choices, the lane's choice now, name. DRUM_VOICE_SET: lane, choice; the same reply (capability 0x2000000) */
         uint32_t lane, choice, now;
         br_sound_t *kit = &br_part[BR_DRUM_PART].sound;
-        if ((cmd == 0x48u ? n != 2u : n != 1u && n != 2u) || b[0] >= BR_DRUM_LANES || (n == 2u && b[1] >= 3u)) { o[0] = JCP_BAD_ARGUMENT; goto send; }
-        lane = b[0]; now = br_drum_lane_choice(kit->drum_voice_mask, lane); if (now >= 3u) now = 0u;
+        if ((cmd == 0x48u ? n != 2u : n != 1u && n != 2u) || b[0] >= BR_DRUM_LANES || (n == 2u && b[1] >= BR_DRUM_LANE_CHOICES)) { o[0] = JCP_BAD_ARGUMENT; goto send; }
+        lane = b[0]; now = br_drum_lane_choice(kit->drum_voice_mask, lane);
         if (cmd == 0x48u && b[1] != now) {
             if (jcp_hands_on() || br_retrig_editing()) { o[0] = JCP_BUSY; goto send; }
             br_part[BR_DRUM_PART].revision++;                       /* as the lane's sound control does */
@@ -788,8 +813,8 @@ static void jcp_handle(uint32_t head, uint32_t seq, uint32_t cmd, const uint8_t 
             now = b[1];
         }
         choice = n == 2u ? b[1] : now;
-        o[1] = (uint8_t)choice; o[2] = 3u; o[3] = (uint8_t)now;
-        len = jcp_text(o, 4u, br_drum_voice_name[br_drum_voice_id(br_drum_set_lane_choice(0u, lane, choice), lane)]);
+        o[1] = (uint8_t)choice; o[2] = BR_DRUM_LANE_CHOICES; o[3] = (uint8_t)now;
+        len = jcp_text(o, 4u, br_drum_voice_name[br_drum_lane_voice(lane, choice)]);
     } else if (cmd == 0x43u) {                                      /* MIXER: nothing to read; or track mutes, track solos, drum mutes, drum solos (one bit each) to set */
         uint32_t p, tracks = (1u << BR_PARTS) - 1u, lanes = (1u << BR_DRUM_LANES) - 1u;
         if (n != 0u && n != 4u) { o[0] = JCP_BAD_LENGTH; goto send; }

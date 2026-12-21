@@ -50,10 +50,45 @@ static const br_chord_voice_t *voice_with(uint32_t p, uint32_t note)
 }
 static void quiet(void) { fm1_in.notes = 0u; ticks(900); }
 
+#if defined(BR_TEST_INSTRUMENT_AUDIO)
+/* Ask the real redraw path to service the two-core planner. A SAVE/restore
+ * transaction must also cancel work queued against the old session. */
+static void foreground_plan(void)
+{
+    static const uint32_t roles[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+    static const uint32_t work[7][2] = {
+        {2500, 2400}, {3000, 2700}, {2800, 3100}, {3000, 3000},
+        {2650, 2850}, {2900, 3200}, {2600, 2600},
+    };
+    static const uint32_t last[2] = {1200, 1200};
+    uint8_t core[8], order[8], count[2];
+    uint32_t span;
+    assert(br_audio_foreground_fixed8_state == BR_AUDIO_FOREGROUND_FIXED8_FREE);
+    br_audio_foreground_fixed8_publish(HALF_FRAMES, BR_DRUM_PART, 20000u, roles, work, last);
+    assert(br_audio_foreground_fixed8_state == BR_AUDIO_FOREGROUND_FIXED8_INPUT);
+    br_ui.redraw = 1u; ++fm1_ms; br_app_tick();
+    assert(br_audio_foreground_fixed8_state == BR_AUDIO_FOREGROUND_FIXED8_RESULT);
+    assert(br_audio_foreground_fixed8_take_candidate(HALF_FRAMES, BR_DRUM_PART, 20000u,
+                                                      roles, work, last, core, order, count, &span));
+    assert(count[0] && count[1] && count[0] + count[1] == 8u && span && span < 20000u);
+
+    br_audio_foreground_fixed8_publish(HALF_FRAMES, BR_DRUM_PART, 20000u, roles, work, last);
+    assert(br_audio_foreground_fixed8_state == BR_AUDIO_FOREGROUND_FIXED8_INPUT);
+    assert(br_quiescent_transaction_begin());
+    br_quiescent_transaction_end();
+    br_ui.redraw = 1u; ++fm1_ms; br_app_tick();
+    assert(br_audio_foreground_fixed8_state == BR_AUDIO_FOREGROUND_FIXED8_FREE);
+    puts("redraw serves fixed8 work and a transaction invalidates stale plans");
+}
+#endif
+
 int main(void)
 {
     uint64_t silent;
     br_app_init(); fm1_ms = 2000;
+#if defined(BR_TEST_INSTRUMENT_AUDIO)
+    foreground_plan();
+#endif
     for (uint32_t i = 0u; i < 7u; ++i) br_midi_channels[i] = (uint8_t)(i + 1u);
     br_part[0].sound.voice_mode = 2u; br_part[1].sound.voice_mode = 2u;
     tick();

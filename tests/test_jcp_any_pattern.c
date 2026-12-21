@@ -189,6 +189,103 @@ static void wait_bar(void)                       /* until the next bar line has 
     steps(12);
 }
 
+/* Exercise the notice clock independently of the audio block size. */
+static void notice_run(uint32_t ms) { while (ms--) ui_tick(); }
+
+static uint16_t playing_ping(void)
+{
+    uint32_t p, sum = br_master.revision + br_bpm + br_swing + br_playing * 7u;
+    sum += br_ps_state.changes + br_ps_state.active * 11u + br_ps_state.used;
+    for (p = 0u; p < BR_PARTS; ++p) sum += br_part[p].revision * (p + 3u);
+    CHECK(request(0x03u, 0, 0) == JCP_OK && reply_n == 9u && reply[1] == 1u);
+    CHECK((reply[2] | (uint16_t)reply[3] << 8) == (uint16_t)(sum ^ sum >> 16));
+    return (uint16_t)(reply[2] | (uint16_t)reply[3] << 8);
+}
+
+/* Check the wire, including the PING value a listener can compare to a cached snapshot. */
+static void expect_playing_notices(uint32_t states, uint32_t songs, uint32_t other)
+{
+    const uint8_t *wire;
+    uint8_t m[160];
+    uint16_t counter = playing_ping();
+    uint32_t n, state_count = 0u, song_count = 0u, other_count = 0u;
+    while ((n = jcp_host_notice_take(&wire))) {
+        uint32_t d = jcp_unpack7(wire + 4u, n - 5u, m, sizeof m);
+        CHECK(d >= 8u && m[1] == 2u && m[6] == JCP_OK);
+        if (m[3] == 0x41u) { ++state_count; CHECK(m[4] == 20u && m[7] == 1u); }
+        else if (m[3] == 0x39u) { ++song_count; CHECK(m[4] == 1u); }
+        else { ++other_count; CHECK(m[3] == 0x03u && m[4] == 3u && (m[7] | (uint16_t)m[8] << 8) == counter); }
+    }
+    if (state_count != states || song_count != songs || other_count != other)
+        printf("notices at %u ms: %u STATE, %u SONG, %u OTHER, expected %u, %u and %u\n",
+               (unsigned)fm1_ms, state_count, song_count, other_count, states, songs, other);
+    CHECK(state_count == states && song_count == songs && other_count == other);
+}
+
+static void advance_steps(uint32_t count)
+{
+    while (count--) { br_step_pos[0] = (br_step_pos[0] + 1u) % 16u; notice_run(125); }
+}
+
+static void test_playing_notices(void)
+{
+    const uint8_t hello[] = {0x34, 0x12, 1, 1, 3, 't', 0}, *wire;
+    uint32_t i, original = br_part[0].sound.plaits_harmonics;
+    uint16_t before;
+    br_saved_sound_take();
+    br_playing = 1u; br_mpe_part = 0u; br_midi_channels[0] = 1u;
+    while (jcp_host_notice_take(&wire)) { }
+    CHECK(request(0x01, hello, sizeof hello) == JCP_OK);
+    notice_run(50);
+    before = playing_ping();
+    for (i = 0u; i < 5u; ++i) {
+        advance_steps(8); expect_playing_notices(4u, 0u, 0u);
+        CHECK(playing_ping() == before);                /* no change from five seconds of playback */
+    }
+    /* CC and OCT- + SAVE both change a sound. A playhead STATE falls inside each watch window. */
+    advance_steps(1);
+    br_midi(0xB0u, 75u, (uint8_t)(original ^ 1u));
+    CHECK(br_part[0].sound.plaits_harmonics == (original ^ 1u) && playing_ping() != before);
+    advance_steps(3); expect_playing_notices(2u, 0u, 1u);
+    before = playing_ping();
+    advance_steps(1); br_sounds_reload();
+    CHECK(br_part[0].sound.plaits_harmonics == original && playing_ping() != before);
+    advance_steps(3); expect_playing_notices(2u, 0u, 1u);
+    /* A CC sweep needs one refresh after the final value, not one per event. */
+    for (i = 0u; i < 25u; ++i) { br_midi(0xB0u, 71u, (uint8_t)i); notice_run(10); }
+    expect_playing_notices(0u, 0u, 0u);
+    advance_steps(4); expect_playing_notices(2u, 0u, 1u);
+    /* Leave eight STATE messages waiting. A failed OTHER must be retried once room returns. */
+    for (i = 0u; i < 8u; ++i) { advance_steps(1); notice_run(125); }
+    before = playing_ping();
+    br_midi(0xB0u, 75u, (uint8_t)(original ^ 2u)); notice_run(300);
+    CHECK(playing_ping() != before);
+    expect_playing_notices(8u, 0u, 0u);
+    notice_run(500); expect_playing_notices(0u, 0u, 1u);
+    notice_run(500); expect_playing_notices(0u, 0u, 0u);
+    /* Bar crossings change the PING counter and send SONG, even within one block.
+     * Only a simultaneous sound edit should add OTHER. */
+    br_playing = 0u; notice_run(50);
+    br_ps_state.song_length = 2u;
+    br_ps_state.entry[0].pattern = br_ps_state.entry[1].pattern = br_ps_state.active;
+    br_ps_state.entry[0].bars = br_ps_state.entry[1].bars = 2u;
+    CHECK(fm1_arr_set_mode(&br_ps_state, FM1_SONG_MODE_SONG) == FM1_ARR_OK);
+    br_playing = 1u; notice_run(100);
+    CHECK(br_ps_state.song_enabled && br_ps_state.song_position == 0u);
+    while (jcp_host_notice_take(&wire)) { }
+    before = playing_ping();
+    br_midi(0xB0u, 75u, (uint8_t)(original ^ 3u)); notice_run(75);
+    CHECK(fm1_arr_bar(&br_ps_state) && !br_ps_state.song_position && playing_ping() != before);
+    notice_run(400); expect_playing_notices(0u, 1u, 1u);
+    br_sounds_reload(); notice_run(75);
+    CHECK(fm1_arr_bar(&br_ps_state) && br_ps_state.song_position == 1u);
+    notice_run(400); expect_playing_notices(1u, 1u, 1u);
+    before = playing_ping();
+    CHECK(fm1_arr_bar(&br_ps_state) && playing_ping() != before);
+    notice_run(400); expect_playing_notices(0u, 1u, 0u);
+    br_playing = 0u;
+}
+
 int main(void)
 {
     static record a[7][BR_STEPS], b[7][BR_STEPS], c[7][BR_STEPS];
@@ -369,6 +466,7 @@ int main(void)
       button(BTN_PLAY); steps(20);
       printf("full store: pattern %u refused with FULL at %u of %u bytes, nothing changed, switches still work\n", target + 1u, bytes, limit); }
 
+    test_playing_notices();
     printf("%s: %d checks, %d failed\n", failures ? "FAILED" : "jcp any pattern ok", checks, failures);
     return failures ? 1 : 0;
 }

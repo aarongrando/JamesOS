@@ -106,25 +106,17 @@ static volatile uint16_t smk_pad_pressed;
 static volatile uint8_t smk_pad_velocity[SMK_NPAD];
 static volatile uint32_t smk_pad_tick[SMK_NPAD];   /* fm1_ticks() at each pad's last hit or release */
 
-static int smk_pad_holds_key(uint32_t key)
-{
-    uint16_t held = smk_pad_down;
-    for (uint32_t pad = 0; pad < SMK_NPAD; ++pad)
-        if ((held & (1u << pad)) && SMK_WHITE_NOTE[pad] == key) return 1;
-    return 0;
-}
-
 #define SMK_TRIM_FLASH 0xC1000u   /* USRTRIM: the factory calibration record ("trimdat"), never written here */
 /* 5-point velocity curves (trimdata, flash 0xC1000: +0x08 16 pads x 5 u16, +0xA8 37 keys x 5 u16) */
 static uint16_t smk_trim_pad[SMK_NPAD][5], smk_trim_key[FM1_NKEY][5];
 
 /* ------------------------------------------------------------------ state --- */
 static volatile struct {
-    uint32_t notes;              /* bit n = note key n (0 = F3 .. 26 = G5): keybed keys 5..31 | the pads */
+    uint32_t notes;              /* bit n = note key n (0 = F3 .. 26 = G5): keybed keys 5..31 */
     uint32_t buttons;            /* debounced: bit i = button i (0..17) */
     uint32_t pressed, released;  /* button edges since the last fm1_input_edges() */
-    uint32_t notes_pressed;      /* note-key press edges since the last fm1_input_note_edges() */
-    uint8_t key_vel[FM1_NKEY];   /* MIDI velocity 1..127 of each key's last press (a pad: its white key's) */
+    uint32_t notes_pressed;      /* middle 27 press edges since the last smk_note_snapshot() */
+    uint8_t key_vel[FM1_NKEY];   /* MIDI velocity 1..127 of each piano key's last press */
     uint8_t raw[FM1_NCOL];       /* last frame, rows packed, 1 = closed */
     uint8_t cnt[FM1_NBTN];       /* button debounce */
     uint8_t ks_last[FM1_NKEY], ks_stab[FM1_NKEY], ks_rel[FM1_NKEY];
@@ -142,6 +134,7 @@ static volatile struct {
     uint16_t wheel[2], pedal, batt;   /* raw 0..1023 (mux C addresses 4, 5, 6, 7) */
     uint16_t fad_raw[4];         /* (debug: the last raw fader readings) */
     uint16_t fad_hist[4][2];     /* the two readings before: a median of 3 drops a lone spike */
+    uint16_t wheel_hist[2][2];   /* the same for the wheels */
     uint32_t adc_ok, adc_miss;   /* (debug: conversions read / not finished within a tick) */
     uint32_t frames;
     uint32_t pattern_activity;
@@ -400,28 +393,33 @@ static SMK_SCAN void smk__buttons(void)
     }
 }
 
-static SMK_SCAN void smk__encoders(void)                    /* stock decoder: 3-state window, 4 counts a cycle */
+static SMK_SCAN void smk__encoders(void)                    /* two stable samples per state, four signed edges per detent */
 {
     uint32_t e;
     for (e = 0; e < FM1_NENC; e++) {
-        uint32_t cur = smk__closed(SMK_ENCC[e][0]) | smk__closed(SMK_ENCC[e][1]) << 1, h;
+        uint32_t cur = smk__closed(SMK_ENCC[e][0]) | smk__closed(SMK_ENCC[e][1]) << 1;
         if (fm1_in.enc_last[e] == 0xFF) {           /* first frame */
             fm1_in.enc_last[e] = (uint8_t)cur;
-            fm1_in.enc_hist[e] = (uint8_t)(cur * 0x15u);
+            fm1_in.enc_hist[e] = (uint8_t)cur;
             continue;
         }
         if (cur != fm1_in.enc_last[e]) {            /* must hold for two frames */
             fm1_in.enc_last[e] = (uint8_t)cur;
             continue;
         }
-        if (cur == (fm1_in.enc_hist[e] & 3u))
+        uint32_t prev = fm1_in.enc_hist[e];
+        if (cur == prev) continue;
+        fm1_in.enc_hist[e] = (uint8_t)cur;
+        /* Count the first edge after rest or a reversal too. Contact bounce
+         * cancels out. If both bits change, the direction is unknowable. */
+        if ((prev ^ cur) == 3u) {
+            fm1_in.enc_cnt[e] = 0;
             continue;
-        h = ((uint32_t)fm1_in.enc_hist[e] << 2 | cur) & 0x3Fu;
-        fm1_in.enc_hist[e] = (uint8_t)h;
-        if (h == 0x07u || h == 0x1Eu || h == 0x21u || h == 0x38u)
-            fm1_in.enc_cnt[e]--;                     /* A leads */
-        else if (h == 0x0Bu || h == 0x12u || h == 0x2Du || h == 0x34u)
+        }
+        if ((prev ^ (cur >> 1)) & 1u)
             fm1_in.enc_cnt[e]++;                     /* B leads */
+        else
+            fm1_in.enc_cnt[e]--;                     /* A leads */
         if (fm1_in.enc_cnt[e] >= SMK_ENC_DIV || fm1_in.enc_cnt[e] <= -SMK_ENC_DIV) {   /* one step a detent */
             int32_t s = fm1_in.enc_cnt[e] / SMK_ENC_DIV;
             fm1_in.enc_steps[e] = (int16_t)(fm1_in.enc_steps[e] + s);
@@ -541,7 +539,11 @@ static SMK_SCAN void smk__analog(uint32_t slot, uint32_t raw)
         if (v > fm1_in.fader[f] + 1u || v + 1u < fm1_in.fader[f] || (v != fm1_in.fader[f] && (v == 0u || v == 127u)))
             fm1_in.fader[f] = (uint8_t)v;                    /* +-1 dead band, the ends reachable */
     } else if (a < 6u) {
-        fm1_in.wheel[a - 4u] = (uint16_t)(fm1_in.wheel[a - 4u] + ((int32_t)raw - fm1_in.wheel[a - 4u]) / 4);
+        uint32_t w = a - 4u, h0 = fm1_in.wheel_hist[w][0], h1 = fm1_in.wheel_hist[w][1], m;
+        fm1_in.wheel_hist[w][1] = (uint16_t)h0;
+        fm1_in.wheel_hist[w][0] = (uint16_t)raw;
+        m = raw > h0 ? (h0 > h1 ? h0 : raw > h1 ? h1 : raw) : (raw > h1 ? raw : h0 > h1 ? h1 : h0);   /* median */
+        fm1_in.wheel[w] = (uint16_t)(fm1_in.wheel[w] + ((int32_t)m - fm1_in.wheel[w]) / 4);
     } else if (a == 6u) {
         fm1_in.pedal = (uint16_t)raw;
     } else {
@@ -661,12 +663,25 @@ static uint32_t fm1_input_edges(uint32_t *released)
     return p;
 }
 
-static uint32_t fm1_input_note_snapshot(uint32_t *held)
+/* Foreground velocity for each captured press. A quick restrike can arrive during audition,
+ * before step entry reads the same notes. Only copy the changed keys while the scanner is masked. */
+static uint8_t smk_key_velocity[FM1_NKEY];
+static uint32_t smk_note_snapshot(uint32_t *held, uint16_t *outer_held, uint16_t *outer_pressed)
 {
     uint32_t irq = fm1__lock();
     uint32_t pressed = fm1_in.notes_pressed;
     *held = fm1_in.notes;
-    fm1_in.notes_pressed = 0;
+    *outer_held = smk_outer_held;
+    *outer_pressed = smk_outer_pressed;
+    for (uint32_t bits = pressed; bits; bits &= bits - 1u) {
+        uint32_t k = SMK_KEY_F3 + (uint32_t)__builtin_ctz(bits);
+        smk_key_velocity[k] = fm1_in.key_vel[k];
+    }
+    for (uint32_t bits = *outer_pressed; bits; bits &= bits - 1u) {
+        uint32_t i = (uint32_t)__builtin_ctz(bits), k = i < SMK_KEY_F3 ? i : i + 27u;
+        smk_key_velocity[k] = fm1_in.key_vel[k];
+    }
+    fm1_in.notes_pressed = smk_outer_pressed = 0;
     fm1__unlock(irq);
     return pressed;
 }
@@ -687,16 +702,6 @@ static uint16_t smk_pad_snapshot(uint16_t *held, uint8_t velocity[SMK_NPAD])
     for (uint32_t i = 0; i < SMK_NPAD; ++i)
         velocity[i] = smk_pad_velocity[i];
     smk_pad_pressed = 0;
-    fm1__unlock(irq);
-    return pressed;
-}
-
-static uint16_t smk_outer_snapshot(uint16_t *held)
-{
-    uint32_t irq = fm1__lock();
-    uint16_t pressed = smk_outer_pressed;
-    *held = smk_outer_held;
-    smk_outer_pressed = 0;
     fm1__unlock(irq);
     return pressed;
 }

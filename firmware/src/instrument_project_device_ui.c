@@ -66,10 +66,12 @@ static int es_latest(int slot, es_record *out, int *copy) {
     if(slot<0 || slot>=ES_SLOTS) return 0;
     state=es_directory[slot].state;
     if(state==2 || state==6) return 0;
+    /* A live transport pauses the directory walk. Keep cached rows usable. */
+    const char *pending=br_playing?"STOP TO SCAN":"SCANNING";
 #if BR_PATTERN_PROJECT_UI_TARGET
-    name=(state==1 || state==5)?es_directory[slot].name:state==3?(es_directory[slot].old?"OLD FORMAT":"USED DATA"):state==7?"USED DATA":state==4?"READ ERROR":!br_pp_target_ready() || es_project_boot_state!=1u?"LOCKED":"SCANNING";
+    name=(state==1 || state==5)?es_directory[slot].name:state==3?(es_directory[slot].old?"OLD FORMAT":"USED DATA"):state==7?"USED DATA":state==4?"READ ERROR":!br_pp_target_ready() || es_project_boot_state!=1u?"LOCKED":pending;
 #else
-    name=state==1?es_directory[slot].name:state==3?(es_directory[slot].old?"OLD FORMAT":"USED DATA"):state==4?"READ ERROR":"SCANNING";
+    name=state==1?es_directory[slot].name:state==3?(es_directory[slot].old?"OLD FORMAT":"USED DATA"):state==4?"READ ERROR":pending;
 #endif
     if(out)br_text_copy(out->name,name,sizeof out->name);
     if(copy)*copy=0;
@@ -336,7 +338,17 @@ static void es_name_begin(void) {
 static int es_silence_for_save(void) {
     uint32_t i;
     if (br_playing) return 0;
-    if (br_engine_quiet() && br_fx_quiet()) return 1;
+    if (br_engine_quiet() && br_fx_quiet()) {
+        /* A channel change or load may already have silenced a lost note.
+         * Clear its retired route too, so the next strike releases immediately.
+         * Keep any live owners and the paused sequencer's position intact. */
+        uint32_t irq;
+        if (!br_foreground_mutation_begin(&irq)) return 0;
+        for (i=0u;i<BR_MIDI_ROUTE_NOTES;++i)
+            if (!br_midi_routes.note[i].targets) br_midi_routes.note[i].channel=0u;
+        br_foreground_mutation_end(irq);
+        return 1;
+    }
     if (!br_quiescent_transaction_begin()) return 0;
     for (i=0u;i<7u;++i) br_midi_output_release_destination(i);
     /* Every note ends here, so no note-off is owed: forget them all. A silence is the remedy for a note whose

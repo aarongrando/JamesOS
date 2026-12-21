@@ -6,9 +6,48 @@ enum { CAPTURE, CONFIRM, ERASE, BLANK, PAYLOAD, PRECOMMIT, HEADER, VERIFY, RECHE
 enum { PAGE = 256, PAGES = PS_SECTOR / PAGE, PAIR = PS_SECTOR * 2 };
 #define HALF_RANGE 0x80000000u
 
+static int checkpoint(sl_writer *w, enum fm1_save_event event)
+{
+    fm1_save_sample s;
+    if (w->port.observe(w->port.ctx, &s) != 1) {
+        w->gate.stage = SW_FAULT;
+        return 0;
+    }
+    return fm1_save_transition(&w->gate, &s, event);
+}
+
 static int call(sl_writer *w, enum sl_action action, uint32_t arg, uint8_t *page)
 {
-    return w->port.op(w->port.ctx, action, w->token, arg, page);
+    if (!w->port.observe || w->gate.stage == SW_WAIT || w->gate.stage == SW_DEFER)
+        return w->port.op(w->port.ctx, action, w->token, arg, page);
+    enum fm1_save_event before = SW_TOUCH, after = SW_TOUCH;
+    if (action == SL_PARK) {
+        before = SW_REQUEST;
+        after = SW_PARKED;
+    } else if (action == SL_UNPARK) {
+        before = SW_RESUME_BEGIN;
+        after = SW_READY;
+    } else if (action == SL_CHECK && w->gate.stage == SW_RETIRED) {
+        after = SW_FINISH;
+    }
+    if (after != SW_FINISH && !checkpoint(w, before)) return -1;
+    uint32_t reserve = 0;
+    switch (action) {
+    case SL_READ: reserve = w->bounds.transfer; break;
+    case SL_WREN:
+    case SL_ERASE:
+    case SL_PROGRAM:
+        reserve = w->phase == ERASE ? w->bounds.erase_quantum :
+                  w->bounds.transfer + w->bounds.program_quantum;
+        break;
+    case SL_RESUME: reserve = w->phase == ERASE ? w->bounds.erase_quantum : w->bounds.program_quantum; break;
+    case SL_ADVANCE: reserve = arg; break;
+    default: break;
+    }
+    if (reserve && !fm1_save_reserve(&w->gate, reserve)) return -1;
+    int rc = w->port.op(w->port.ctx, action, w->token, arg, page);
+    if (!checkpoint(w, after)) return -1;
+    return rc;
 }
 
 static int ok(sl_writer *w, enum sl_action action)
@@ -326,15 +365,17 @@ static enum sl_result advance(sl_writer *w)
 static enum sl_result step(sl_writer *w, sl_window window)
 {
     const sl_bounds *b = &w->bounds;
-    uint32_t delta = window.sequence - w->edge_sequence;
     if (!ok(w, SL_CHECK) || window.missed)
         return w->result = SL_HELD;
-    uint32_t advance_ticks = window.edge - w->last_edge;
-    if (w->have_edge && (!delta || delta >= HALF_RANGE || !advance_ticks || advance_ticks >= HALF_RANGE))
-        return SL_PENDING;
-    w->have_edge = 1;
-    w->edge_sequence = window.sequence;
-    w->last_edge = window.edge;
+    if (!w->port.observe) {
+        uint32_t delta = window.sequence - w->edge_sequence;
+        uint32_t advance_ticks = window.edge - w->last_edge;
+        if (w->have_edge && (!delta || delta >= HALF_RANGE || !advance_ticks || advance_ticks >= HALF_RANGE))
+            return SL_PENDING;
+        w->have_edge = 1;
+        w->edge_sequence = window.sequence;
+        w->last_edge = window.edge;
+    }
     unsigned writing = w->phase == ERASE || w->phase == PAYLOAD || w->phase == HEADER;
     uint32_t q = !writing ? 0 : w->phase == ERASE ? b->erase_quantum : b->program_quantum;
     uint32_t cost = b->overhead + q + (w->phase == ERASE || w->paused ? 0 : b->transfer);
@@ -346,8 +387,20 @@ static enum sl_result step(sl_writer *w, sl_window window)
     uint32_t start = w->port.now(w->port.ctx);
     uint32_t elapsed = start - window.edge;
     uint32_t scan = window.next_scan - start;
-    if (elapsed >= b->period || b->period - elapsed < cost + b->guard ||
-        scan > b->max_scan_gap || scan < cost + b->guard || cost > b->irq_cap)
+    if (w->port.observe) {
+        fm1_save_sample s;
+        if (w->port.observe(w->port.ctx, &s) != 1) return w->result = SL_HELD;
+        switch (fm1_save_offer(&w->gate, &s, cost)) {
+        case SW_OFFER: break;
+        case SW_WAIT: return SL_PENDING;
+        case SW_DEFER:
+            if (!w->started && !w->paused) return finish(w, SL_CANCELLED);
+            /* No fallback writer can take over a partly committed pair. */
+            return w->result = SL_HELD;
+        default: return w->result = SL_HELD;
+        }
+    } else if (elapsed >= b->period || b->period - elapsed < cost + b->guard ||
+               scan > b->max_scan_gap || scan < cost + b->guard || cost > b->irq_cap)
         return SL_PENDING;
     if (!ok(w, SL_PARK) || !ok(w, SL_CHECK) || (writing && call(w, SL_AUTHORIZE, addr, NULL) != 1) ||
         w->port.now(w->port.ctx) - start > b->overhead || !ok(w, SL_ENTER) ||
@@ -364,10 +417,20 @@ static enum sl_result step(sl_writer *w, sl_window window)
 
 enum sl_result sl_step(sl_writer *w, sl_window window)
 {
-    if (!w || w->running || w->result != SL_PENDING)
+    if (!w || w->port.observe || w->running || w->result != SL_PENDING)
         return SL_DENIED;
     w->running = 1;
     enum sl_result rc = step(w, window);
+    w->running = 0;
+    return rc;
+}
+
+enum sl_result sl_poll(sl_writer *w)
+{
+    if (!w || !w->port.observe || w->running || w->result != SL_PENDING)
+        return SL_DENIED;
+    w->running = 1;
+    enum sl_result rc = step(w, (sl_window){0});
     w->running = 0;
     return rc;
 }

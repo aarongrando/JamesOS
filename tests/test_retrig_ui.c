@@ -35,7 +35,19 @@ int main(void){
   assert(host_led_level_state[KEY_LED(0)]==FM1_LED_BRIGHT);
   turn(0,3);turn(1,2);assert(br_seq_kit_retrig[step][lane]==19u);
   { char text[32];br_control_t c=br_control(0);br_control_text(0,&c,text);assert(!strcmp(text,"3")); }
-  turn(2,7);turn(3,7);assert(br_seq_kit_retrig[step][lane]==19u);
+#if BR_PRODUCT_SMK37
+  /* K7 is the held step's own sound: the lane's (bits 6-7 zero) or one of its other three. */
+  { uint32_t mine=br_drum_lane_choice(br_part[BR_DRUM_PART].sound.drum_voice_mask,lane);
+    br_control_t c=br_control(2);assert(!strcmp(c.label,"SOUND") && c.high==3 && c.value==(int32_t)mine);
+    turn(2,1);assert((br_seq_kit_retrig[step][lane]&63u)==19u && (br_seq_kit_retrig[step][lane]>>6u)!=0u);
+    assert(br_drum_step_choice(mine,br_seq_kit_retrig[step][lane])==((mine+1u)&3u));
+    c=br_control(2);assert(c.value==(int32_t)((mine+1u)&3u) && !strcmp(c.text,br_drum_voice_name[br_drum_lane_voice(lane,(mine+1u)&3u)]));
+    turn(0,1);turn(0,-1);turn(1,1);turn(1,-1);assert(br_drum_step_choice(mine,br_seq_kit_retrig[step][lane])==((mine+1u)&3u)); /* RETRIGS and SPACING keep it */
+    turn(2,-1);assert(br_drum_lane_choice(br_part[BR_DRUM_PART].sound.drum_voice_mask,lane)==mine); }
+#else
+  turn(2,7);assert(br_seq_kit_retrig[step][lane]==19u);   /* FM-1: the third knob does nothing here */
+#endif
+  turn(3,7);assert(br_seq_kit_retrig[step][lane]==19u);
   br_buttons(1u<<BTN_OCT_UP);assert(br_ui.step_bank==bank);
   release(0);assert(!br_retrig_editing());turn(0,-1);assert(br_seq_kit_retrig[step][lane]==19u);
  }

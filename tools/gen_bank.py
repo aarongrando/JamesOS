@@ -60,7 +60,7 @@ def generate():
         out.append('};')
     out.append('static const br_bank_t br_bank[BR_BANK_COUNT] = {')
     out.extend('    %s,' % row for row in rows)
-    out.extend(['};', '#if BR_PRODUCT_FM1', 'static const br_bank_t br_init_analog_vcf = %s;' % init, '#endif'])
+    out.extend(['};', 'static const br_bank_t br_init_analog_vcf = %s;' % init])
     return '\n'.join(out) + '\n'
 
 

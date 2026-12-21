@@ -214,7 +214,6 @@ static __attribute__((noinline)) void pa_pen_line(int32_t cx0, int32_t cy0, int3
 /* Line between two pixels, one cell wide. */
 static __attribute__((noinline)) void pa_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t color)
 {
-#if BR_PRODUCT_FM1
     /* TIMBRE joins adjacent columns. Bresenham steps sideways just once,
      * rounding a tie towards the destination. No corner can be removed.
      * Send the two spans through the usual mark recorder and clipper. */
@@ -226,7 +225,6 @@ static __attribute__((noinline)) void pa_line(int32_t x0, int32_t y0, int32_t x1
         pa_cells(x + 1, b < mid ? b : mid, x + 1, b > mid ? b : mid, color);
         return;
     }
-#endif
     pa_pen_begin(color);
     pa_pen_line(x0 >> 1, y0 >> 1, x1 >> 1, y1 >> 1);
     pa_pen_end();
@@ -267,7 +265,6 @@ static __attribute__((noinline)) void pa_path(const int32_t *px, const int32_t *
     pa_pen_path(px, py, n);
     pa_pen_end();
 }
-#if BR_PRODUCT_FM1
 enum { BR_BLOOM_RADIUS = 4 };
 /* Add about 6/16, 4/16, 2/16 and 1/16 of the accent to the plain well.
  * Mask each shift to keep the RGB565 channels separate. */
@@ -293,7 +290,6 @@ static __attribute__((noinline)) void br_curve_light(const int16_t *lo, int32_t 
         }
     }
 }
-#endif
 /* What lies on the shaded side of a curve whose x rises: the side toward the row of base (q8), where the HD
  * pictures show a wash. The flags may be combined.
  * PA_BANDS: the fill. Column by column it takes the cells between the curve's own cells and the base row, so
@@ -310,25 +306,35 @@ static __attribute__((noinline)) void br_curve_light(const int16_t *lo, int32_t 
 #define PA_SOFT 2u
 #define PA_GLOW 4u
 #define PA_BELOW 0x3fff0000
-static __attribute__((noinline)) void pa_under(const int32_t *px, const int32_t *py, uint32_t n, int32_t base,
-                                               uint16_t color, uint32_t what)
+static void pa_profile(const int32_t *px, const int32_t *py, uint32_t n, uint16_t color,
+                       int16_t *lo, int16_t *hi, int32_t col0, int32_t cols)
 {
-    static const uint8_t tone[5] = {124, 92, 66, 46, 46}, order[4] = {0, 2, 3, 1};
-    int16_t lo[PA_GRAPH_COLS], hi[PA_GRAPH_COLS];
-    uint16_t shade[5], soft = swap16(bw_tone(color, 166u));
-    int32_t col0 = px[0] >> 9, cols = (px[n - 1u] >> 9) - col0 + 1, rb = base >> 9, i;
-    if (cols <= 0 || cols > PA_GRAPH_COLS) return;
-    for (i = 0; i < cols; ++i) { lo[i] = 32767; hi[i] = -32768; }
+    for (int32_t i = 0; i < cols; ++i) { lo[i] = 32767; hi[i] = -32768; }
     pa_pen_begin(color);
     pa_pen.lo = lo; pa_pen.hi = hi; pa_pen.col0 = col0; pa_pen.cols = cols;
     pa_pen_path(px, py, n);
     pa_pen_end();
     pa_pen.lo = 0;
-#if BR_PRODUCT_FM1
+}
+
+static __attribute__((noinline)) void pa_shade(const int16_t *lo, const int16_t *hi, int32_t col0, int32_t cols,
+                                                int32_t rb, uint16_t color, uint32_t what)
+{
+    static const uint8_t tone[5] = {124, 92, 66, 46, 46}, order[4] = {0, 2, 3, 1};
+    uint16_t shade[5], soft = swap16(bw_tone(color, 166u));
+    int32_t i;
     if (what & PA_GLOW) br_curve_light(lo, col0, cols);
-#endif
     for (i = 0; i < 5; ++i) shade[i] = swap16(bw_tone(color, tone[i]));
-    for (i = 0; i < cols; ++i) {
+    int32_t start = 0, end = cols;
+    /* A narrow strip still uses the full profile for adjacent cells.
+     * A mark measurement needs the unclipped bounds of the whole path. */
+    if (!hd_mark.on) {
+        int32_t left = (cv_ox >> 1) - col0;
+        int32_t right = ((cv_ox + (int32_t)cv_w + 1) >> 1) - col0;
+        if (left > 0) start = left;
+        if (right < cols) end = right;
+    }
+    for (i = start; i < end; ++i) {
         int32_t c = col0 + i, from, count, dir, reach = 1, rows, b[4];
         if (hi[i] < lo[i]) continue;
         if (hi[i] < rb - 1) { from = hi[i] + 1; count = rb - 1 - hi[i]; dir = 1; }           /* the curve above the base */
@@ -362,6 +368,15 @@ static __attribute__((noinline)) void pa_under(const int32_t *px, const int32_t 
             }
         }
     }
+}
+static __attribute__((noinline)) void pa_under(const int32_t *px, const int32_t *py, uint32_t n, int32_t base,
+                                               uint16_t color, uint32_t what)
+{
+    int16_t lo[PA_GRAPH_COLS], hi[PA_GRAPH_COLS];
+    int32_t col0 = px[0] >> 9, cols = (px[n - 1u] >> 9) - col0 + 1;
+    if (cols <= 0 || cols > PA_GRAPH_COLS) return;
+    pa_profile(px, py, n, color, lo, hi, col0, cols);
+    pa_shade(lo, hi, col0, cols, base >> 9, color, what);
 }
 /* The fill under a curve of one colour, with its soft edge. */
 static void pa_fill(const int32_t *px, const int32_t *py, uint32_t n, int32_t base, uint16_t color)

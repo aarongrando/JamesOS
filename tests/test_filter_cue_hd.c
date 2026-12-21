@@ -41,6 +41,7 @@ static void quiet(void)                         /* nothing pending, no message o
 }
 static void scene(uint32_t page, uint32_t screen, uint32_t part)
 {
+    fm1_in.buttons = 0u;
     br_ui.part = part; br_ui.page = page; br_ui.screen[page] = screen; br_ui.redraw = 1u;
     br_master.fx.filter = 40u; br_part[part].sound.filter = 40u;
     br_ui.filter_cue = 0u;
@@ -72,12 +73,22 @@ static void same_as_full(const char *what)
  * about 14,700 on these pages; now about 6,400 + 900. */
 #define CHART_BUDGET 8500u
 #define HOME_BUDGET 200u
+static void detent(uint32_t encoder, int32_t amount)
+{
+#if BR_PRODUCT_SMK37
+    if (encoder == ENC_SELECT) {
+        if (!br_ui.glo_pending) fm1_in.buttons |= 1u << BTN_HOME;
+        encoder = ENC_KNOB1;
+    } else fm1_in.buttons &= ~(1u << BTN_HOME);
+#endif
+    host_encoder[encoder] += amount;
+}
 static void sweep(uint32_t encoder, uint32_t *chart_draws, uint64_t *bytes, uint32_t *posts)
 {
     uint32_t seen = br_chart_shown.at, draws = 0;
     msg_posts = 0; sent = 0;
     for (uint32_t i = 0; i < SWEEP_DETENTS; ++i) {
-        host_encoder[encoder] += (i & 1u) ? 1 : 2;
+        detent(encoder, (i & 1u) ? 1 : 2);
         for (uint32_t m = 0; m < SWEEP_GAP; ++m) {
             tick();
             if (br_chart_shown.at != seen) { seen = br_chart_shown.at; ++draws; }
@@ -88,19 +99,88 @@ static void sweep(uint32_t encoder, uint32_t *chart_draws, uint64_t *bytes, uint
     *bytes = sent; *chart_draws = draws;
 }
 
+#if BR_FILTER_STRIPS
+/* Exercise every pair of knob values against the original full path,
+ * including the corners at bypass. Keep the previous pixels on the LCD
+ * between edits, so a missed erase survives into the comparison. */
+static void chart_pixels(void)
+{
+    struct br_perform_view v = {0};
+    int32_t x[33], y[33];
+    ++br_pass.epoch;
+    for (unsigned i = 0; i < 128u * 128u; ++i) {
+        v.chart[0] = i & 127u;
+        v.chart[1] = i >> 7;
+        br_pass.on = 1u; br_pass.sent = br_pass.more = br_pass.drawn = 0;
+        br_pass.t0 = BR_DRAW_NOW();
+        ui_test_lcd_pixel_bytes = 0;
+        br_filter_strips(&v);
+        br_pass.on = br_pass.sent = 0;
+        while (cv_held) {
+            HD_CHECK(ui_test_lcd_pixel_bytes <= BR_PASS_BYTES, "chart exceeded pass budget");
+            ui_test_lcd_pixel_bytes = 0;
+            br_pass.on = 1; br_pass.t0 = BR_DRAW_NOW();
+            br_flush_canvas();
+            br_pass.on = br_pass.sent = 0;
+        }
+        HD_CHECK(ui_test_lcd_pixel_bytes <= BR_PASS_BYTES, "chart tail exceeded pass budget");
+        cv_begin(120, 62, BR_BACKGROUND);
+        cv_oy = -BR_PARAM_ICON_Y;
+        br_filter_grid();
+        br_filter_points(x, y, v.chart[0], v.chart[1]);
+        pa_under(x, y, 33, bw_q8(BR_PARAM_ICON_Y + 59), BR_ACC, PA_BANDS | PA_SOFT | PA_GLOW);
+        pa_path(x, y, 33, BR_ACC);
+        cv_oy = 0;
+        for (unsigned r = 0; r < 62; ++r) {
+            uint16_t *row = fb + (BR_PARAM_STANDARD_BODY_Y + BR_PARAM_ICON_Y + r) * 240;
+            for (unsigned c = 0; c < 120; ++c) if (row[c] != swap16(cv_px[r * 120 + c])) {
+                HD_CHECK(0, "cutoff %u resonance %u differs at %u,%u", v.chart[0], v.chart[1], c, r);
+                return;
+            }
+        }
+    }
+}
+
+static void chart_follow(uint32_t page)
+{
+    scene(page, 1, 0);
+    for (unsigned k = 0; k < 2; ++k) {
+        for (unsigned i = 0; i < 96; ++i) {
+            host_encoder[k + 2] += (i / 24) & 1 ? -1 : 1;
+            run_ms(20);
+            HD_CHECK(br_chart_shown.position == br_control(0).value &&
+                     br_chart_shown.resonance == br_control(1).value && !br_draw_more,
+                     "page %u knob %u lagged on turn %u", page, k, i);
+        }
+        same_as_full("20 ms filter sweep");
+    }
+    /* Two edits inside one interval. No more input to wake the display. */
+    for (unsigned pressure = 0; pressure <= 1; ++pressure) {
+        br_motion_hold = pressure;
+        run_ms(100);
+        host_encoder[2] += 1; run_ms(4);
+        host_encoder[2] += 1; run_ms(4);
+        HD_CHECK(br_chart_shown.pending, "last filter value lost");
+        run_ms(BR_CHART_MS);
+        HD_CHECK(!br_chart_shown.pending && br_chart_shown.position == br_control(0).value,
+                 "chart did not wake for final value under pressure %u", pressure);
+        same_as_full("coalesced filter edits");
+    }
+    br_motion_hold = 0;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     char want[25];
-#if !BR_PRODUCT_SMK37
     uint32_t t0;
-#endif
     (void)argc; (void)argv;
     host_init_resources();
     br_app_init(); host_after_intro(); br_intro_until = 0; fm1_ms = 5000u; br_ui.redraw = 1u;
     run_ms(500);
 
 #if BR_PRODUCT_SMK37
-    /* SMK-37: the mod wheel on FILTER is the way to the master filter: no message while it moves, one cue 0.8 s
+    /* SMK-37: the mod wheel on FILTER offsets the master filter: no message while it moves, one cue 0.8 s
      * after the last move, showing the setting the audio plays (the wheel applied); the stored filter stays. */
     scene(BR_PAGE_HOME, 0, 0);
     br_master.fx.filter = 100u; br_smk_wheel_target = SMK_WHEEL_FILTER; br_smk_wheel_amount = 0u;
@@ -121,8 +201,7 @@ int main(int argc, char **argv)
     }
     br_smk_wheel_move(0u, 0u); br_smk_wheel_amount = 0u; br_ui.filter_cue = 0u;
 #endif
-#if !BR_PRODUCT_SMK37
-    /* (SMK-37: no SELECT knob, so no default-turn cue on HOME and no GLO + SELECT snap: the mod wheel takes the filter later.) */
+    /* Test both products through their actual controls. */
     /* ---- the cue on HOME ---- */
     scene(BR_PAGE_HOME, 0, 0);
     {
@@ -150,8 +229,8 @@ int main(int argc, char **argv)
     /* a second sweep restarts the wait: a detent at t0, another 500 ms later, the cue 800 ms after that one */
     scene(BR_PAGE_HOME, 0, 0);
     t0 = fm1_ms;
-    host_encoder[0] += 1; run_ms(500);
-    host_encoder[0] += 1;
+    detent(ENC_SELECT, 1); run_ms(500);
+    detent(ENC_SELECT, 1);
     {
         run_ms(1);
         HD_CHECK(br_ui.filter_cue_at == br_ui.edit_time + BR_FILTER_CUE_MS && br_ui.edit_time - t0 >= 500u,
@@ -168,10 +247,10 @@ int main(int argc, char **argv)
     /* nothing changes at the end of the range, so nothing fires */
     scene(BR_PAGE_HOME, 0, 0);
     br_master.fx.filter = 127u; run_ms(100);
-    host_encoder[0] += 3; run_ms(2000);
+    detent(ENC_SELECT, 3); run_ms(2000);
     HD_CHECK(!msg_posts && !br_ui.filter_cue && br_master.fx.filter == 127u, "top of the range: no cue (%u)", msg_posts);
     br_master.fx.filter = 0u; run_ms(100);
-    host_encoder[0] -= 3; run_ms(2000);
+    detent(ENC_SELECT, -3); run_ms(2000);
     HD_CHECK(!msg_posts && !br_ui.filter_cue && br_master.fx.filter == 0u, "bottom of the range: no cue (%u)", msg_posts);
     scene(BR_PAGE_HOME, 0, 0);
     run_ms(2000);
@@ -179,7 +258,7 @@ int main(int argc, char **argv)
 
     /* edit focus and time remain available for the filter cue and screen reader */
     scene(BR_PAGE_HOME, 0, 0);
-    host_encoder[0] += 1; run_ms(5);
+    detent(ENC_SELECT, 1); run_ms(5);
     HD_CHECK(br_ui.edit_key == 4096u + br_ui.part && fm1_ms - br_ui.edit_time < 10u, "edit key and time are kept");
 
     /* ---- the snap shortcut (GLO held on GLOBAL / FILTER, SELECT jumps to the next landmark) ---- */
@@ -187,7 +266,7 @@ int main(int argc, char **argv)
     br_ui.glo_pending = 1u; br_ui.glo_snap = 1u;
     {
         uint32_t gen = br_master.fx.filter_snap_generation;
-        host_encoder[0] += 1; run_ms(5);
+        detent(ENC_SELECT, 1); run_ms(5);
         HD_CHECK(br_master.fx.filter == 64u, "snap: SELECT moved the filter to %u (want 64)", br_master.fx.filter);
         HD_CHECK(br_master.fx.filter_snap_generation == gen + 1u, "snap: the generation advanced");
         HD_CHECK(!msg_posts, "snap: no message at the turn");
@@ -196,14 +275,11 @@ int main(int argc, char **argv)
         HD_CHECK(msg_posts == 1u && !strcmp(br_ui.message, want), "snap: one cue '%s', want '%s' (%u posts)", br_ui.message, want, msg_posts);
     }
     br_ui.glo_pending = 0u; br_ui.glo_snap = 0u; br_ui.glo_used = 0u;
-#endif
 
     /* ---- the chart: GLOBAL / FILTER, knob 1 and SELECT; the track filter page, knob 1 ---- */
     static const struct { const char *name; uint32_t page, screen, encoder; } pages[] = {
         {"GLOBAL / FILTER, knob 1", BR_PAGE_MIX, 1u, 2u},
-#if !BR_PRODUCT_SMK37
-        {"GLOBAL / FILTER, SELECT", BR_PAGE_MIX, 1u, 0u},
-#endif
+        {"GLOBAL / FILTER, SELECT", BR_PAGE_MIX, 1u, ENC_SELECT},
         {"track filter, knob 1", BR_PAGE_HOME, 1u, 2u},
     };
     for (uint32_t i = 0; i < sizeof pages / sizeof pages[0]; ++i) {
@@ -223,10 +299,11 @@ int main(int argc, char **argv)
         run_ms(4000);                            /* the cue came and went */
         same_as_full(pages[i].name);
         /* the chart shows the final values: moving the knob once more and waiting draws it once more */
-        host_encoder[pages[i].encoder] += 1; run_ms(1);
+        detent(pages[i].encoder, 1); run_ms(1);
         run_ms(BR_CHART_MS + 2u * BR_FRAME_MS);
         same_as_full(pages[i].name);
     }
+    fm1_in.buttons = 0u;
     /* a track change on the track filter page shows that track's values at once */
     scene(BR_PAGE_HOME, 1, 0);
     br_part[1].sound.filter = 100u; br_part[1].sound.filter_resonance = 90u;
@@ -234,5 +311,10 @@ int main(int argc, char **argv)
     host_encoder[2] += 1; run_ms(60);
     br_ui.part = 1u; br_ui.redraw = 1u; run_ms(60);
     same_as_full("track filter, other track");
+#if BR_FILTER_STRIPS
+    chart_follow(BR_PAGE_HOME);
+    chart_follow(BR_PAGE_MIX);
+    chart_pixels();
+#endif
     return hd_finish("Master filter cue and filter chart");
 }

@@ -84,6 +84,10 @@ static void random_session(br_session_v17_t *s)
         const br_v17_range_t *r = range_of(&fields[i]);
         *slot_ptr(s, &fields[i]) = (int16_t)rnd_in(r->min, r->max);
     }
+    for (i = 0u; i < 4u; ++i) {   /* v23: the lane bytes are packed; any sound, mute and in-range shaping */
+        s->kit.voice_choice[i] = (int16_t)br_v23_voice_byte((uint32_t)rnd_in(0, 3), rnd_in(-24, 24));
+        s->kit.lane_mute[i] = (int16_t)br_v23_mute_byte((uint32_t)rnd_in(0, 1), rnd_in(-5, 5), rnd_in(-5, 5));
+    }
     for (uint32_t t=0; t<BR_V17_TRACKS; ++t) for (uint32_t k=0; k<2u; ++k) {
         s->patch[t][k][0]=(int16_t)rnd_in(br_v17_ranges[BR_V17_R_SOURCE].min,br_v17_ranges[BR_V17_R_SOURCE].max);
         s->patch[t][k][1]=(int16_t)rnd_in(br_v17_ranges[BR_V17_R_TARGET].min,br_v17_ranges[BR_V17_R_TARGET].max);
@@ -233,6 +237,10 @@ static void test_min_max(void)
         int rc;
         br_v17_defaults(&sa);
         for (i = 0u; i < field_count; ++i) *slot_ptr(&sa, &fields[i]) = pass ? range_of(&fields[i])->max : range_of(&fields[i])->min;
+        for (i = 0u; i < 4u; ++i) {   /* v23: the packed lane bytes at their own extremes (255 is no valid shaping) */
+            sa.kit.voice_choice[i] = (int16_t)br_v23_voice_byte(pass ? 3u : 0u, pass ? 24 : -24);
+            sa.kit.lane_mute[i] = (int16_t)br_v23_mute_byte(pass, pass ? 5 : -5, pass ? 5 : -5);
+        }
         rc = roundtrip(&sa, &sb, &ec, &dc);
         CHECK(rc == 0 && !ec && !dc && same(&sa, &sb), "all-%s round trip", pass ? "max" : "min");
     }
@@ -255,6 +263,9 @@ static uint32_t test_out_of_range(void)
             CHECK(br_v17_decode(buf, BR_V17_TOTAL_LEN, &sb, &dc) == 0 && dc == 0u && *slot_ptr(&sb, f) == 0, "spare ignored on read");
             continue;
         }
+        /* v23: the packed lane bytes have their own rule (not every byte is valid shaping): test_v23_lanes */
+        if (f->row == BR_V17_GLOBAL_ROW_COUNT + BR_V17_MASTER_ROW_COUNT + BR_V17_TRACK_ROW_COUNT + BR_V17_KROW_voice_choice ||
+            f->row == BR_V17_GLOBAL_ROW_COUNT + BR_V17_MASTER_ROW_COUNT + BR_V17_TRACK_ROW_COUNT + BR_V17_KROW_lane_mute) continue;
         for (side = 0u; side < 2u; ++side) {
             int32_t bad = side ? r->max + 1 : r->min - 1, expect = side ? r->max : r->min;
             int32_t lo = r->min < 0 ? (n == 2u ? -32768 : -128) : 0, hi = r->min < 0 ? (n == 2u ? 32767 : 127) : (n == 2u ? 65535 : 255);
@@ -277,10 +288,11 @@ static uint32_t test_out_of_range(void)
             ++checked;
         }
     }
-    {   /* pattern: one bad element per rule is clamped and counted */
+    {   /* pattern: one bad element per rule is clamped and counted (kit_retrig has none since v23: bits 6-7
+         * are the step's own sound, test_v23_lanes) */
         static const uint32_t at[] = { BR_V17_PAT_step_synth, BR_V17_PAT_step_kit, BR_V17_PAT_synth_len_micro, BR_V17_PAT_synth_condition,
-                                       BR_V17_PAT_synth_note, BR_V17_PAT_kit_velocity, BR_V17_PAT_kit_pitch, BR_V17_PAT_kit_retrig };
-        static const uint8_t val[] = { 129u, 0x10u, 0xffu, 145u, 128u, 128u, 35u, 0x40u };
+                                       BR_V17_PAT_synth_note, BR_V17_PAT_kit_velocity, BR_V17_PAT_kit_pitch };
+        static const uint8_t val[] = { 129u, 0x10u, 0xffu, 145u, 128u, 128u, 35u };
         uint32_t k;
         for (k = 0u; k < sizeof at / sizeof at[0]; ++k) {
             br_v17_defaults(&sa);
@@ -483,7 +495,7 @@ static void test_v22_chord(void)
         sa.kit.chord_style = (int16_t)st; sa.kit.chord_ext_add = (int16_t)ex; sa.kit.chord_secrets = (int16_t)se;
         sa.kit.play_a = play[p][0]; sa.kit.play_b = play[p][1];
         ec = dc = 0u;
-        CHECK(br_v17_encode(&sa, buf, sizeof buf, &ec) == BR_V17_TOTAL_LEN && !ec && buf[4] == 22u, "v22 encode");
+        CHECK(br_v17_encode(&sa, buf, sizeof buf, &ec) == BR_V17_TOTAL_LEN && !ec && buf[4] == BR_V17_VERSION, "current encode");
         CHECK(buf[at] == st && buf[at + 1u] == ex && buf[at + 2u] == se && buf[at + 3u] == 0u, "v22 chord bytes on the wire");
         CHECK(br_v17_decode(buf, BR_V17_TOTAL_LEN, &sb, &dc) == 0 && !dc && same(&sa, &sb), "v22 chord round trip");
         ++n;
@@ -508,13 +520,55 @@ static void test_v22_chord(void)
     }
 }
 
+/* v23: each lane's sound and PITCH share its voice_choice byte, its mute, DECAY and TONE its lane_mute byte;
+ * a step's own sound is bits 6-7 of its retrig byte. Older records hold zero there and clamp as they did. */
+static void test_v23_lanes(void)
+{
+    uint32_t kit = section_payload_at[BR_V17_SEC_KIT], lane, c, m, n = 0u, ec, dc, v;
+    int32_t t, d, o;
+    for (c = 0u; c < 4u; ++c) for (t = -24; t <= 24; ++t) {
+        uint32_t b = br_v23_voice_byte(c, t);
+        CHECK((b & 3u) == c && br_v23_tune(b) == t && br_v23_voice_fix(b) == b && b < 256u, "voice byte %u %d", (unsigned)c, (int)t);
+    }
+    for (m = 0u; m < 2u; ++m) for (d = -5; d <= 5; ++d) for (o = -5; o <= 5; ++o) {
+        uint32_t b = br_v23_mute_byte(m, d, o);
+        CHECK((b & 1u) == m && br_v23_shape(b, 0u) == d && br_v23_shape(b, 1u) == o && br_v23_mute_fix(b) == b && b < 256u,
+              "mute byte %u %d %d", (unsigned)m, (int)d, (int)o);
+        ++n;
+    }
+    CHECK(n == 242u && br_v23_voice_byte(2u, 0) == 2u && br_v23_mute_byte(1u, 0, 0) == 1u, "neutral shaping is the old byte");
+    br_v17_defaults(&sa);
+    for (lane = 0u; lane < 4u; ++lane) {
+        sa.kit.voice_choice[lane] = (int16_t)br_v23_voice_byte(3u - lane, (int32_t)lane * 12 - 24);
+        sa.kit.lane_mute[lane] = (int16_t)br_v23_mute_byte(lane & 1u, (int32_t)lane - 2, 5 - (int32_t)lane * 3);
+    }
+    sa.pattern[BR_V17_PAT_kit_retrig + 5u] = 0xdbu;   /* count 3, spacing 3, own sound 3 */
+    ec = dc = 0u;
+    CHECK(br_v17_encode(&sa, buf, sizeof buf, &ec) == BR_V17_TOTAL_LEN && !ec && buf[4] == 23u, "v23 encode");
+    CHECK(buf[kit] == br_v23_voice_byte(3u, -24) && buf[kit + 8u + 3u] == br_v23_mute_byte(1u, 1, -4), "v23 lane bytes on the wire");
+    CHECK(br_v17_decode(buf, BR_V17_TOTAL_LEN, &sb, &dc) == 0 && !dc && same(&sa, &sb), "v23 lane round trip");
+    CHECK(sb.pattern[BR_V17_PAT_kit_retrig + 5u] == 0xdbu, "a step's own sound survives");
+    /* shaping out of range: the sound or mute stays, the shaping goes, one clamp each */
+    buf[kit + 1u] = (uint8_t)(2u | (25u << 2u)); buf[kit + 8u + 2u] = (uint8_t)(1u | (121u << 1u)); dc = 0u;
+    CHECK(br_v17_decode(buf, BR_V17_TOTAL_LEN, &sb, &dc) == 0 && dc == 2u && sb.kit.voice_choice[1] == 2 && sb.kit.lane_mute[2] == 1,
+          "v23 bad shaping (dc %u)", (unsigned)dc);
+    /* v17..v22: the byte is the sound (0..2) or the mute alone; anything above clamps as it always did */
+    for (v = 17u; v <= 22u; ++v) {
+        br_v17_defaults(&sa); br_v17_encode(&sa, buf, sizeof buf, NULL); buf[4] = (uint8_t)v;
+        buf[kit] = 2u; buf[kit + 1u] = 3u; buf[kit + 8u] = 1u; buf[kit + 9u] = 0x31u; dc = 0u;
+        CHECK(br_v17_decode(buf, BR_V17_TOTAL_LEN, &sb, &dc) == 0 && dc == 2u, "v%u old lane bytes (dc %u)", (unsigned)v, (unsigned)dc);
+        CHECK(sb.kit.voice_choice[0] == 2 && sb.kit.voice_choice[1] == 2 && sb.kit.lane_mute[0] == 1 && sb.kit.lane_mute[1] == 1,
+              "v%u old lane bytes clamp", (unsigned)v);
+    }
+}
+
 /* v21: play_a / play_b are the last two KIT bytes; versions 20 and older read them as absent. */
 static void test_v22_chord(void);
 static void test_v21_play(void)
 {
     uint32_t kit = section_payload_at[BR_V17_SEC_KIT] + BR_V17_KIT_BYTES - 2u, n = 0u, w, d, c, k, t, scl, ec, dc, p;
     static const int8_t voicing[3] = { -12, 0, 12 };
-    CHECK(BR_V17_VERSION == 22u && BR_V21_VERSION == 21u && BR_V20_VERSION == 20u, "versions");
+    CHECK(BR_V17_VERSION == 23u && BR_V22_VERSION == 22u && BR_V21_VERSION == 21u && BR_V20_VERSION == 20u, "versions");
     CHECK(br_v17_rows[BR_V17_ROW_COUNT - 2].count == 1u && br_v17_ranges[br_v17_rows[BR_V17_ROW_COUNT - 1].range].max == 255, "play rows are last");
     for (w = 0u; w < 8u; ++w) for (d = 0u; d < 2u; ++d) for (c = 0u; c < 2u; ++c) for (k = 0u; k < 2u; ++k)
     for (t = 0u; t < 12u; ++t) for (scl = 0u; scl < 2u; ++scl) for (p = 0u; p < 3u; ++p) {
@@ -527,7 +581,7 @@ static void test_v21_play(void)
         br_v17_defaults(&sa); sa.kit.play_a = a; sa.kit.play_b = b;
         sa.voice_extra[1][0] = 77u; sa.voice_extra[1][1] = 2u; sa.voice_extra[1][2] = 1u; sa.voice_extra[1][3] = 9u;
         ec = dc = 0u;
-        CHECK(br_v17_encode(&sa, buf, sizeof buf, &ec) == BR_V17_TOTAL_LEN && !ec && buf[4] == 22u, "v22 encode of a v21 play record");
+        CHECK(br_v17_encode(&sa, buf, sizeof buf, &ec) == BR_V17_TOTAL_LEN && !ec && buf[4] == BR_V17_VERSION, "current encode of a v21 play record");
         CHECK(buf[kit] == a && buf[kit + 1u] == b, "v21 play bytes on the wire");
         CHECK(br_v17_decode(buf, BR_V17_TOTAL_LEN, &sb, &dc) == 0 && !dc && same(&sa, &sb), "v21 play round trip");
         br_play_defaults(&back);
@@ -552,8 +606,8 @@ static void test_v21_play(void)
         CHECK(br_v17_decode(buf, BR_V17_TOTAL_LEN, &sb, &dc) == 0 && sb.kit.play_a == 0 && sb.kit.play_b == 0, "v%u zero bytes", (unsigned)p);
         if (p >= 19u) CHECK(dc == 0u, "v%u zero bytes count nothing", (unsigned)p);
     }
-    br_v17_defaults(&sa); br_v17_encode(&sa, buf, sizeof buf, NULL); buf[4] = 23u;
-    CHECK(br_v17_decode(buf, BR_V17_TOTAL_LEN, &sb, NULL) == BR_V17_ERR_VERSION, "v23 rejected");
+    br_v17_defaults(&sa); br_v17_encode(&sa, buf, sizeof buf, NULL); buf[4] = (uint8_t)(BR_V17_VERSION + 1u);
+    CHECK(br_v17_decode(buf, BR_V17_TOTAL_LEN, &sb, NULL) == BR_V17_ERR_VERSION, "the version after the current one is rejected");
 }
 
 int main(int argc, char **argv)
@@ -603,6 +657,7 @@ int main(int argc, char **argv)
         CHECK(sb.patch[t][0][0]==8 && sb.patch[t][0][1]==2 && sb.patch[t][0][2]==-52 && sb.patch[t][0][3]==1, "legacy global route migration track %u",t);
     test_v21_play();
     test_v22_chord();
+    test_v23_lanes();
     oor = test_out_of_range();
     trunc = test_truncation();
     unk = test_unknown();

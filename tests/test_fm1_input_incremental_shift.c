@@ -95,8 +95,40 @@ static void scenario(uint32_t cost, uint32_t led_mode)
         printf(":%08x:%08x\n", (unsigned)(FM1_PR(FM1_PA, FM1_OUT) & 0x61au), (unsigned)(FM1_PR(FM1_PH, FM1_OUT) & 0x240u));
     }
 }
+/* Every LED at every level through fm1_led_level: BRIGHT is on in its column's slot in every frame, HALF in one
+ * of FM1_HALF_FRAMES, the dim levels never (they are pulses inside the next tick), and no other LED is lit. */
+static void levels(void)
+{
+    for (uint32_t id = 0; id < FM1_LED_COUNT; ++id)
+        for (uint32_t level = FM1_LED_OFF; level <= FM1_LED_BRIGHT; ++level) {
+            uint8_t col = 0u, row = 0u;
+            uint32_t lit = 0u, layers = 0u;
+            memset((void *)regs, 0, sizeof regs);
+            memset((void *)&fm1_in, 0, sizeof fm1_in);
+            memset(fm1_led_rows, 0, sizeof fm1_led_rows);
+            fm1__tick_col = 0u; write_cost = 1u; fm1_led_bg_ns = 0u;
+            fm1_input_init();
+            if (!fm1_led_position(id, &col, &row)) abort();
+            fm1_led_bg[col] = (uint8_t)(1u << row);
+            fm1_led_level(id, (fm1_led_level_t)((level + 2u) % 5u));   /* a level before: it must be replaced */
+            fm1_led_level(id, (fm1_led_level_t)level);
+            for (uint32_t i = 0; i < sizeof fm1_led_rows; ++i) layers += ((const uint8_t *)fm1_led_rows)[i] != 0u;
+            if (layers != (level != FM1_LED_OFF)) abort();             /* one layer, the backlight bit gone */
+            for (uint32_t t = 0; t < 11u * 4u * FM1_HALF_FRAMES; ++t) {
+                uint32_t n = ((fm1__tick_col & 0x7fu) + 1u) % FM1_NCOL;
+                fake_clock = t * 2400u;
+                fm1_input_tick();
+                uint32_t pa = FM1_PR(FM1_PA, FM1_OUT) & 0x600u, ph = FM1_PR(FM1_PH, FM1_OUT) & 0x240u, m = 1u << row;
+                if (!pa && !ph) continue;
+                if (n != col || pa != (m & 6u) << 8 || ph != ((m & 8u) << 3 | (m & 16u) << 5)) abort();
+                ++lit;
+            }
+            if (lit != (level == FM1_LED_BRIGHT ? 4u * FM1_HALF_FRAMES : level == FM1_LED_HALF ? 4u : 0u)) abort();
+        }
+}
 int main(void)
 {
+    levels();
     for (uint32_t mode = 0; mode < 3u; ++mode) { scenario(1u, mode); scenario(8u, mode); }
     fprintf(stderr, "%llu %llu %llu\n", (unsigned long long)total_rising,
             (unsigned long long)total_stores, (unsigned long long)short_ticks);

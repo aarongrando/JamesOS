@@ -7,7 +7,7 @@
 #endif
 #define BR_PATTERN_SONG 1
 #define main host_unused_main
-#include "../firmware/src/dinghy.c"
+#include "project_app_host.h"
 #undef main
 #include "../firmware/src/pattern_song.c"
 #include <assert.h>

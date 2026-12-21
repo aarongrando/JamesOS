@@ -854,7 +854,9 @@ static int ep1_take(const uint8_t *b, uint32_t n)
 {
     uint32_t i;
 #ifndef FELUCCA_LOADER
-    if (MQ - (mi_w - mi_r) < EP1_ROOM)
+    /* A stalled foreground still receives the jack. Once USB notes and clock
+     * are being dropped, a full shared ring cannot hold SysEx back again. */
+    if (MIDI_IN_RING_OPEN() && MQ - (mi_w - mi_r) < EP1_ROOM)
         return 0;
 #endif
     for (i = 0; i + 3u < n; i += 4u)
@@ -1108,6 +1110,18 @@ static void ep3_tx(void)                                /* <= 63 bytes per packe
 static __attribute__((noinline)) void uac_render_start(void)   /* audio ISR, before a half buffer renders */
 {
     uac.feed = uac.alt && usb.config && uac.flowing;
+#if BR_USB_TRACK_CAPTURE
+    /* Change source only between halves. Never drain a prior source's
+     * samples or resampler history into the next recording. */
+    uint8_t request = uac.feed ? br_usb_track.request : 0u;
+    br_usb_track_release();
+    if (request != br_usb_track.source) {
+        uac.go = 0;
+        RING_PUBLISH();
+        uac.last = 0;
+        br_usb_track.source = request;
+    }
+#endif
     if (!uac.feed) {
         uac.go = 0;                                     /* not read (yet / any more): prime when it is */
         return;
@@ -1155,6 +1169,22 @@ static inline int32_t uac_s16(int32_t v)
     return v > 32767 ? 32767 : v < -32768 ? -32768 : v;
 }
 
+typedef struct { int32_t l, r; } uac_pair_t;
+static inline __attribute__((always_inline)) uac_pair_t uac_source_frame(const int32_t *out, uint32_t i)
+{
+#if BR_USB_TRACK_CAPTURE
+    if (br_usb_track.source) {
+        if (br_usb_track.stereo)
+            return (uac_pair_t){br_usb_track.stereo[i][0], br_usb_track.stereo[i][1]};
+        /* Dry center uses the mixer's /4 with truncation toward zero. */
+        int32_t v = br_usb_track.mono ? br_usb_track.mono[i] : 0;
+        int32_t center = (v + (v < 0 ? 3 : 0)) >> 2;
+        return (uac_pair_t){center, center};
+    }
+#endif
+    return (uac_pair_t){out[2u * i], out[2u * i + 1u]};
+}
+
 static inline int32_t uac_input_s16(int32_t v)
 {
 #if defined(BR_USB_AUDIO_FULL) && BR_USB_AUDIO_FULL
@@ -1194,7 +1224,8 @@ static __attribute__((noinline)) void uac_tap48(const int32_t *out, uint32_t n)
     }
     for (i = 0; i < n; i++) {
         uint32_t s = h & (RS_H - 1u);
-        int16_t l = (int16_t)uac_input_s16(out[2u * i]), r = (int16_t)uac_input_s16(out[2u * i + 1u]);
+        uac_pair_t frame = uac_source_frame(out, i);
+        int16_t l = (int16_t)uac_input_s16(frame.l), r = (int16_t)uac_input_s16(frame.r);
         rs.l[s] = rs.l[s + RS_H] = l;
         rs.r[s] = rs.r[s + RS_H] = r;
         h++;
@@ -1259,9 +1290,11 @@ static __attribute__((noinline)) void uac_tap(const int32_t *out, uint32_t n)   
         (void)out;
     }
 #else
-    for (i = 0; i < n; i++)
-        ua_ring[(w + i) & (UA_N - 1u)] = (uint32_t)(uint16_t)uac_input_s16(out[2u * i]) |
-                                         (uint32_t)(uint16_t)uac_input_s16(out[2u * i + 1u]) << 16;
+    for (i = 0; i < n; i++) {
+        uac_pair_t frame = uac_source_frame(out, i);
+        ua_ring[(w + i) & (UA_N - 1u)] = (uint32_t)(uint16_t)uac_input_s16(frame.l) |
+                                         (uint32_t)(uint16_t)uac_input_s16(frame.r) << 16;
+    }
 #endif
     RING_PUBLISH();
     ua_w = w + n;

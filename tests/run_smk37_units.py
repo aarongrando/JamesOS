@@ -6,6 +6,7 @@
                              (real firmware/loader/ldr_core.c, mocked transport and flash)
     test_smk37_punch_pads.c  punch-in pad latching (src/smk37/smk37_punch_pads.h)
     test_smk37_play_save.c   session v21 play-settings packing (src/smk37_play_save.h)
+    test_smk37_wheel_logic.c the wheels' learned end stops, amount and bend (src/smk37/smk37_wheel_logic.h)
     test_smk37_store_claim.c the store claim of src/platform.c (extracted verbatim) on a simulated flash
 
 Always built for SMK-37 Pro (-DBR_PRODUCT=BR_PRODUCT_ID_SMK37). Include paths cover the
@@ -25,7 +26,8 @@ INCLUDES = ['-Ifirmware/hal/smk37', '-Ifirmware/hal', '-Ifirmware/src/smk37', '-
 TESTS = [('test_smk37_loader.c', 'SMK-37 loader write gate'),
          ('test_smk37_punch_pads.c', 'SMK-37 punch pads'),
          ('test_smk37_store_claim.c', 'SMK-37 store claim'),
-         ('test_smk37_play_save.c', 'SMK-37 play settings packing')]
+         ('test_smk37_play_save.c', 'SMK-37 play settings packing'),
+         ('test_smk37_wheel_logic.c', 'SMK-37 wheel stops')]
 
 
 def store_claim_source(tmp):

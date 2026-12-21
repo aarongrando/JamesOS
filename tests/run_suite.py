@@ -83,9 +83,7 @@ def _fm1(c): return c.target == 'fm1'
 
 
 SMK_ONLY = 'SMK-37 Pro hardware (faders, track arrows, pads, loader map): no FM-1 meaning'
-FM1_ONLY = 'sequencer notes and MIDI clock out (BR_MIDI_SEQ_OUT): FM-1 only'
 SKIP = {
-    'run_midi_seq_out.py': [(lambda c: c.target == 'smk37', FM1_ONLY)],
     'run_smk_faders.py': [(_fm1, SMK_ONLY)], 'run_smk_track_arrows.py': [(_fm1, SMK_ONLY)],
     'run_smk37_units.py': [(_fm1, SMK_ONLY)],
     'run_smk_fader_link.py': [(_fm1, SMK_ONLY)], 'run_smk_knob_banks.py': [(_fm1, SMK_ONLY)], 'run_smk_home_page.py': [(_fm1, SMK_ONLY)], 'run_smk_chord_mode.py': [(_fm1, SMK_ONLY)],
@@ -477,6 +475,8 @@ def main(argv=None):
            'extra_defines': env.get(host_target.ENV_EXTRA_DEFINES, '').split(),
            'started': time.strftime('%Y-%m-%d %H:%M:%S'), 'jobs': jobs, 'opt': a.opt, 'sanitize': a.sanitize,
            'dsp_build': None, 'runners': []}
+    if 'BR_HOST_APP_PROFILE' in env:
+        res['app_profile_override'] = env['BR_HOST_APP_PROFILE']
     try:                                               # the last run's times, to start the longest first
         prev = {r['runner']: r.get('seconds', 0) for r in json.loads(out.read_text()).get('runners', [])}
     except (OSError, ValueError, AttributeError):

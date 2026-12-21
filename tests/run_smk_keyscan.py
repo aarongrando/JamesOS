@@ -64,8 +64,75 @@ int main(void)
     return 0;
 }
 ''' % {'rel': rel, 'fn': keys_fn}
+
+# The scanner and foreground share interrupt-owned fields. Use the real publisher
+# and consumer, with a second strike arriving between audition and step entry.
+event = re.search(r'static SMK_SCAN void smk__key_event\(.*?\n\}\n', src, re.S)
+snapshot = re.search(r'static uint8_t smk_key_velocity\[FM1_NKEY\];.*?\n\}\n', src, re.S)
+assert event and snapshot
+snapshot_harness = r'''
+#include <stdint.h>
+#include <stdio.h>
+#include <assert.h>
+#define FM1_NKEY 37u
+#define SMK_KEY_F3 5u
+#define SMK_SCAN
+static volatile struct {
+    uint8_t key_vel[FM1_NKEY];
+    uint32_t notes, notes_pressed, key_tick[FM1_NKEY];
+} fm1_in;
+static volatile uint16_t smk_outer_pressed, smk_outer_held;
+static uint32_t irq;
+static uint32_t fm1_ticks(void) { assert(!irq); return 0u; }
+static uint32_t fm1__lock(void) { assert(!irq); return ++irq; }
+static void fm1__unlock(uint32_t was) { assert(was == irq); --irq; }
+%(event)s
+%(snapshot)s
+int main(void)
+{
+    uint32_t held, pressed;
+    uint16_t outer, hits;
+    for (unsigned k = 0; k < FM1_NKEY; ++k) smk__key_event(k, 50u + k);
+    pressed = smk_note_snapshot(&held, &outer, &hits);
+    assert(!irq && pressed == 0x7ffffffu && held == pressed && outer == 1023u && hits == outer);
+    for (unsigned k = 0; k < FM1_NKEY; ++k) {
+        assert(smk_key_velocity[k] == 50u + k);
+        smk__key_event(k, 0u);
+        smk__key_event(k, 120u - k);
+        smk__key_event(k, 0u); /* a completed tap between foreground calls */
+        assert(smk_key_velocity[k] == 50u + k);
+        pressed = smk_note_snapshot(&held, &outer, &hits);
+        if (k >= 5u && k < 32u) assert(pressed == (1u << (k-5u)) && !hits);
+        else assert(!pressed && hits == (1u << (k < 5u ? k : k-27u)));
+        assert(smk_key_velocity[k] == 120u - k);
+        assert(!smk_note_snapshot(&held, &outer, &hits) && !hits && !irq);
+    }
+    assert(!held && !outer);
+    puts("smk snapshot: 37 keys, simultaneous groups, fast restrikes and no repeated edges passed");
+    return 0;
+}
+''' % {'event': event.group(0), 'snapshot': snapshot.group(0)}
 with tempfile.TemporaryDirectory(prefix='smk-keyscan-') as d:
-    c = Path(d) / 'keyscan.c'; c.write_text(harness)
-    exe = Path(d) / 'keyscan'
-    subprocess.run(['cc', '-std=c11', '-O1', '-Wall', '-Werror', '-Wno-unused-function', str(c), '-o', str(exe)], check=True)
+    for name, code in [('keyscan', harness), ('snapshot', snapshot_harness)]:
+        c = Path(d) / (name + '.c')
+        c.write_text(code)
+        exe = Path(d) / name
+        subprocess.run(['cc', '-std=c11', '-O1', '-Wall', '-Werror', '-Wno-unused-function',
+                        str(c), '-o', str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)
+
+    def section(begin, end):
+        a = src.index(begin)
+        return src[a:src.index(end, a + 1)]
+
+    # Drive the shipping knob scan and the logical-to-physical readout, including K7.
+    segments = [section('#define SMK_ENC_DIV', 'enum { FM1_BTN_OCT_DOWN'),
+                section('static const uint8_t SMK_ENCC', '/* LED i'),
+                section('FM1_INLINE uint32_t smk__closed', 'static SMK_SCAN void smk__key_event'),
+                section('static SMK_SCAN void smk__encoders', 'static SMK_SCAN void smk__leds'),
+                section('static int32_t fm1_enc_take', '/* NOTE REPEAT + SCALE')]
+    (Path(d) / 'smk_encoder_scan.h').write_text('\n'.join(segments))
+    exe = Path(d) / 'encoders'
+    subprocess.run(['cc', '-std=c11', '-O1', '-Wall', '-Werror', '-I', d,
+                    str(ROOT / 'tests/test_smk_encoders.c'), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

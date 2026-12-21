@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 enum { EVENT_INIT, EVENT_DELAY, EVENT_COMMAND, EVENT_DATA, EVENT_BAUD };
 typedef struct { uint32_t kind, value, first; } event_t;
@@ -19,7 +20,19 @@ static void fm1_lcd_deselect(void) { }
 static void fm1_lcd_send_cmd(uint8_t command)
 { record(EVENT_COMMAND, command, 0u); }
 static void fm1_lcd_send_data(const void *data, uint32_t length)
-{ record(EVENT_DATA, length, ((const uint8_t *)data)[0]); }
+{
+    /* Check the complete bytes sent for each polarity against FM-1 1.1. */
+    static const uint8_t gamma[] = {
+        0xd0, 0x0d, 0x14, 0x0b, 0x0b, 0x07, 0x3a, 0x44, 0x50, 0x08, 0x13, 0x13, 0x2d, 0x32
+    };
+    assert(event_count);
+    event_t previous = events[event_count - 1u];
+    if (previous.kind == EVENT_COMMAND && (previous.value == 0xe0u || previous.value == 0xe1u)) {
+        assert(length == sizeof gamma);
+        assert(memcmp(data, gamma, sizeof gamma) == 0);
+    }
+    record(EVENT_DATA, length, ((const uint8_t *)data)[0]);
+}
 static void fm1_lcd_baud(uint32_t baud) { record(EVENT_BAUD, baud, 0u); }
 /* SMK-37 Pro: lcd.c also drives the RGB pad LEDs on the same bus (BR_CAP_PADS). */
 #include "host_product.h"
@@ -37,6 +50,8 @@ int main(void)
 #if BR_PRODUCT_SMK37
         {EVENT_COMMAND, 0x01u, 0u}, {EVENT_DELAY, 150u, 0u},
         {EVENT_COMMAND, 0x11u, 0u}, {EVENT_DELAY, 120u, 0u},
+        {EVENT_COMMAND, 0xe0u, 0u}, {EVENT_DATA, 14u, 0xd0u},
+        {EVENT_COMMAND, 0xe1u, 0u}, {EVENT_DATA, 14u, 0xd0u},
         {EVENT_COMMAND, 0x3au, 0u}, {EVENT_DATA, 1u, 0x55u},
         {EVENT_COMMAND, 0x36u, 0u}, {EVENT_DATA, 1u, 0u},
 #else

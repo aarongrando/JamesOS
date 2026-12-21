@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /* The sequencer's bottom cue (screen rows 216..239) alternates every 3 s between "OCT-/+ + REC SHIFT NOTES", the
- * step-bank paging cue "OCT-/+: STEP BANK" when the track has more than one bank of 16 steps and, on an FM-1 tonal
- * track, the Chord Entry cue (the pill key + STEP); while Chord Entry is on, "SAVE AND EXIT CHORD ENTRY" stays.
+ * step-bank paging cue "OCT-/+: STEP BANK" when the track has more than one bank of 16 steps and, on a tonal
+ * track, the Chord Entry cue (the Chord Entry key + step); while Chord Entry is on, "SAVE AND EXIT CHORD ENTRY" stays.
  * The step-edit nudge cue and a timed message do not alternate. Writes the two cues as PPM crops when given a
  * directory (always, argv[1]). */
 #define DINGHY_HOST 1
@@ -27,11 +27,7 @@ int main(int argc, char **argv)
     br_ui.part = 0u; br_ui.page = BR_PAGE_SEQ; br_ui.screen[BR_PAGE_SEQ] = 0u; br_ui.message[0] = 0;
     br_ui.message_until = 0u; br_ui.step_edit_active = 0u;
 
-#if BR_PRODUCT_SMK37
-#define NCUE 2u                  /* SHIFT NOTES, STEP BANK */
-#else
-#define NCUE 3u                  /* SHIFT NOTES, STEP BANK, CHORD ENTRY (FM-1 tonal track) */
-#endif
+#define NCUE 3u                  /* SHIFT NOTES, STEP BANK, CHORD ENTRY (tonal track) */
     const uint32_t base = 3000u * NCUE * 2u;
     br_part[0].length = 32u;
     HD_CHECK(br_seq_pages(), "32 steps: two banks page");
@@ -44,25 +40,20 @@ int main(int argc, char **argv)
     HD_CHECK(br_seq_cue_kind() == 1u && memcmp(a, b, sizeof a), "3 s later the rows differ (STEP BANK)");
     cue_rows(base + 5999u, c);
     HD_CHECK(!memcmp(b, c, sizeof b), "phase 1 holds 3 s");
-#if !BR_PRODUCT_SMK37
     static uint16_t ce[ROWS], d[ROWS];
     cue_rows(base + 6000u, ce);  /* phase 2: CHORD ENTRY */
     HD_CHECK(br_seq_cue_kind() == 2u && memcmp(ce, a, sizeof ce) && memcmp(ce, b, sizeof ce), "then the CHORD ENTRY cue");
     snprintf(path, sizeof path, "%s/cue-chord-entry-start.ppm", hd_crop_dir); hd_write_crop(path, ce, 240, 0, 0, 0, 240, 24, 3);
-#endif
     cue_rows(base + 3000u * NCUE, c);
     HD_CHECK(!memcmp(a, c, sizeof a), "and back to SHIFT NOTES");
     HD_CHECK(!strcmp(br_oct_hint(), "OCT-/+ + REC SHIFT NOTES"), "br_oct_hint stays the SHIFT NOTES text in every phase");
     snprintf(path, sizeof path, "%s/cue-shift-notes.ppm", hd_crop_dir); hd_write_crop(path, a, 240, 0, 0, 0, 240, 24, 3);
     snprintf(path, sizeof path, "%s/cue-step-bank.ppm", hd_crop_dir); hd_write_crop(path, b, 240, 0, 0, 0, 240, 24, 3);
 
-    /* the 16-step track: one bank (FM-1: SHIFT NOTES and CHORD ENTRY alternate; SMK-37: no flip) */
+    /* the 16-step track: one bank (SHIFT NOTES and CHORD ENTRY alternate) */
     br_part[0].length = 16u;
     HD_CHECK(!br_seq_pages(), "16 steps: one bank, nothing to page");
     cue_rows(12000u, a); cue_rows(15000u, b);
-#if BR_PRODUCT_SMK37
-    HD_CHECK(!br_seq_cue_phase() && !memcmp(a, b, sizeof a), "one bank: no flip");
-#else
     HD_CHECK(br_seq_cue_kind() == 2u && !memcmp(b, ce, sizeof b), "one bank: SHIFT NOTES then CHORD ENTRY");
     /* a drum track has no Chord Entry: no flip on one bank */
     br_ui.part = BR_DRUM_PART; br_part[BR_DRUM_PART].length = 16u;
@@ -75,8 +66,20 @@ int main(int argc, char **argv)
     HD_CHECK(!strcmp(br_oct_hint(), "SAVE AND EXIT CHORD ENTRY") && !memcmp(d, b, sizeof d) && memcmp(d, ce, sizeof d),
              "Chord Entry on: SAVE AND EXIT CHORD ENTRY, no flip");
     snprintf(path, sizeof path, "%s/cue-chord-entry-exit.ppm", hd_crop_dir); hd_write_crop(path, d, 240, 0, 0, 0, 240, 24, 3);
-    br_ui.chord_entry = 0u;
+#if BR_PRODUCT_SMK37
+    /* An octave change updates the latched step's caption. K5-K8 still show new step defaults. */
+    {
+        const unsigned offset = 122u * 240u;
+        int32_t note = br_control(0).value;
+        memcpy(a, fb + offset, sizeof a);
+        br_ui.octave = 1; cue_rows(15020u, b);
+        HD_CHECK(memcmp(a, fb + offset, sizeof a) && !memcmp(d, b, sizeof b) && br_control(0).value == note,
+                 "Chord Entry shows the current octave without changing the new step or exit cue");
+        br_ui.octave = 0; cue_rows(15040u, b);
+        HD_CHECK(!memcmp(a, fb + offset, sizeof a), "Chord Entry octave returns cleanly to zero");
+    }
 #endif
+    br_ui.chord_entry = 0u;
 
     /* step edit: the nudge cue stays */
     br_part[0].length = 32u;

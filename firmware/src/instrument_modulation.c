@@ -290,7 +290,7 @@ static void br_mod_advance(br_mod_state_t *s, const br_mod_config_t *c, uint32_t
 
 BR_COLD_SIZE static int32_t br_mod_lfo(const br_mod_state_t *s, uint32_t index, uint32_t wave)
 {
-    static const int16_t sine32[32] = {
+    static const BR_CONTROL_TABLE int16_t sine32[32] = {
         0, 6393, 12539, 18204, 23169, 27244, 30273, 32137,
         32767, 32137, 30273, 27244, 23169, 18204, 12539, 6393,
         0, -6393, -12539, -18204, -23169, -27244, -30273, -32137,

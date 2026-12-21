@@ -1,7 +1,7 @@
 /* rv2 control/block-rate side. SPDX-License-Identifier: GPL-3.0-only
  * rv2_design: control task. Float arithmetic, the only library call is sqrtf
  *   (exp2/log2 are local polynomials). About 4k flops per call (see report).
- * rv2_apply / rv2_process / end-of-tail bookkeeping: block rate, flash. */
+ * rv2_apply / rv2_process / end-of-tail bookkeeping: block rate. */
 #include "instrument_reverb2_core.h"
 #include <math.h>     /* sqrtf only */
 #include <string.h>
@@ -399,6 +399,13 @@ static void rv2_plan(rv2_state_t *s)
     for (i = 0; i < 4u; ++i) { if (s->er_d[i] < s->er_t[i]) ++s->er_d[i]; else if (s->er_d[i] > s->er_t[i]) --s->er_d[i]; }
 }
 
+/* The FM-1 resident driver can inline rv2_process while the reset
+ * stays in flash. Use the same absolute call as the core in that case. */
+#if BR_CONTROL_RAM
+#define RV2_CLEAR_TAIL(s) RV2_CORE_CALL(rv2_clear, s)
+#else
+#define RV2_CLEAR_TAIL(s) rv2_clear(s)
+#endif
 RV2_API void rv2_process(rv2_state_t *s, const int32_t *in, int32_t *out_l, int32_t *out_r, unsigned n)
 {
     unsigned k, cores = n / 2u;
@@ -441,7 +448,7 @@ RV2_API void rv2_process(rv2_state_t *s, const int32_t *in, int32_t *out_l, int3
         if (s->blk_peak > s->peak_in) s->peak_in = s->blk_peak;
     }
 #if RV2_TAIL_FADE
-    if (s->fade == 1u) { rv2_clear(s); return; }   /* faded out: nothing left to hear */
+    if (s->fade == 1u) { RV2_CLEAR_TAIL(s); return; }   /* faded out: nothing left to hear */
     if (!s->fade && s->since_input) {
 #else
     if (!s->end && s->since_input) {
@@ -459,5 +466,6 @@ RV2_API void rv2_process(rv2_state_t *s, const int32_t *in, int32_t *out_l, int3
     }
     s->blk_peak = 0; s->blk_abs = 0u;
     if (s->loud & 1u) s->quiet = 0u; else s->quiet += cores;
-    if (s->quiet >= RV2_CORE_FS / 4u || s->since_input >= s->cap) rv2_clear(s);
+    if (s->quiet >= RV2_CORE_FS / 4u || s->since_input >= s->cap) RV2_CLEAR_TAIL(s);
 }
+#undef RV2_CLEAR_TAIL

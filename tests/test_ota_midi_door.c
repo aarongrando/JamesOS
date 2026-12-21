@@ -12,19 +12,29 @@
 #include <string.h>
 
 #define MQ 64u
-#define FELUCCA_OTA 0
+#define FELUCCA_OTA 1
 #define MIDI_INPUT_TIMESTAMP(i) ((void)0)
 #define MIDI_INPUT_GENERATION(i) ((void)0)
 #define RING_PUBLISH() ((void)0)
-static struct { uint8_t sx_on; uint32_t rx_bad; } usb;
+static struct { uint8_t sysex[16], sx_len, sx_on, uboot_req, ota_req; uint32_t rx_bad; } usb;
 static uint32_t midi_in_q[MQ];
 static volatile uint32_t mi_w, mi_r;
 static unsigned sysex_bytes;
-static void sysex_byte(uint8_t b) { (void)b; ++sysex_bytes; }
+#define sysex_byte receive_sysex_byte
+#include "ota_sysex.h"
+#undef sysex_byte
+static void sysex_byte(uint8_t b) { receive_sysex_byte(b); ++sysex_bytes; }
 
 #include "ota_midi_door_cut.h"   /* the door, midi_in_event, EP1_ROOM and ep1_take from usb.c */
 
-static volatile uint32_t midi_in_overflow;
+#include "../firmware/src/midi_in_stall.h"
+#define DINGHY_HOST 1
+static uint32_t fm1_ms, midi_in_time_q[MQ];
+static void fm1_uart1_midi_init(volatile uint8_t *ring, uint32_t size) { (void)ring; (void)size; }
+static uint32_t fm1_uart1_rx_take(void) { return 0; }
+static uint32_t fm1_ticks(void) { return 24000u * fm1_ms; }
+#include "../firmware/src/midi_uart.c"
+
 static unsigned irq_depth;
 static uint32_t irq_save(void) { return irq_depth++; }
 static void irq_restore(uint32_t old) { assert(irq_depth == old + 1u); irq_depth = old; }
@@ -41,7 +51,10 @@ static int note(uint8_t on, uint8_t pitch) { uint32_t e = (on ? 9u : 8u) | (uint
 static int reply(void)   /* an updater reply: F0 22 24 35 01 02 F7, three SysEx events in one packet */
 {
     uint32_t e[3] = { 4u | 0xF0u << 8 | 0x22u << 16 | 0x24u << 24, 4u | 0x35u << 8 | 0x01u << 16 | 0x02u << 24, 5u | 0xF7u << 8 };
-    return send(e, 3u);
+    if (!send(e, 3u)) return 0;
+    assert(sx_ready && sx_frame_len == 5u);
+    ota_frame_done();
+    return 1;
 }
 
 /* What a DAW does during a session of 5 s: 48 clock pulses a second, a note now and then, and the updater's
@@ -69,6 +82,66 @@ static void ota_session(void)
 
 #include "ota_midi_door_session.h"   /* ota_session_closed from platform.c */
 
+/* Exercise the real stall detector, EP1 receive path, SysEx collector and JCP
+ * decoder. End at the PING dispatch and updater request flag. No session runs. */
+static void platform_stall_poll(void)
+{
+#include "ota_stall.h"
+}
+static uint8_t jcp_in[512];
+static unsigned pings;
+static void jcp_handle(uint32_t head, uint32_t seq, uint32_t cmd, const uint8_t *b, uint32_t n)
+{
+    (void)b;
+    assert(!head && seq == 42u && cmd == 3u && n == 0u);
+    ++pings;
+}
+#define jcp_release ota_frame_done
+#include "ota_jcp.h"
+static int ping(void)
+{
+    const uint8_t request[] = {1, 0, 42, 3, 0, 0, (uint8_t)~46u};
+    uint8_t wire[13] = {0xf0, 0x7d, 0x4a, 0x43};
+    uint32_t events[5] = {4, 4, 4, 4, 5};
+    assert(jcp_pack7(request, sizeof request, wire + 4) == 8u);
+    wire[12] = 0xf7;
+    for (unsigned i = 0; i < sizeof wire; ++i)
+        events[i / 3u] |= (uint32_t)wire[i] << (8u + 8u * (i % 3u));
+    if (!send(events, 5u)) return 0;
+    const uint8_t *frame; uint32_t n;
+    assert(ota_frame_get(&frame, &n) && br_jcp_frame(frame, n) && !sx_ready);
+    return 1;
+}
+static int request_flag(void)
+{
+    const uint32_t events[2] = {0x2422f004u, 0xf77f3507u};
+    if (!send(events, 2u)) return 0;
+    assert(usb.ota_req && !usb.uboot_req && !sx_ready);
+    usb.ota_req = 0;
+    return 1;
+}
+static void foreground_stall(void)
+{
+    assert(!ping() && !request_flag());
+    fm1_ms = UINT32_MAX - 400u;
+    for (unsigned i = 0; i < 10u; ++i) {
+        platform_stall_poll();
+        assert(!midi_in_stalled && !ping() && !request_flag());
+        fm1_ms += 100u;
+    }
+    platform_stall_poll();
+    assert(midi_in_stalled && mi_w == mi_r && !irq_depth);
+    assert(clock() && note(1u, 60u) && mi_w == mi_r);
+    assert(ping() && request_flag() && pings == 1u);
+    /* A running jack can refill the shared queue during the same stalled
+     * foreground. The USB door must stay open for SysEx in that case too. */
+    for (unsigned i = 0; i < MQ; ++i) um_byte(0xf8u);
+    assert(ping() && request_flag() && pings == 2u);
+    mi_r = mi_w; midi_in_stalled = 0u;
+    assert(clock() && note(0u, 60u) && mi_w - mi_r == 2u);
+    puts("stalled input admits JCP PING and the updater request, even under jack traffic");
+}
+
 int main(void)
 {
     /* Before the fix: the session with the ring left open. 41 waiting messages leave fewer than 24 of 64
@@ -89,6 +162,7 @@ int main(void)
     assert(clock() && note(1u, 60u) && mi_w - mi_r == 2u);
     { unsigned k; for (k = 0; k < 60u; ++k) (void)clock(); }
     assert(mi_w - mi_r == MQ - EP1_ROOM + 1u && !clock() && !reply());
+    foreground_stall();
     printf("with the door: 0 of 60 replies held back; after the session notes and clock are taken again\n");
     return 0;
 }

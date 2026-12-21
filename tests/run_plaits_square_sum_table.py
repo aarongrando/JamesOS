@@ -24,6 +24,12 @@ def main():
     passed = False
     try:
         for profile, options in PROFILES.items():
+            # pi32v2 R3 emits two instructions for 0.33f * count - 1
+            # (multiply, then add), even with the DSP's relaxed FP flags.
+            # A host FMA changes two of the seven exact table values.
+            # Model R3 rounding in both variants, including the engine TUs.
+            options = ['-ffp-contract=off' if flag == '-ffp-contract=fast' else flag
+                       for flag in options]
             results = []
             for enabled in (0, 1):
                 out = base / ('%s-%d' % (profile, enabled)); out.mkdir()

@@ -411,7 +411,13 @@ int main(void)
     pad_up(9); pad_up(2); br_midi_channels[0] = 0u; ticks(5);
     /* ... on the arpeggiator too */
     br_arp_on = 1u; keys(K(7)); notes_are((const uint8_t[]){60}, 1u);
-    pad_down(2); notes_are((const uint8_t[]){60, 64, 67}, 3u); keys(0u); assert(br_arp_keys[0].count == 0u);
+    pad_down(2); notes_are((const uint8_t[]){60, 64, 67}, 3u);
+    br_midi_channels[0] = 1u;
+    br_midi(0x90, 64u, 100u); br_midi(0x80, 64u, 0u);
+    notes_are((const uint8_t[]){60, 64, 67}, 3u); /* chord still supplies its third */
+    br_midi(0x90, 67u, 100u); keys(0u);
+    notes_are((const uint8_t[]){67}, 1u);         /* the MIDI key still supplies the fifth */
+    br_midi(0x80, 67u, 0u); assert(br_arp_keys[0].count == 0u); br_midi_channels[0] = 0u;
     pad_up(2); br_arp_on = 0u;
 
     /* ADD NOTE: only the changed notes start or stop; PLAY CHORD strikes the whole chord again. */

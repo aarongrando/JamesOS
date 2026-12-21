@@ -178,10 +178,10 @@ int main(void)
         tap(BTN_EDIT); assert(br_ui.page == BR_PAGE_HOME && br_ui.screen[BR_PAGE_HOME] == 5u && br_ui.part == part);
         tap(BTN_EDIT); assert(br_ui.page == BR_PAGE_HOME && br_ui.screen[BR_PAGE_HOME] == 0u && br_ui.part == part);
 #else
-        for (uint32_t i = 0u; i < 4u; ++i) {
-            static const uint32_t screen[3] = {3u, 0u, 1u};
-            static const char *const title[3] = {"KIT LEVEL", "PATCH 1", "PATCH 2"};
-            tap(BTN_EDIT); expect(BR_PAGE_ROUTE, screen[i % 3u], title[i % 3u], 3u, i % 3u);
+        for (uint32_t i = 0u; i < 5u; ++i) {
+            static const uint32_t screen[4] = {3u, 4u, 0u, 1u};
+            static const char *const title[4] = {"KIT LEVEL", "KIT SHAPE", "PATCH 1", "PATCH 2"};
+            tap(BTN_EDIT); expect(BR_PAGE_ROUTE, screen[i % 4u], title[i % 4u], 4u, i % 4u);
             assert(br_ui.part == part);
         }
 #endif
@@ -206,9 +206,9 @@ int main(void)
                         uint32_t n = br_nav_ring(&ring), at = n ? br_nav_at(ring, n) : 0u;
                         uint32_t s2 = br_ui.screen[br_ui.page];
                         /* KIT LEVEL is valid with any selected track, including SMK track changes. */
-                        /* SMK-37: KIT LEVEL is not in EDIT's ring, but FADER BANK opens it. */
+                        /* SMK-37: KIT LEVEL and KIT SHAPE are not in EDIT's ring, but FADER BANK opens them. */
                         /* ... and so is the MIXER (MIX screen 0) for GLO's ring. */
-                        uint32_t outside = BR_PRODUCT_SMK37 && ((br_ui.page == BR_PAGE_ROUTE && s2 == 3u) ||
+                        uint32_t outside = BR_PRODUCT_SMK37 && ((br_ui.page == BR_PAGE_ROUTE && (s2 == 3u || s2 == 4u)) ||
                                                                 (br_ui.page == BR_PAGE_MIX && s2 == 0u) ||
                                                                 (br_ui.page == BR_PAGE_HOME && (s2 == 5u || s2 == 6u)));   /* CHORD and CHORD PLAY: in no ring */
                         if (s2 >= br_screen_count() ||

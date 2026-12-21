@@ -25,10 +25,16 @@
  * full-scale sine at the summing point by 0.85 dB. */
 #define BR_FILTER_LADDER_SAT_SCALE 53510
 #endif
+#if BR_CONTROL_RAM
+#pragma clang section rodata=".data.br_control"
+#endif
 #include "instrument_filter_ladder.h"
+#if BR_CONTROL_RAM
+#pragma clang section rodata=""
+#endif
 
 typedef struct {
-    int32_t low;          /* last output of the side that was running (ladder restart point) */
+    int32_t low;          /* ladder output or last dry sample for the next ladder start */
     int32_t band;         /* unused by the track filter; kept zero */
     int32_t mix;          /* positive = LP, negative = HP; zero = exact bypass */
     int32_t ladder_s[4];  /* ladder stages or first high-pass, Q11/Q8 */
@@ -63,13 +69,27 @@ static int32_t br_filter_mul_q15(int32_t x, uint32_t q)
     return (int32_t)(product >> 15);
 }
 
+#if !defined(BR_TEST_ORIGINAL_FILTER_FADE) || defined(FM1_DEVICE)
+/* Cross dry in 64 samples per side. A one-pole ramp replaced 1/8 of the
+ * signal with a cold high-pass on the first sample. Move the signed position
+ * uniformly, then ease the wet gain at both ends. Reversals keep their position. */
 static int32_t br_filter_slew(int32_t current, int32_t target)
 {
     int32_t d = target - current;
-    int32_t step = br_filter_div_pow2(d, 3u);
-    if (!step && d) step = d > 0 ? 1 : -1;
-    return current + step;
+    if (d > 512) return current + 512;
+    if (d < -512) return current - 512;
+    return target;
 }
+
+static uint32_t br_filter_wet(uint32_t q)
+{
+    /* Quadratic ease in/out. Both endpoints are exact in Q15. */
+    uint32_t distance = q < 16384u ? q : 32767u - q;
+    uint32_t gain = (distance * distance) >> 14;
+    return q < 16384u ? gain : 32767u - gain;
+}
+
+#endif
 
 static void br_filter_init(br_filter_t *f)
 {
@@ -137,9 +157,9 @@ static uint32_t br_filter_keytrack(uint32_t control, uint32_t note, uint32_t amo
     3ull * BR_FILTER_LADDER_SAT_SCALE * BR_FILTER_LADDER_SAT_SCALE / 2u) / \
     (3ull * BR_FILTER_LADDER_SAT_SCALE * BR_FILTER_LADDER_SAT_SCALE)))
 
-static int32_t br_filter_ladder_mul(int32_t g, int32_t x)
+static inline __attribute__((always_inline)) int32_t br_filter_ladder_mul(int32_t g, int32_t x, unsigned shift)
 {
-    return (int32_t)(((int64_t)g * x) >> 30);
+    return (int32_t)(((int64_t)g * x) >> shift);
 }
 
 /* Control 0..62 -> stage gain: the table places the resonance-0 -3 dB point
@@ -190,9 +210,16 @@ static void br_filter_ladder_coeffs(br_filter_t *f, uint32_t resonance)
     f->ladder_dinv = (int32_t)((4096u + ((BR_FILTER_LADDER_COMP * k) >> 12)) * inv);
 }
 
+/* The block and single-sample paths share the tick code on FM-1. */
+#if BR_PRODUCT_SMK37
+#define BR_FILTER_UPDATE static
+#else
+#define BR_FILTER_UPDATE static __attribute__((noinline))
+#endif
+
 /* The coefficient update of the low-pass: the gain glides 1/16 of the way to its target and k and the
  * solve are redone, when the gain or the resonance has moved. Runs every 16th sample (the tick). */
-static void br_filter_ladder_update(br_filter_t *f, int32_t target_g, uint32_t resonance)
+BR_FILTER_UPDATE void br_filter_ladder_update(br_filter_t *f, int32_t target_g, uint32_t resonance)
 {
     if (f->ladder_g != target_g || f->ladder_res != resonance) {
         /* 1/16 of the distance per 16 samples: a ~256-sample glide. */
@@ -206,11 +233,34 @@ static void br_filter_ladder_update(br_filter_t *f, int32_t target_g, uint32_t r
 
 #define BR_FILTER_INLINE static inline __attribute__((always_inline))
 
+/* For G >= 1/2 use (G - 1) in signed Q32. For any signed d,
+ * floor(G*d) = d + floor((G-1)*d), including when d is negative.
+ * In a pole s + floor(G*(x-s)) this folds the extra d into the base:
+ * x + high32((G-1)*(x-s)). No change to the order of rounding.
+ * All three formats are compile-time constants at the inner loops. */
+enum br_ladder_format { BR_LP_Q30, BR_LP_Q32, BR_LP_Q32_MINUS_ONE };
+
+BR_FILTER_INLINE int32_t br_filter_ladder_step(int32_t g, int32_t x, int32_t s,
+                                               enum br_ladder_format fmt)
+{
+    int32_t base = fmt == BR_LP_Q32_MINUS_ONE ? x : s;
+    return base + br_filter_ladder_mul(g, x - s, fmt == BR_LP_Q30 ? 30 : 32);
+}
+
+BR_FILTER_INLINE int32_t br_filter_ladder_pole(int32_t g, int32_t x, int32_t *state,
+                                               enum br_ladder_format fmt)
+{
+    int32_t y = br_filter_ladder_step(g, x, *state, fmt);
+    *state = y + (y - *state);
+    return y;
+}
+
 /* The feedback solve: u = dinv*input - kinv*z, z the stages' zero-input response. Each term fits int32
  * (|input| <= 2^18, |S| < 2^30); taken in Q10 so their difference does too, clamped, then back to Q11. */
 BR_FILTER_INLINE int32_t br_filter_ladder_feedback(int32_t g, const int32_t *s, int32_t dinv,
-                                                   int32_t kinv, int32_t input)
+                                                   int32_t kinv, int32_t input, enum br_ladder_format fmt)
 {
+    unsigned shift = fmt == BR_LP_Q30 ? 30 : 32;
 #if BR_FILTER_FB_MODE
     /* NOT bit-exact, off by default. The zero-input response z3 of the exact solve is the chain
      * z0 = (1-G)*s0, z[j] = s[j] + G*(z[j-1] - s[j]) (four multiplies). z[j-1] contributes with weight G, z[j-2] with G^2,
@@ -219,23 +269,25 @@ BR_FILTER_INLINE int32_t br_filter_ladder_feedback(int32_t g, const int32_t *s, 
      * stage 0 (three), above it the exact chain. Q30 thresholds on the stage gain. */
     int32_t u, z;
     if (g < BR_FILTER_FB_G2) {
-        z = s[2] + br_filter_ladder_mul(g, s[1] - s[2]);
-        z = s[3] + br_filter_ladder_mul(g, z - s[3]);
+        z = s[2] + br_filter_ladder_mul(g, s[1] - s[2], shift);
+        z = s[3] + br_filter_ladder_mul(g, z - s[3], shift);
     } else if (g < BR_FILTER_FB_G3) {
-        z = s[1] + br_filter_ladder_mul(g, s[0] - s[1]);
-        z = s[2] + br_filter_ladder_mul(g, z - s[2]);
-        z = s[3] + br_filter_ladder_mul(g, z - s[3]);
+        z = s[1] + br_filter_ladder_mul(g, s[0] - s[1], shift);
+        z = s[2] + br_filter_ladder_mul(g, z - s[2], shift);
+        z = s[3] + br_filter_ladder_mul(g, z - s[3], shift);
     } else {
-        z = s[0] - br_filter_ladder_mul(g, s[0]);
-        z = s[1] + br_filter_ladder_mul(g, z - s[1]);
-        z = s[2] + br_filter_ladder_mul(g, z - s[2]);
-        z = s[3] + br_filter_ladder_mul(g, z - s[3]);
+        z = s[0] - br_filter_ladder_mul(g, s[0], shift);
+        z = s[1] + br_filter_ladder_mul(g, z - s[1], shift);
+        z = s[2] + br_filter_ladder_mul(g, z - s[2], shift);
+        z = s[3] + br_filter_ladder_mul(g, z - s[3], shift);
     }
 #else
-    int32_t u, z = s[0] - br_filter_ladder_mul(g, s[0]);
-    z = s[1] + br_filter_ladder_mul(g, z - s[1]);
-    z = s[2] + br_filter_ladder_mul(g, z - s[2]);
-    z = s[3] + br_filter_ladder_mul(g, z - s[3]);
+    /* The first term subtracts the rounded product. Multiplying
+     * -s[0] instead would round the opposite way. */
+    int32_t u, z = (fmt == BR_LP_Q32_MINUS_ONE ? 0 : s[0]) - br_filter_ladder_mul(g, s[0], shift);
+    z = br_filter_ladder_step(g, z, s[1], fmt);
+    z = br_filter_ladder_step(g, z, s[2], fmt);
+    z = br_filter_ladder_step(g, z, s[3], fmt);
 #endif
     u = (int32_t)(((int64_t)dinv * input) >> 18) - (int32_t)(((int64_t)kinv * z) >> 29);
     if (u > BR_FILTER_LADDER_SAT_LIMIT * 1024) u = BR_FILTER_LADDER_SAT_LIMIT * 1024;
@@ -254,9 +306,9 @@ BR_FILTER_INLINE int32_t br_filter_ladder_plain(int32_t input)
 
 /* The cubic saturator and the six poles: u (Q11, |u| <= SAT_LIMIT*2^11) in, the Q11 output out. */
 BR_FILTER_INLINE int32_t br_filter_ladder_poles(int32_t u, int32_t g, int32_t post_g,
-                                                int32_t *s, int32_t *e)
+                                                int32_t *s, int32_t *e, enum br_ladder_format fmt)
 {
-    int32_t v, y;
+    int32_t y;
     {
         /* Odd, monotonic soft clip m - m^3/(3*S^2) on the magnitude. */
         uint32_t m = u < 0 ? (uint32_t)-u : (uint32_t)u, t = m >> (11 + BR_FILTER_LADDER_SAT_E), cube;
@@ -271,18 +323,39 @@ BR_FILTER_INLINE int32_t br_filter_ladder_poles(int32_t u, int32_t g, int32_t po
         m -= (uint32_t)(((uint64_t)cube * BR_FILTER_LADDER_SAT_RECIP) >> 32) << 11;
         u = u < 0 ? -(int32_t)m : (int32_t)m;
     }
-    v = br_filter_ladder_mul(g, u - s[0]); y = s[0] + v; s[0] = y + v;
-    v = br_filter_ladder_mul(g, y - s[1]); y = s[1] + v; s[1] = y + v;
-    v = br_filter_ladder_mul(g, y - s[2]); y = s[2] + v; s[2] = y + v;
-    v = br_filter_ladder_mul(g, y - s[3]); y = s[3] + v; s[3] = y + v;
-    v = br_filter_ladder_mul(post_g, y - e[0]); y = e[0] + v; e[0] = y + v;
-    v = br_filter_ladder_mul(post_g, y - e[1]); y = e[1] + v; e[1] = y + v;
+    y = br_filter_ladder_pole(g, u, &s[0], fmt);
+    y = br_filter_ladder_pole(g, y, &s[1], fmt);
+    y = br_filter_ladder_pole(g, y, &s[2], fmt);
+    y = br_filter_ladder_pole(g, y, &s[3], fmt);
+    /* The post gain is independent until the first update. A seeded
+     * ladder can have G = 1/2 and post_g = 0. Use Q30 for both post
+     * poles across the full range of the main gain. */
+    y = br_filter_ladder_pole(post_g, y, &e[0], BR_LP_Q30);
+    y = br_filter_ladder_pole(post_g, y, &e[1], BR_LP_Q30);
     return (y + 1024) >> 11;
 }
 
-/* Low-pass controls, and the fade out of a low-pass to dry (before bypass or a
- * high-pass). The ladder (re)starts from f->low (the dry signal after bypass,
- * the low-pass part of the outgoing high-pass) whenever it enters at dry. */
+#if !defined(BR_TEST_ORIGINAL_FILTER_FADE) || defined(FM1_DEVICE)
+/* Restart the ladder at its approximate DC response to the last dry
+ * sample. A silent start keeps zero history. This runs once per entry. */
+static int32_t br_filter_lp_seed(int32_t x, uint32_t resonance)
+{
+    if (x > 262144) x = 262144;
+    if (x < -262144) x = -262144;
+    if (!x || !resonance) return x;
+    uint32_t k = br_filter_res_node(br_filter_ladder_k_nodes, resonance);
+    uint32_t gain = 4096u + ((BR_FILTER_LADDER_COMP * k) >> 12);
+    return br_filter_mul_q15(x, (gain << 15) / (4096u + k));
+}
+
+/* Near OPEN, preserve the input instead of cancelling it on the first sample. */
+static int32_t br_filter_hp_seed(int32_t prior, uint32_t control)
+{
+    return control <= 68u ? 0 : prior;
+}
+#endif
+
+/* Low-pass controls and the fade from low-pass to dry. */
 static int32_t br_filter_ladder_fine(br_filter_t *f, int32_t input, uint32_t control,
                                      uint32_t resonance, int32_t fine)
 {
@@ -290,8 +363,9 @@ static int32_t br_filter_ladder_fine(br_filter_t *f, int32_t input, uint32_t con
     if (resonance > 127u) resonance = 127u;
     if (control < 63u) target_g = br_filter_ladder_target(control, fine);
     if (!f->mix || !f->ladder_tick) {
-        s[0] = s[1] = s[2] = s[3] = f->low * 2048;
-        f->extra_s[0] = f->extra_s[1] = f->low * 2048;
+        int32_t seed = br_filter_lp_seed(f->low, resonance) * 2048;
+        s[0] = s[1] = s[2] = s[3] = seed;
+        f->extra_s[0] = f->extra_s[1] = seed;
         f->band = 0;
         f->ladder_g = target_g;
         f->ladder_tick = 1u;
@@ -311,11 +385,11 @@ static int32_t br_filter_ladder_fine(br_filter_t *f, int32_t input, uint32_t con
         for (uint32_t i = 0u; i < 2u; ++i)
             if (f->extra_s[i]) f->extra_s[i] += f->extra_s[i] > 0 ? -1 : 1;
     }
-    if (f->ladder_kinv) u = br_filter_ladder_feedback(f->ladder_g, s, f->ladder_dinv, f->ladder_kinv, input);
+    if (f->ladder_kinv) u = br_filter_ladder_feedback(f->ladder_g, s, f->ladder_dinv, f->ladder_kinv, input, BR_LP_Q30);
     else u = br_filter_ladder_plain(input);
-    y = br_filter_ladder_poles(u, f->ladder_g, f->post_g, s, f->extra_s);
+    y = br_filter_ladder_poles(u, f->ladder_g, f->post_g, s, f->extra_s, BR_LP_Q30);
     f->low = y;
-    if (f->mix > 0) return input + br_filter_mul_q15(y - input, (uint32_t)f->mix);
+    if (f->mix > 0) return input + br_filter_mul_q15(y - input, br_filter_wet((uint32_t)f->mix));
     /* The fade has reached dry: bypass or the high-pass takes over. */
     s[0] = s[1] = s[2] = s[3] = 0;
     f->extra_s[0] = f->extra_s[1] = 0;
@@ -359,7 +433,7 @@ static void br_filter_hp_coeffs(br_filter_t *f, uint32_t resonance)
 }
 
 /* The coefficient update of the high-pass (the tick), as for the low-pass. */
-static void br_filter_hp_update(br_filter_t *f, int32_t target_g, uint32_t resonance)
+BR_FILTER_UPDATE void br_filter_hp_update(br_filter_t *f, int32_t target_g, uint32_t resonance)
 {
     if (f->ladder_g != target_g || f->ladder_res != resonance) {
         int32_t d = target_g - f->ladder_g, step = d >> 4;
@@ -367,6 +441,8 @@ static void br_filter_hp_update(br_filter_t *f, int32_t target_g, uint32_t reson
         br_filter_hp_coeffs(f, resonance);
     }
 }
+
+#undef BR_FILTER_UPDATE
 
 /* Clip a high-pass state to +-BR_FILTER_HP_STATE_LIMIT. */
 BR_FILTER_INLINE int32_t br_filter_hp_clip(int32_t v)
@@ -408,8 +484,7 @@ BR_FILTER_INLINE int32_t br_filter_hp_poles(int32_t kinv, int32_t dinv, int32_t 
 static int32_t br_filter_ladder(br_filter_t *f, int32_t input, uint32_t control, uint32_t resonance)
 { return br_filter_ladder_fine(f, input, control, resonance, 0); }
 
-/* High-pass controls, and the fade out of a high-pass to dry. Entered at dry,
- * it starts with its low state at the dry signal, so its output starts at 0. */
+/* High-pass controls and the fade from high-pass to dry. */
 static int32_t br_filter_hp(br_filter_t *f, int32_t input, uint32_t control,
                             uint32_t resonance, int32_t fine)
 {
@@ -420,7 +495,7 @@ static int32_t br_filter_hp(br_filter_t *f, int32_t input, uint32_t control,
     if (!f->mix) {
         s[0] = s[2] = s[3] = 0;
         f->extra_s[0] = f->extra_s[1] = 0;
-        s[1] = f->low * 256;
+        s[1] = br_filter_hp_seed(f->low, control) * 256;
         f->low = 0;
         f->ladder_g = target_g;
         f->ladder_tick = 1u;
@@ -442,8 +517,13 @@ static int32_t br_filter_hp(br_filter_t *f, int32_t input, uint32_t control,
     hp = br_filter_hp_poles(f->ladder_kinv, f->ladder_dinv, f->ladder_g, f->hp2_kinv, f->hp2_dinv, input, s, f->extra_s, &low);
     hp = (hp + 128) >> 8;
     if (f->mix == -32767) return hp;
-    if (!target_mix) f->low = (low + 128) >> 8; /* fading out: where a following low-pass starts */
-    if (f->mix) return input + br_filter_mul_q15(hp - input, (uint32_t)-f->mix);
+#if defined(BR_TEST_ORIGINAL_FILTER_FADE) && !defined(FM1_DEVICE)
+    if (!target_mix) f->low = (low + 128) >> 8;
+#else
+    /* A direct switch to LP may have no separate bypass sample. */
+    if (!f->mix) f->low = input;
+#endif
+    if (f->mix) return input + br_filter_mul_q15(hp - input, br_filter_wet((uint32_t)-f->mix));
     s[0] = s[1] = 0; f->extra_s[0] = f->extra_s[1] = 0;
     return input;
 }
@@ -500,24 +580,34 @@ BR_FILTER_INLINE int32_t br_filter_blend_full(int32_t d)
     return d - ((d + (d < 0 ? 0 : 32767)) >> 15);
 }
 
-/* `n` samples of the low-pass with its mix at 32767 and the coefficients as they are. */
-static void br_filter_ladder_chunk(br_filter_t *f, int32_t *row, uint32_t n)
+/* `n` samples of the low-pass with its mix at 32767 and the coefficients as they are.
+ * The master runs in place on one interleaved channel. Restore only
+ * the scaled wet difference to the original, unclipped input. The
+ * layout and gain format are constants at each call site. */
+BR_FILTER_INLINE void br_filter_ladder_chunk(br_filter_t *f, int32_t *row, uint32_t n, enum br_ladder_format fmt, uint32_t stereo)
 {
     int32_t s[4], e[2], g = f->ladder_g, post_g = f->post_g, kinv = f->ladder_kinv, dinv = f->ladder_dinv, y = f->low;
+    if (fmt != BR_LP_Q30) g = (int32_t)((uint32_t)g << 2);
     s[0] = f->ladder_s[0]; s[1] = f->ladder_s[1]; s[2] = f->ladder_s[2]; s[3] = f->ladder_s[3];
     e[0] = f->extra_s[0]; e[1] = f->extra_s[1];
-    if (kinv) {
+    /* Keep the existing plain row loop. Share one master loop across
+     * both resonance modes to bound the extra code in flash. */
+    if (kinv || stereo) {
         for (uint32_t i = 0u; i < n; ++i) {
-            int32_t x = row[i];
-            if (x > 262144) x = 262144;
-            if (x < -262144) x = -262144;
+            int32_t in = row[i << stereo], x = in >> stereo;
+            if (!stereo) { /* the master checked both channels before dispatch */
+                if (x > 262144) x = 262144;
+                if (x < -262144) x = -262144;
+            }
             if (!x) { /* silence walks every state one step toward zero */
                 s[0] = br_filter_walk(s[0]); s[1] = br_filter_walk(s[1]);
                 s[2] = br_filter_walk(s[2]); s[3] = br_filter_walk(s[3]);
                 e[0] = br_filter_walk(e[0]); e[1] = br_filter_walk(e[1]);
             }
-            y = br_filter_ladder_poles(br_filter_ladder_feedback(g, s, dinv, kinv, x), g, post_g, s, e);
-            row[i] = x + br_filter_blend_full(y - x);
+            int32_t u = kinv ? br_filter_ladder_feedback(g, s, dinv, kinv, x, fmt) : br_filter_ladder_plain(x);
+            y = br_filter_ladder_poles(u, g, post_g, s, e, fmt);
+            int32_t wet = br_filter_blend_full(y - x);
+            row[i << stereo] = stereo ? (int32_t)((uint32_t)in + ((uint32_t)wet << 1)) : x + wet;
         }
     } else {
         for (uint32_t i = 0u; i < n; ++i) {
@@ -529,13 +619,23 @@ static void br_filter_ladder_chunk(br_filter_t *f, int32_t *row, uint32_t n)
                 s[2] = br_filter_walk(s[2]); s[3] = br_filter_walk(s[3]);
                 e[0] = br_filter_walk(e[0]); e[1] = br_filter_walk(e[1]);
             }
-            y = br_filter_ladder_poles(br_filter_ladder_plain(x), g, post_g, s, e);
+            y = br_filter_ladder_poles(br_filter_ladder_plain(x), g, post_g, s, e, fmt);
             row[i] = x + br_filter_blend_full(y - x);
         }
     }
     f->ladder_s[0] = s[0]; f->ladder_s[1] = s[1]; f->ladder_s[2] = s[2]; f->ladder_s[3] = s[3];
     f->extra_s[0] = e[0]; f->extra_s[1] = e[1];
     f->low = y;
+}
+
+/* With a stage gain below 0.5 its Q30 coefficient fits signed Q32.
+ * Taking the high word of the product then gives exactly the original
+ * arithmetic shift, including the rounding of negative differences.
+ * Only the first four poles and their feedback share that gain. The
+ * two post-filter poles can already exceed 0.5 and stay in Q30. */
+static __attribute__((noinline)) void br_filter_ladder_small(br_filter_t *f, int32_t *row, uint32_t n)
+{
+    br_filter_ladder_chunk(f, row, n, BR_LP_Q32, 0u);
 }
 
 /* `n` samples of the high-pass with its mix at -32767 and the coefficients as they are.
@@ -615,7 +715,19 @@ static __attribute__((noinline)) void br_filter_block_run(br_filter_t *f, int32_
     target_g = control < 63u ? br_filter_ladder_target(control, fine) : br_filter_hp_target(control - 65u, fine);
     while (n) {
         uint32_t c = br_filter_chunk_size(f, n, control, target_g, resonance);
-        if (control < 63u) br_filter_ladder_chunk(f, row, c);
+        if (control < 63u) {
+#if !BR_FILTER_FB_MODE
+            /* The optional approximate solve compares g to Q30 thresholds. */
+            if ((uint32_t)f->ladder_g < (1u << 29)) br_filter_ladder_small(f, row, c);
+            else
+#endif
+#if !BR_FILTER_FB_MODE && !BR_PRODUCT_SMK37
+                /* G in [1/2,1) fits signed Q32 after subtracting one. */
+                br_filter_ladder_chunk(f, row, c, BR_LP_Q32_MINUS_ONE, 0u);
+#else
+                br_filter_ladder_chunk(f, row, c, BR_LP_Q30, 0u);
+#endif
+        }
         else br_filter_hp_chunk(f, row, c);
         row += c; n -= c;
     }

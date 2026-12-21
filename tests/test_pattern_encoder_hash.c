@@ -161,7 +161,15 @@ int main(void)
             case 1: in[i] = (uint8_t)rnd(); break;
             case 2: in[i] = (rnd() % 9u) ? 0 : (uint8_t)(rnd() % 128u); break;     /* sparse steps */
             case 3: in[i] = (uint8_t)((i / 7u) & 0xFFu); break;                  /* runs */
-            default: in[i] = i >= 300u ? in[i - 300u - (rnd() % 3u)] : (uint8_t)rnd(); break;  /* matches */
+            default:                                                             /* matches */
+                if (i >= 300u) {
+                    /* 300 to 302 bytes back; a distance past the start reads as 0. */
+                    size_t back = 300u + (rnd() % 3u);
+                    in[i] = back <= i ? in[i - back] : 0;
+                } else {
+                    in[i] = (uint8_t)rnd();
+                }
+                break;
             }
         }
         run(in, n, 0);

@@ -101,7 +101,7 @@ BR_AUDIO_API void br_preset_sound(uint32_t preset, br_sound_t *sound)
         sound->timbre = sound->color = 64;
         /* The amplitude envelope and each hit's final gate are independent. */
         sound->attack = 5;
-        sound->decay = preset == BR_KIT_808 || preset == BR_KIT_909 ? 127u : 64u;
+        sound->decay = 64u;
         sound->sustain = 127; sound->release = 89;
         return;
     }

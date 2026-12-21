@@ -161,9 +161,25 @@ static uint32_t rd_focus(rd_msg_t *m)
         return 2u + k;
     } else if (rd_seq()) {
         uint32_t edit = br_seq_step_edit();
+#if BR_PRODUCT_SMK37
+        if (br_ui.chord_entry) {
+            rd_put(m, "STEP "); rd_num(m, br_ui.chord_entry_step + 1);
+            rd_put(m, ". CHORD ENTRY");
+            return 0u;
+        }
+#endif
         rd_put(m, "STEP "); rd_num(m, (int32_t)(edit ? br_ui.step_press_step : br_ui.cursor) + 1);
         if (edit ? br_ui.step_press_kit : br_is_kit(br_part[br_ui.part].sound.preset)) {
             uint32_t p = edit ? br_ui.step_press_part : br_ui.part;
+#if BR_PRODUCT_SMK37
+            if (edit) {
+                uint32_t lane = br_ui.step_press_lane;
+                uint32_t base = br_drum_lane_choice(br_part[p].sound.drum_voice_mask, lane);
+                uint32_t own = br_drum_step_choice(base, br_seq_kit_retrig[br_ui.step_press_step][lane]);
+                rd_put(m, " "); rd_put(m, br_drum_voice_name[br_drum_lane_voice(lane, own)]);
+                return 1u;
+            }
+#endif
             rd_put(m, " "); rd_put(m, br_drum_voice_label(br_part[p].sound.drum_voice_mask,
                                                           edit ? br_ui.step_press_lane : br_ui.lane));
         }
@@ -190,6 +206,18 @@ static void rd_screen(rd_msg_t *m)
 #endif
     uint32_t f = rd_focus(m);
     rd_sep(m, ". ");
+#if BR_PRODUCT_SMK37
+    if (br_ui.chord_entry) {
+        uint8_t notes[BR_STEP_CHORD_NOTES];
+        uint32_t n = br_step_chord_notes(br_ui.chord_entry_part, br_ui.chord_entry_step, notes);
+        for (uint32_t i = 0; i < n; ++i) {
+            char name[16];
+            br_note_text(name, notes[i]); rd_put(m, name); rd_sep(m, i + 1u == n ? ". " : " ");
+        }
+        rd_put(m, "OCT-/+ OCTAVE. CHORD TO STORE AND EXIT");
+        return;
+    }
+#endif
     if (!br_sel_browse()) rd_knobs(m, f >= 2u ? f - 2u : 4u);
     rd_sep(m, ". ");
     if (br_seq_pages()) { rd_put(m, "OCT-/+: STEP BANK"); rd_sep(m, ". "); }   /* (the drawn cue alternates) */
@@ -263,6 +291,9 @@ static void br_reader_tick(void)
 #if BR_FROZEN_SAVE
           ((uint32_t)es_frozen_pending << 12) ^
 #endif
+#endif
+#if BR_PRODUCT_SMK37
+          (br_ui.chord_entry << 4) ^
 #endif
           (br_seq_step_edit() << 5);
     if (key != br_reader.ctx) {

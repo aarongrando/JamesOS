@@ -83,6 +83,12 @@ int fm1_project_source_init(fm1_project_source *, const uint8_t *, const br_patt
 int fm1_project_source_init_version(fm1_project_source *, const uint8_t *, const br_pattern_bank *,
                                     const br_pattern_snapshot *, const fm1_pattern_song *,
                                     fm1_project_session_valid, void *, fm1_project_work *, unsigned);
+/* As above, using caller-owned, disjoint scratch for the CRC and canonical
+ * record comparisons. At least five bytes. Never retained by the source. */
+int fm1_project_source_init_buffered(fm1_project_source *, const uint8_t *, const br_pattern_bank *,
+                                     const br_pattern_snapshot *, const fm1_pattern_song *,
+                                     fm1_project_session_valid, void *, fm1_project_work *, unsigned,
+                                     uint8_t *, size_t);
 int fm1_project_source_read(void *, uint32_t, void *, uint32_t);
 /* Required staging bytes for an initialized, immutable source. */
 size_t fm1_project_source_inactive_size(const fm1_project_source *);

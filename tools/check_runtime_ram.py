@@ -116,40 +116,76 @@ def _selector_source_hashes(candidate: Path) -> dict[str, str]:
     return {path: hashlib.sha256((Path(candidate) / path).read_bytes()).hexdigest()
             for path in SELECTOR_SOURCE_PATHS}
 
-def verified_offline_overrides(candidate: Path, artifact_dir: Path, target: str) -> dict[str, int]:
-    """Require matching flags, prior report, artifact hashes and selector sources."""
+def verified_offline_build(candidate: Path, artifact_dir: Path, target: str | None = None) -> dict[str, Any]:
+    """Recover the audited mode only after cross-checking compiler flags, sources and linked evidence."""
     candidate, artifact_dir = Path(candidate), Path(artifact_dir)
     try:
         settings = json.loads((artifact_dir / "build-settings.json").read_text())
         report_path = artifact_dir / "runtime-ram-audit.json"
         report_bytes = report_path.read_bytes()
         report = json.loads(report_bytes)
-        expected_hash = settings["runtime_ram_audit"]["report_sha256"]
+        summary = settings["runtime_ram_audit"]
+        expected_hash = summary["report_sha256"]
         if hashlib.sha256(report_bytes).hexdigest() != expected_hash:
             raise ValueError("stale runtime audit report")
+        if (report["schema"] != "fm1.runtime-ram-build-audit/v1" or report["passed"] is not True or
+                report["errors"] or any(summary[k] != report[k]
+                                        for k in ("passed", "qualification_eligible", "classification"))):
+            raise ValueError("runtime audit report failed or disagrees with build settings")
         flags = settings["compiler_flags"]
-        products = [f for f in flags if f.startswith("-DBR_PRODUCT=")]
-        expected_product = {"fm1": "-DBR_PRODUCT=BR_PRODUCT_ID_FM1", "smk37": "-DBR_PRODUCT=BR_PRODUCT_ID_SMK37"}[target]
-        if products != [expected_product]:
-            raise ValueError("artifact product does not match requested target")
         overrides = selector_overrides_from_flags(flags, candidate)
-        if not report.get("passed") or report.get("effective_overrides") != overrides:
-            raise ValueError("audit report is failed or effective overrides differ")
+        products = [f for f in flags if re.match(r"-[DU]BR_PRODUCT\b", f)]
+        if products == ["-DBR_PRODUCT=BR_PRODUCT_ID_FM1"]:
+            product, model = "fm1", "FM-1"
+        elif products == ["-DBR_PRODUCT=BR_PRODUCT_ID_SMK37"]:
+            product, model = "smk37", "SMK-37 Pro"
+        else:
+            raise ValueError("missing or conflicting product selector")
+        if target is not None and target != product:
+            raise ValueError("artifact product does not match requested target")
+        if (not settings["product_identity"].startswith(model + "_") or
+                settings.get("target", model) != model or
+                (report["scanner"] and report["scanner"].get("target", "FM-1") != model)):
+            raise ValueError("product identity or scanner report disagrees with product selector")
+        compiler = [f for f in flags if re.match(r"-[DU]FM1_TOOLCHAIN_PI32V2_LLVM\b", f)]
+        llvm = compiler == ["-DFM1_TOOLCHAIN_PI32V2_LLVM=1"]
+        if ((compiler and not llvm) or llvm != (settings.get("llvm_units") == "all") or
+                llvm != settings.get("toolchain", "").startswith("pi32v2-llvm") or
+                (not llvm and "llvm_units" in settings)):
+            raise ValueError("inconsistent or mixed compiler evidence for scanner pins")
+        if report.get("effective_overrides") != overrides:
+            raise ValueError("effective overrides differ")
         if report.get("selector_source_sha256") != _selector_source_hashes(candidate):
             raise ValueError("missing or stale selector source hashes")
         expected = configured_selectors(candidate, overrides)
         if report.get("selectors") != expected:
             raise ValueError("recorded selectors disagree with effective compiler flags")
-        linked = report.get("scanner") or report.get("vcf")
-        if not linked or not isinstance(linked.get("artifact_sha256"), dict):
-            raise ValueError("missing linked artifact hashes")
+        if any(report["selected"][k] is not bool(report[k]) or (expected[k] and not report[k])
+               for k in ("scanner", "vcf")):
+            raise ValueError("selection disagrees with linked audit")
+        if type(settings["runtime_profile_explicit"]) is not bool:
+            raise ValueError("malformed runtime profile flag")
+        linked = [report[k] for k in ("scanner", "vcf") if report["selected"][k]]
+        if not linked or not all(r and r["passed"] is True and not r["errors"] for r in linked):
+            raise ValueError("missing or failed linked audit")
         for name in ("dinghy.bin", "dinghy.dis", "dinghy.symbols", "dinghy.s"):
             actual = hashlib.sha256((artifact_dir / name).read_bytes()).hexdigest()
-            if linked["artifact_sha256"].get("build/" + name) != actual:
+            if any(r["artifact_sha256"].get("build/" + name) != actual for r in linked):
                 raise ValueError("stale linked artifact: " + name)
-        return overrides
-    except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        # The keyboard uses a separate scanner. The FM-1 header still exists in its source tree.
+        gpio = tuple(expected["gpio_shift"][k] for k in GPIO_INPUT_SELECTORS)
+        return dict(overrides=overrides, smk37=product == "smk37", llvm=llvm,
+                    shadow_gpio=product == "fm1" and gpio == (1, 1, 0),
+                    expired_pwm=product == "fm1" and expected["skip_expired_pwm"] == 1,
+                    experimental_gpio_shift=product == "fm1" and gpio == (1, 1, 1),
+                    runtime_profile=settings["runtime_profile_explicit"], classification=report["classification"],
+                    qualification_eligible=report["qualification_eligible"])
+    except (OSError, KeyError, TypeError, AttributeError, json.JSONDecodeError) as exc:
         raise ValueError(f"missing or malformed build evidence: {exc}") from exc
+
+
+def verified_offline_overrides(candidate: Path, artifact_dir: Path, target: str) -> dict[str, int]:
+    return verified_offline_build(candidate, artifact_dir, target)["overrides"]
 
 
 def _read_text(candidate: Path, relative: str, errors: list[str]) -> str:
@@ -315,6 +351,71 @@ def gpio_trace_contract(candidate: Path, *, experimental: bool = False,
     return report, errors
 
 
+# Both products keep these records across resets and firmware updates. Development
+# captures and their distribution reservations occupy the same slots. The offsets
+# are relative to NOINIT in firmware/app.ld. Only append records after this prefix.
+NOINIT_BASE, NOINIT_LIMIT = 0x01C7C000, 0x01C7FD50
+RETAINED_RECORDS = (
+    (0x000, 0x040, "fm1_crash"),
+    (0x040, 0x00C, "bootguard"),
+    (0x04C, 0x028, "fm1_cpu1_early_record"),
+    (0x074, 0x008, "fm1_cpu1_early_cookie"),
+    (0x07C, 0x024, "fm1_cpu1_early_snapshot"),
+    (0x0A0, 0x018, "fm1_cpu1_early_trace_reserved", "fm1_cpu1_early_trace"),
+    (0x0B8, 0x188, "fm1_fault_diag"),
+    (0x240, 0x340, "fm1_fault_bundle"),
+    (0x580, 0x014, "br_fx_progress_reserved", "br_fx_progress_retained"),
+    (0x594, 0x02C, "fm1_foreground_journal"),
+    (0x5C0, 0x050, "fm1_fault_popframe_reserved", "fm1_fault_popframe_diag"),
+    (0x610, 0x1A4, "fm1_fault_c1_timeout_reserved", "fm1_fault_c1_timeout_record"),
+    (0x7B4, 0x048, "fm1_fault_c0_stack_window_reserved", "fm1_fault_c0_stack_window_record"),
+    (0x7FC, 0x060, "fm1_fault_ram_code_reserved", "fm1_fault_ram_code_record"),
+    (0x85C, 0x25C, "fm1_fault_c1_context_reserved", "fm1_fault_c1_context_record"),
+    (0xAB8, 0x0F0, "fm1_fault_dual_code_reserved", "fm1_fault_dual_code_record"),
+    (0xBA8, 0x048, "fm1_power_fault_reserved", "fm1_power_fault_record"),
+    (0xBF0, 0x088, "fm1_vpd_fault_reserved", "fm1_vpd_fault"),
+    (0xC78, 0x0C0, "fm1_vpd_attempts"),
+)
+
+
+def retained_layout_errors(text: str) -> list[str]:
+    """Check linked addresses and sizes, including aliases and any appended NOINIT data."""
+    errors, objects = [], []
+    for line in text.splitlines():
+        if ".noinit" not in line:
+            continue
+        fields = line.split()
+        if "O" not in fields:
+            continue  # only object symbols allocate records
+        try:
+            if not fields[-3].startswith(".noinit"):
+                continue
+            address, size = int(fields[0], 16), int(fields[-2], 16)
+        except (IndexError, ValueError):
+            errors.append(f"NOINIT malformed object symbol: {line}")
+            continue
+        objects.append((address, size, fields[-1]))
+    expected = {name: (NOINIT_BASE + offset, size) for offset, size, *names in RETAINED_RECORDS for name in names}
+    previous_end = NOINIT_BASE
+    seen = set()
+    prefix_end = NOINIT_BASE + sum(RETAINED_RECORDS[-1][:2])
+    for address, size, name in sorted(objects):
+        if address < previous_end or not size or address + size > NOINIT_LIMIT:
+            errors.append(f"NOINIT {name} at {address:#x}+{size:#x} overlaps another record or exceeds its region")
+        previous_end = max(previous_end, address + size)
+        if name in expected:
+            if (address, size) != expected[name]:
+                start, length = expected[name]
+                errors.append(f"NOINIT {name} at {address:#x}+{size:#x}, expected {start:#x}+{length:#x}")
+            seen.add(name)
+        elif address < prefix_end:
+            errors.append(f"NOINIT {name} must be appended after the retained prefix at {prefix_end:#x}")
+    for _, _, *names in RETAINED_RECORDS:
+        if not seen.intersection(names):
+            errors.append("NOINIT missing " + " or ".join(names))
+    return errors
+
+
 def parse_symbols(text: str) -> dict[str, tuple[int, str, bool]]:
     """Parse objdump -t lines into name -> (address, section, is_function)."""
     symbols: dict[str, tuple[int, str, bool]] = {}
@@ -437,10 +538,15 @@ LLVM_SHIFT_LATCH_BODY = "73d82823594af513eb936eef9c00a8325a44c1522cab1f5f3c1ac71
 # one line each). fm1_input_tick is unchanged (c61dfbbd...). Compared line by line 2026-12-05.
 # Compared with the 3619 listing on 2026-12-13. Only the end labels move
 # in the two shift helpers (104 to 109 and 106 to 111).
+# The packed RAM startup adds one function before these helpers. Compared
+# 9052 with 9049 on 2026-12-19. Only .Lfunc_end109/111 move to 110/112.
+# Both helpers have identical linked bytes and the tick listing is unchanged.
 LLVM_SHIFT_BIT_BODY_ALSO = ("e5e371b6065d0508d13eae858fd9ea2f1a240e1bd8b684ec66cc72ff30d09b33",
-                            "df4bbadfd8ada04f92c99527ed88adb4fda948f97d05dd96e5e94d5c087bc4ce",)
+                            "df4bbadfd8ada04f92c99527ed88adb4fda948f97d05dd96e5e94d5c087bc4ce",
+                            "44ef2bd60801259b15b86a0fdc2905d8505b78a531f8280d51f6a98b02f7128f",)
 LLVM_SHIFT_LATCH_BODY_ALSO = ("795633f78a4d6399bdefc21902c90709e5484249a87d508a94dc3d5ac2441ad5",
-                              "aa5c323dbb8c91eaaaa5f9135efa341316da8356845c549471ff1f0bdb53b668",)
+                              "aa5c323dbb8c91eaaaa5f9135efa341316da8356845c549471ff1f0bdb53b668",
+                              "0c83cd956af2c6952fd3de7d44e40dc242d2f4ba36926887899affb838608ae1",)
 LLVM_INCREMENTAL_SHIFT_TICK_BODY = "ce351872a845d6aa46ea2b9e10e9a22b5367fc954609153554235a94e947363f"
 # Build 3486 source (click track and MPE fields in the instrument state): the same listing with the LED
 # line table 8 bytes further (b[..+176] -> b[..+184], two places); compared line by line 2026-11-25.
@@ -480,7 +586,18 @@ LLVM_INCREMENTAL_SHIFT_TICK_BODY_ALSO = ("9b15bec747016adf562ddd2c9a726a69b23982
                                          # .L_MergedGlobals.9+220): the same listing with the table at b[..+228] instead of
                                          # b[..+220] (two places); compared line by line with build 3584 on 2026-12-07.
                                          "7ec5240029daa5bfd616e22e522b674b7ee7f6866a8dbeaa5e7ed3e19806c552",
-                                         "777a52f9f2e9a8f87cc19f50bc997350393782c44492a4fe08490aa250d21c0e")
+                                         "777a52f9f2e9a8f87cc19f50bc997350393782c44492a4fe08490aa250d21c0e",
+                                         # 4030 vs 4023, inspected 2026-12-16. Only the two fm1_led reads
+                                         # move from +8 to +12, matching .set fm1_led, .L_MergedGlobals.11+12.
+                                         "ff16265c52c415cfd97ff73f9e12db6fc654918b4b76aa93364140723977e51f",
+                                         # Build 9024 source (exp/drum-kit-1218 37d8d5e7, the HALF LED level) against 9012's
+                                         # (ff16265c...): the five LED layers are read from one array, fm1_led_rows, at +0 (DIM),
+                                         # +11 (MID), +33 (BRIGHT) and +44 (backlight) instead of from four; after the latch the
+                                         # next column's BRIGHT row gets its HALF row (+22) or-ed in when the frame count
+                                         # (fm1_in+240) & 7 is 0. The same shadow stores, port reads, call order, 19-tick wait, key
+                                         # branches and frame exit; frame 8 -> 12 bytes, registers renamed. fm1__sr_bit and
+                                         # fm1__sr_latch unchanged. Compared line by line 2026-12-18.
+                                         "e195cd79047ae84f7bb98a81a8a543739681e67a5798e5c54bdf3cbf055fc325")
 
 
 def _shadow_gpio_codegen_llvm(body, errors: list[str], *, compact: bool, expired_pwm: bool,
@@ -868,6 +985,7 @@ def audit_candidate(candidate: Path, *, scanner: bool | None = None,
 
 
 def main(argv: list[str] | None = None) -> int:
+    global LLVM_TOOLCHAIN, PINS_STRICT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path,
                         help="linked source/build directory containing build/dinghy.{bin,dis,symbols}")
@@ -882,30 +1000,42 @@ def main(argv: list[str] | None = None) -> int:
                         help="audit VCF RAM placement even if its source selector is off")
     parser.add_argument("--experimental-gpio-shift", action="store_true",
                         help="audit the exact FAST_SHIFT=1, FAST_SR_SHADOW=1, COMPACT_SHIFT=1 experimental sequence; remains ineligible for release qualification")
-    parser.add_argument("--require-original-gpio", action="store_true", default=True,
-                        help="require the original GPIO shift path (the default; retained for compatibility)")
+    parser.add_argument("--require-original-gpio", action="store_true",
+                        help="require the original GPIO shift path even if the build used another mode")
     parser.add_argument("--runtime-profile", action="store_true",
                         help="classify explicitly instrumented output as diagnostic-only")
-    parser.add_argument("--target", choices=("fm1", "smk37"), default="fm1",
-                        help="product whose scanner roots and GPIO contract apply (default: fm1)")
+    parser.add_argument("--target", choices=("fm1", "smk37"),
+                        help="require this product (default: derive the product and scanner mode from the build)")
     parser.add_argument("--output", type=Path,
-                        help="report path (default: candidate/build/runtime-ram-audit.json)")
+                        help="report path (default: offline-runtime-ram-audit.json in the artifact directory)")
     args = parser.parse_args(argv)
     candidate = args.candidate.resolve()
     artifact_dir = args.artifact_dir.resolve()
     try:
-        overrides = verified_offline_overrides(candidate, artifact_dir, args.target)
+        mode = verified_offline_build(candidate, artifact_dir, args.target)
     except ValueError as exc:
         parser.error(str(exc))
+    for key in ("shadow_gpio", "expired_pwm", "experimental_gpio_shift", "runtime_profile"):
+        if getattr(args, key) and not mode[key]:
+            parser.error("--" + key.replace("_", "-") + " conflicts with verified build")
+    for key in ("experimental_gpio_shift", "runtime_profile"):
+        if mode[key] and not getattr(args, key):
+            parser.error("this build requires --" + key.replace("_", "-"))
+    if args.require_original_gpio and (mode["shadow_gpio"] or mode["experimental_gpio_shift"]):
+        parser.error("--require-original-gpio conflicts with verified build")
     with tempfile.TemporaryDirectory(prefix="offline-ram-audit-") as temp:
         audit_root = Path(temp)
         (audit_root / "firmware").symlink_to(candidate / "firmware", target_is_directory=True)
         (audit_root / "build").symlink_to(artifact_dir, target_is_directory=True)
-        report = audit_candidate(audit_root, scanner=args.scanner, vcf=args.vcf,
-                                 runtime_profile=args.runtime_profile,
-                                 experimental_gpio_shift=args.experimental_gpio_shift,
-                                 smk37=args.target == "smk37", shadow_gpio=args.shadow_gpio, expired_pwm=args.expired_pwm,
-                                 overrides=overrides)
+        prior = LLVM_TOOLCHAIN, PINS_STRICT
+        try:
+            LLVM_TOOLCHAIN, PINS_STRICT = mode.pop("llvm"), True
+            previous = {key: mode.pop(key) for key in ("classification", "qualification_eligible")}
+            report = audit_candidate(audit_root, scanner=args.scanner, vcf=args.vcf, **mode)
+        finally:
+            LLVM_TOOLCHAIN, PINS_STRICT = prior
+        if report["passed"] and any(report[k] != v for k, v in previous.items()):
+            parser.error("offline classification conflicts with verified build")
         report["candidate"] = str(candidate)
     output = args.output or (artifact_dir / "offline-runtime-ram-audit.json")
     output = output.resolve()

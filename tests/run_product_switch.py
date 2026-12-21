@@ -7,7 +7,7 @@ macros and capabilities of each product. Polyphony (BR_CAP_POLY) is a capability
 products (product.h: SMK-37 default on, FM-1 default off: tools/build.py turns it on for FM-1
 device candidates with -DBR_CAP_POLY=1); BR_POLY_SCHEDULER follows
 it (either spelling selects it). BR_POLY_SUPPORT = BR_CAP_POLY || BR_PRODUCT_SMK37;
-BR_POLY_SIZE_CONSTRAINED (and a non-empty BR_POLY_COLD) only for FM-1 with polyphony. Still
+BR_POLY_SIZE_CONSTRAINED (and a non-empty BR_POLY_COLD) for both instruments. Still
 stopped: an unknown product, a hardware BR_CAP_* or BR_PRODUCT_FM1/SMK37 on the command line,
 BR_CAP_POLY not 0/1, BR_CAP_POLY and BR_POLY_SCHEDULER disagreeing, and a
 command-line BR_POLY_SUPPORT, BR_POLY_SIZE_CONSTRAINED or BR_POLY_COLD.
@@ -82,36 +82,36 @@ FM1_VALUES = {'BR_PRODUCT_FM1': 1, 'BR_PRODUCT_SMK37': 0, 'BR_PRODUCT_PLAY_KEYS'
 SMK_VALUES = {'BR_PRODUCT_FM1': 0, 'BR_PRODUCT_SMK37': 1, 'BR_PRODUCT_PLAY_KEYS': '37u', 'BR_PRODUCT_APP_SLOT': '0x97400u',
               'BR_PRODUCT_APP_WINDOW_END': '0x9D000u', 'BR_PRODUCT_SETTINGS_MAGIC': '0x4B534F4Au', 'BR_CAP_PADS': 1,
               'BR_CAP_FADERS': 1, 'BR_CAP_WHEELS': 1, 'BR_CAP_VELOCITY': 1, 'BR_CAP_DIN_MIDI': 0,
-              'BR_POLY_SUPPORT': 1, 'BR_POLY_SIZE_CONSTRAINED': 0,
+              'BR_POLY_SUPPORT': 1, 'BR_POLY_SIZE_CONSTRAINED': 1,
               'sizeof BR_PRODUCT_NAME': 11, 'sizeof BR_PRODUCT_LOADER_IDENTITY': len('ota-SMK-37 Pro_9260001') + 1}
 # FM-1 with polyphony: the engine switch, the support code and the size-constrained mode
 FM1_POLY = {'BR_PRODUCT_FM1': 1, 'BR_CAP_POLY': 1, 'BR_POLY_SCHEDULER': 1, 'BR_POLY_SUPPORT': 1,
             'BR_POLY_SIZE_CONSTRAINED': 1, 'BR_CAP_DIN_MIDI': 1, 'BR_CAP_PADS': 0}
 # BR_POLY_COLD is empty (stringises to "") except in the size-constrained configuration
-COLD_EMPTY = {'sizeof COLD_STR(BR_POLY_COLD)': 1}
 COLD_SET = {'sizeof COLD_STR(BR_POLY_COLD) > 1': 1}
 COLD_PRELUDE = '#define COLD_STR_(...) #__VA_ARGS__\n#define COLD_STR(x) COLD_STR_(x)\n'
 
 
 def header_checks():
     # Polyphony is part of every build (the build without it was removed on 29 Nov 2026): product.h fixes
-    # BR_CAP_POLY, BR_POLY_SCHEDULER and BR_POLY_SUPPORT at 1; the FM-1 is the size-constrained product.
+    # BR_CAP_POLY, BR_POLY_SCHEDULER and BR_POLY_SUPPORT at 1; both products use the same size profile.
     expect_values([], dict(FM1_VALUES, **COLD_SET))
     expect_values(['-DBR_PRODUCT=BR_PRODUCT_ID_FM1'], FM1_VALUES)
     expect_values(['-DBR_PRODUCT=1'], {'BR_PRODUCT_FM1': 1})
     expect_values(['-DBR_INSTRUMENT_BUILD=1'], {'FM1_SIX_OP_PACK_BANKS': 1})
-    expect_values([SMK, '-DBR_INSTRUMENT_BUILD=1'], {'FM1_SIX_OP_PACK_BANKS': 0})
+    expect_values([SMK, '-DBR_INSTRUMENT_BUILD=1'], {'FM1_SIX_OP_PACK_BANKS': 1})
+    expect_values([SMK, '-DBR_INSTRUMENT_BUILD=1', '-DFM1_SIX_OP_PACK_BANKS=0'], {'FM1_SIX_OP_PACK_BANKS': 0})
     expect_values(['-DBR_INSTRUMENT_BUILD=1', '-DFM1_SIX_OP_PACK_BANKS=0'], {'FM1_SIX_OP_PACK_BANKS': 0})
     # asking for polyphony, by either name, is accepted and changes nothing
     expect_values(['-DBR_CAP_POLY=1'], dict(FM1_POLY, **COLD_SET))
     expect_values(['-DBR_PRODUCT=BR_PRODUCT_ID_FM1', '-DBR_CAP_POLY=1'], FM1_POLY)
     expect_values(['-DBR_POLY_SCHEDULER=1'], FM1_POLY)        # old -D spelling
     expect_values(['-DBR_CAP_POLY=1', '-DBR_POLY_SCHEDULER=1'], FM1_POLY)
-    # SMK-37: never size-constrained
-    expect_values([SMK], dict(SMK_VALUES, BR_CAP_POLY=1, BR_POLY_SCHEDULER=1, **COLD_EMPTY))
+    # SMK-37 uses the same size profile
+    expect_values([SMK], dict(SMK_VALUES, BR_CAP_POLY=1, BR_POLY_SCHEDULER=1, **COLD_SET))
     expect_values(['-DBR_PRODUCT=2'], {'BR_PRODUCT_SMK37': 1, 'BR_CAP_POLY': 1})
     expect_values([SMK, '-DBR_CAP_POLY=1'], {'BR_CAP_POLY': 1, 'BR_POLY_SCHEDULER': 1,
-                                             'BR_POLY_SUPPORT': 1, 'BR_POLY_SIZE_CONSTRAINED': 0})
+                                             'BR_POLY_SUPPORT': 1, 'BR_POLY_SIZE_CONSTRAINED': 1})
     expect_values([SMK, '-DBR_POLY_SCHEDULER=1'], {'BR_CAP_POLY': 1})   # old -D spelling
     # a build without polyphony is refused, for both products and by either name
     for prod in ([], [SMK]):
@@ -209,9 +209,9 @@ def poly_checks():
     if s_def and s_on:
         check(s_def == s_on, 'build.py --target smk37 --polyphony resolves exactly as the default')
         check(s_def['output_dir'] == 'build/pattern-device-candidate-smk37' and
-              'poly_size_os_sources' not in s_def['build_settings'] and 'polyphony' not in s_def['build_settings'],
-              'build.py --target smk37 candidate: not size-constrained, build/pattern-device-candidate-smk37, '
-              'no polyphony keys (its default)')
+              s_def['build_settings'].get('poly_size_os_sources') and 'polyphony' not in s_def['build_settings'],
+              'build.py --target smk37 candidate: size-constrained, build/pattern-device-candidate-smk37, '
+              'polyphony enabled by default')
         header_agrees(s_def, 'smk37 candidate')
 
 
@@ -250,6 +250,10 @@ def ui_checks():
 
 
 def build_py_checks():
+    for option in ('--force-incomplete-target', '--dsp-opt=O3', '--experimental-gpio-compact',
+                   '--experimental-gpio-shadow', '--experimental-expired-pwm', '--pattern-project-ui-target-experiment'):
+        rc, _, err = build_py(option)
+        check(rc == 2 and 'unrecognized arguments' in err and option in err, f'{option} is an unknown switch')
     for target, expected in (('fm1', 'FM-1_9673043'), ('smk37', 'SMK-37 Pro_9653043')):
         paired = config('--target', target, '--build-number', '3043')
         if paired:
@@ -286,6 +290,17 @@ def build_py_checks():
               f'build.py --define {define}: a removed switch is refused')
     rc, _, err = build_py('--define', 'BR_IDLE_STAGE_TICKS=1')
     check(rc == 0, f'build.py --define BR_IDLE_STAGE_TICKS=1: the kept profiler switch is accepted\n{err}')
+    # instrument_fx.c rejects the old pipeline even when master streaming is disabled.
+    for t in ('fm1', 'smk37'):
+        for switch in ('BR_AUDIO_FUSION_ONLY_BUILD=0', 'BR_FX_FINISH_MASTER_STREAM=2'):
+            rc, out, err = build_py('--target', t, '--define', switch)
+            check(rc == 2 and switch.split('=')[0] in err and not out,
+                  f'build.py --target {t}: refuses {switch} before compilation')
+        c = config('--target', t, '--define', 'BR_AUDIO_FUSION_ONLY_BUILD',
+                   '--define', 'BR_FX_FINISH_MASTER_STREAM=0')
+        if c:
+            check('-DBR_FX_FINISH_MASTER_STREAM=0' in c['cflags'],
+                  f'build.py --target {t}: non-streaming fused master accepted')
     for target, bad in (('fm1', 'SMK-37 Pro_9260012'), ('smk37', 'FM-1_9262153'), ('fm1', 'FM-2_1'),
                         ('smk37', 'SMK-37_1'), (None, 'SMK-37 Pro_1')):
         args = (['--target', target] if target else []) + ['--product', bad]
@@ -298,7 +313,7 @@ def build_py_checks():
              {'polyphony', 'poly_size_os_sources'}),
             ('smk37', ['--target', 'smk37', '--product', 'SMK-37 Pro_9260012'],
              'build-settings-smk37-9260012.json',
-             {'ui_hd'}))   # JamesOS-K had no HD option; the unified build records ui_hd
+             {'ui_hd', 'poly_size_os_sources'}))   # JamesOS-K had no HD option; the unified build records ui_hd
     for name, args, ref, extra_ok in refs:
         c = config('--pattern-device-candidate', '--app-opt', 'Oz', '--diagnostics', 'distribution', *args)
         if not c:
@@ -323,13 +338,14 @@ def build_py_checks():
             want['toolchain'] = (Path(tc) / 'PI32V2_LLVM').read_text().strip()
             want['llvm_units'] = 'all'
             want['llvm_tu_flags'] = os.environ.get('FM1_LLVM_TU_FLAGS', '')
-        fm1_llvm = name == 'fm1' and llvm
+        if llvm:
+            want['per_source_optimization']['plaits_kit/plaits_kit_c_api.cc'] = 'O2'
         want['dinghy_and_pattern_size_flags'] = (
             ['-mllvm', '-enable-machine-outliner=always', '-mllvm', '-outliner-benefit-threshold=10']
-            if fm1_llvm else [])
-        want['app_size_link_flags'] = ['--icf=safe'] if fm1_llvm else []
+            if llvm else [])
+        want['app_size_link_flags'] = ['--icf=safe'] if llvm else []
         got, pending = c['build_settings'], {p.split('.')[0] for p in c['build_settings_pending']}
-        # Polyphony on the FM-1 compiles its size-constrained units at -Os; the reference predates it.
+        # Polyphony on both products compiles its size-constrained units at -Os; the reference predates it.
         for unit in got.get('poly_size_os_sources', ()):
             key = unit if unit in want['per_source_optimization'] else 'plaits/' + unit
             check(want['per_source_optimization'].get(key) == 'O3' and got['per_source_optimization'].get(key) == 'Os',
@@ -357,6 +373,9 @@ def build_py_checks():
 
 
 if __name__ == '__main__':
+    sys.path.insert(0, str(ROOT / "tools"))
+    from test_build_guards import check_guards
+    check_guards()
     header_checks()
     build_py_checks()
     if FAILED:

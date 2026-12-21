@@ -51,11 +51,11 @@ irq = '\n\n'.join(function(s) for s in (
 # chord voice go whenever its low byte moves (br_chord_voice_audit), so it must be a count 0x61 leaves alone.
 dinghy = (root / 'firmware/src/dinghy.c').read_text()
 writes = re.findall(r'br_chord_voice_room\s*=[^=]', dinghy)
-room = re.findall(r'br_chord_voice_room = BR_CHORD_ROOM\(room, ([^,()]+), fm1_ms', dinghy)
+room = re.findall(r'br_chord_voice_room\s*=\s*br_chord_room_reading\(&peak,\s*last,\s*average,\s*([^,()]+),\s*fm1_ms\);', dinghy)
 if len(writes) != 1:
     raise SystemExit('dinghy.c: expected one write of br_chord_voice_room, found %d' % len(writes))
 if len(room) != 1:
-    raise SystemExit('dinghy.c: expected one BR_CHORD_ROOM(room, <overruns>, fm1_ms ...) write, found %d' % len(room))
+    raise SystemExit('dinghy.c: expected one br_chord_room_reading(&peak, last, average, <overruns>, fm1_ms) write, found %d' % len(room))
 room_overruns = room[0].strip()
 
 objects = sorted((root / 'build/host/braids').glob('*.o')) + sorted((root / 'build/host/plaits_reference').glob('*.o'))

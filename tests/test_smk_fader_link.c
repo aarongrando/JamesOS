@@ -296,6 +296,15 @@ static void fader_checks(void)
     v[0] = (uint8_t)(lane0 > 5 ? lane0 + 1 : lane0 - 1); br_smk_faders_step(&s, v, 0u);
     assert(br_part[BR_DRUM_PART].lane_level[0] == v[0] && br_part[BR_DRUM_PART].lane_level[1] == v[0]);
     v[0] = 30; br_smk_faders_step(&s, v, 0u);
+    /* Exercise physical bank transitions, including pickup across both drum pages. */
+    assert(s.picked[0]);
+    br_smk_faders_step(&s, v, 1u); assert(s.bank == 1u && br_shape_page() && s.picked[0]);
+    br_control_turn(0, 3); assert(br_ui.lane == 3u);
+    for (unsigned knob=1; knob<4; ++knob) {
+        br_control_t c = br_control(knob);
+        int delta = c.value < c.high ? 1 : -1;
+        br_control_turn(knob, delta); assert(br_control(knob).value == c.value + delta);
+    }
     br_smk_faders_step(&s, v, 1u); assert(s.bank == 0u && br_smk_fader_link && br_ui.page == BR_PAGE_MIX);
     v[0] = 40; br_smk_faders_step(&s, v, 0u); assert(br_part[0].sound.level == 90);     /* re-pickup after a bank switch */
     v[0] = 95; br_smk_faders_step(&s, v, 0u); assert(br_part[0].sound.level == 95 && br_part[1].sound.level == 95);

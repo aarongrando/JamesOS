@@ -28,6 +28,7 @@ int main(void) {
    tap(BTN_EDIT); assert(br_smk_chord_on && br_ui.page==BR_PAGE_HOME && br_ui.screen[BR_PAGE_HOME]==5u);
    tap(BTN_EDIT); assert(!br_smk_chord_on); page(BR_PAGE_ROUTE,3,"KIT LEVEL");
 #else
+   tap(BTN_EDIT); page(BR_PAGE_ROUTE,4,"KIT SHAPE");
    tap(BTN_EDIT); page(BR_PAGE_ROUTE,0,"PATCH 1");
 #endif
  }
@@ -49,7 +50,7 @@ int main(void) {
 #if BR_PRODUCT_SMK37
  br_ui.page=BR_PAGE_LFO; br_ui.screen[BR_PAGE_LFO]=BR_LFOS; tap(BTN_LFO);   /* SMK-37: PATCH 1 follows the global LFO on SCALE */
 #else
- tap(BTN_EDIT); tap(BTN_EDIT);
+ tap(BTN_EDIT); tap(BTN_EDIT); tap(BTN_EDIT);   /* KIT LEVEL, KIT SHAPE, PATCH 1 */
 #endif
  page(BR_PAGE_ROUTE,0,"PATCH 1");
  br_control_turn(3,1); assert(br_part[0].mod.route[BR_ROUTES].enabled==1);

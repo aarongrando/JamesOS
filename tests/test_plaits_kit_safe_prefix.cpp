@@ -66,8 +66,36 @@ static void test_source_requests() {
   }
 }
 
+/* Unselected lanes must retain pending triggers. Include an empty mask
+ * and high bits outside the four valid lanes. */
+static void test_lane_masks() {
+  const uint32_t levels[] = {127, 100, 80, 55};
+  br_sound_t sound = {};
+  sound.drum_key_lane = 2;
+  for (uint32_t mask = 0; mask <= BR_DRUM_ALL_MASK; ++mask) {
+    Buffer live = {}, before, after;
+    plaits_kit_init(live.b, 1234);
+    for (unsigned lane = 0; lane < BR_DRUM_LANES; ++lane)
+      plaits_kit_note_on_voice_pitch_mask(live.b, br_drum_lane_note(lane),
+          99 + lane, BR_DRUM_ALL_MASK, 255, 0);
+    memcpy(before.b, live.b, sizeof live.b);
+    int32_t x[65], y[65], kx[65], ky[65];
+    memset(x, 1, sizeof x); memset(y, 2, sizeof y);
+    memset(kx, 3, sizeof kx); memset(ky, 4, sizeof ky);
+    plaits_kit_render_keyed_mask(live.b, &sound, levels, nullptr,
+        mask | 0x80000010u, x, kx, 65);
+    memcpy(after.b, live.b, sizeof live.b);
+    memcpy(live.b, before.b, sizeof live.b);
+    ref_plaits_kit_render_keyed_mask(live.b, &sound, levels, nullptr,
+        mask, y, ky, 65);
+    assert(!memcmp(x, y, sizeof x) && !memcmp(kx, ky, sizeof kx));
+    assert(!memcmp(live.b, after.b, sizeof live.b));
+  }
+}
+
 int main() {
  test_source_requests();
+ test_lane_masks();
  static const uint32_t lengths[]={0,1,7,32,63,64,127,128,255,256};
  static const uint32_t notes[]={36,38,42,49};
  unsigned sounding=0,active=0, fading=0, choked=0, key_nonzero=0, gate_cross=0, choke_cross=0; uint32_t voices=0;

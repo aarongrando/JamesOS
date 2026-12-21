@@ -2,8 +2,9 @@
  * Real source/FX follow-up to a validated, owner-joined partial drop.
  * Two processes repeat the same DSP trajectory, one poisoning abandoned
  * scratch before two complete frames. The runner compares their outputs.
- * This is a single-core host reconstruction test, not a DMA/IRQ model. */
+ * A separate two-thread case exercises concurrent FX scratch reuse. */
 #include <assert.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -140,8 +141,7 @@ static void joined_partial(uint32_t key_lane, uint32_t pattern)
         sizeof unfinished_kit / sizeof unfinished_kit[0];
     fm1_cpu1_worker_mailbox_t mailbox = {0};
     uint32_t count, i, completed = UINT32_MAX;
-    for (i = 0u; i < BR_PARTS; ++i)
-        memset(br_comp_key[i], 0, sizeof br_comp_key[i]);
+    memset(br_comp_key, 0, sizeof br_comp_key);
     if (!br_fx_fusion_prepare(bus, BR_BLOCK)) fail("partial prepare failed");
     br_audio_source_fx_fusion_active = 1u;
     br_audio_fixed_plan_disable();
@@ -164,8 +164,11 @@ static void joined_partial(uint32_t key_lane, uint32_t pattern)
         job->state = 2u;
         ++br_audio_source_queue.completed;
     }
-    if (!br_audio_kit_key_output(BR_DRUM_PART, key_lane, 1u << key_lane))
-        fail("selected sidechain lane did not have a key buffer");
+    for (i = 0; i < BR_DRUM_LANES; ++i) {
+        const br_audio_source_job_t *job = &br_audio_source_jobs[BR_DRUM_PART + i];
+        if (job->lane_mask != (1u << i) || !!job->key != (i == key_lane))
+            fail("the selected drum must be the only writer of the key buffer");
+    }
     mailbox.cpu_id = 1u;
     mailbox.request_seq = mailbox.done_seq = 17u;
     mailbox.task_id = FM1_CPU1_WORKER_TASK_AUDIO_SOURCE_BATCH;
@@ -188,9 +191,13 @@ static void poison_abandoned_scratch(void)
     memset(bus, 0x5a, sizeof bus);
     memset(br_comp_key, 0x5a, sizeof br_comp_key);
     memset(br_audio_kit_partial, 0x5a, sizeof br_audio_kit_partial);
+#if BR_KIT_KEY_ROWS
     memset(br_audio_kit_key_partial, 0x5a, sizeof br_audio_kit_key_partial);
+#endif
     memset(br_audio_fused_osc_block, 0x5a, sizeof br_audio_fused_osc_block);
     memset(br_fx_track_stereo, 0x5a, sizeof br_fx_track_stereo);
+    memset(br_fx_drive_buf, 0x5a, sizeof br_fx_drive_buf);
+    memset(br_fx_stage_mod, 0x5a, sizeof br_fx_stage_mod);
     memset((void *)br_fx_fusion_done, 0x5a, sizeof br_fx_fusion_done);
 }
 
@@ -205,25 +212,94 @@ static void check_key_transition(uint32_t kit, uint32_t lane)
         br_master.comp.source = bypass ? BR_COMP_OFF : BR_COMP_DRUM_1 + lane;
         br_master.revision += 2u;
         if (step) br_engine_note_on(BR_DRUM_PART, br_drum_lane_note(lane), 120u);
-        memset(br_comp_key[BR_DRUM_PART], 0x5a, sizeof br_comp_key[BR_DRUM_PART]);
+        memset(br_comp_key_row(BR_DRUM_PART), 0x5a, sizeof br_comp_key[0]);
+#if BR_KIT_KEY_ROWS
         memset(br_audio_kit_key_partial, 0x5a, sizeof br_audio_kit_key_partial);
+#endif
         full_frame();
         uint32_t keyed = !!br_audio_kit_key_output(BR_DRUM_PART, lane, 1u << lane);
         if (keyed == bypass) fail("wrong key selection after compressor change");
         uint32_t heard = 0u, detected = 0u;
         for (uint32_t i = 0; i < BR_BLOCK; ++i) {
             heard |= bus[BR_DRUM_PART][i] != 0;
-            detected |= br_comp_key[BR_DRUM_PART][i] != 0;
+            detected |= br_comp_key_row(BR_DRUM_PART)[i] != 0;
         }
         if (!heard || detected != (step == 2u)) fail("wrong key after compressor change");
         put(output, sizeof output);
-        put(br_comp_key[BR_DRUM_PART], sizeof br_comp_key[BR_DRUM_PART]);
+        put(br_comp_key_row(BR_DRUM_PART), sizeof br_comp_key[0]);
+    }
+}
+
+/* Rotate ownership every block. Each worker reuses its two scratch rows
+ * for unrelated tracks while the other worker may still be consuming them. */
+static void run_pair(uint32_t first)
+{
+    for (uint32_t p = first; p < BR_PARTS; p += 2u)
+        br_fx_fusion_process_track(p, bus[p], br_fx_job_n);
+}
+
+static void *worker_pair(void *arg)
+{
+    test_core_id = 1u;
+    run_pair(*(const uint32_t *)arg);
+    return NULL;
+}
+
+static void check_fx_scratch(int parallel)
+{
+#if BR_AUDIO_COMPACT_SCRATCH
+    _Static_assert(sizeof br_comp_key + BR_KIT_KEY_ROWS * sizeof br_comp_key[0] +
+                   sizeof br_fx_drive_buf + sizeof br_fx_stage_mod ==
+                   5u * BR_BLOCK * sizeof(int32_t), "five scratch rows");
+#endif
+    configure(76u, 0u);
+    for (uint32_t b = 0; b < 64u; ++b) {
+        const uint32_t sizes[] = {BR_BLOCK, 1u, 63u, BR_BLOCK};
+        uint32_t n = sizes[b % 4u], other = (b & 1u) ^ 1u;
+        pthread_t worker;
+        for (uint32_t p = 0; p < BR_PARTS; ++p) {
+            br_effective_sound[p] = br_part[p].sound;
+            br_effective_fx[p] = br_part[p].fx;
+            br_effective_sound[p].drive = (b + p) % 7u ? 50u + 17u * p : 0u;
+            br_effective_fx[p].mod_engine = p & 1u ? BR_MOD_CHORUS : BR_MOD_VIBRATO;
+            br_effective_fx[p].mod_mix = (b + p) % 5u ? 54u + 12u * p : 0u;
+            for (uint32_t i = 0; i < n; ++i)
+                bus[p][i] = (int32_t)((i * 479u + p * 6007u + b * 311u) % 30001u) - 15000;
+        }
+        memset(br_fx_drive_buf, 0x5a, sizeof br_fx_drive_buf);
+        memset(br_fx_stage_mod, 0x5a, sizeof br_fx_stage_mod);
+        if (!br_fx_fusion_prepare(bus, n)) fail("FX prepare failed");
+        if (parallel) {
+            if (pthread_create(&worker, NULL, worker_pair, &other)) fail("worker start failed");
+            run_pair(b & 1u);
+            if (pthread_join(worker, NULL)) fail("worker join failed");
+        } else {
+            run_pair(b & 1u);
+            run_pair(other);
+        }
+        if (!br_fx_fusion_complete(bus, n)) fail("incomplete FX jobs");
+        if (BR_AUDIO_COMPACT_SCRATCH && b == 4u) {
+            for (uint32_t core = 0; core < 2u; ++core) {
+                int used = core == 0u || parallel;
+                if ((br_fx_drive_buf[core][0] != 0x5a5a5a5a) != used ||
+                    (br_fx_stage_mod[core][0] != 0x5a5a5a5a) != used)
+                    fail("wrong worker scratch owner");
+            }
+        }
+        memset(output, 0, sizeof output);
+        br_fx_process(bus, output, n);
+        put(output, sizeof output);
+        put(br_fx_track_stereo, sizeof br_fx_track_stereo);
     }
 }
 
 int main(int argc, char **argv)
 {
     uint32_t kit, key_lane, poison, pattern, i, nonzero = 0u, key_nonzero = 0u;
+    if (argc == 2 && (!strcmp(argv[1], "serial") || !strcmp(argv[1], "parallel"))) {
+        check_fx_scratch(!strcmp(argv[1], "parallel"));
+        return 0;
+    }
     if (argc != 5) fail("expected kit, key lane, partial pattern, and poison flag");
     kit = (uint32_t)strtoul(argv[1], 0, 10);
     key_lane = (uint32_t)strtoul(argv[2], 0, 10);
@@ -247,17 +323,15 @@ int main(int argc, char **argv)
     for (i = 0u; i < BR_BLOCK * 2u; ++i) nonzero |= output[i] != 0;
     if (!nonzero) fail("silent fixture cannot establish output parity");
     for (i = 0u; i < BR_BLOCK; ++i)
-        key_nonzero |= br_comp_key[BR_DRUM_PART][i] != 0;
+        key_nonzero |= br_comp_key_row(BR_DRUM_PART)[i] != 0;
     if (!br_fx_comp_active || !key_nonzero)
         fail("selected kit sidechain was not active and nonzero");
     put(output, sizeof output);
     put(bus, sizeof bus);
-    /* Only the kit part's key row is ever read (a synth part's row is dead since BR_IDLE_SKIP_COMP_KEY_CLEAR no
-     * longer clears all four every block); the kit row is overwritten in full by its finalizer each frame. */
-    put(br_comp_key[BR_DRUM_PART], sizeof br_comp_key[BR_DRUM_PART]);
+    put(br_comp_key_row(BR_DRUM_PART), sizeof br_comp_key[0]);
     put(br_audio_kit_partial, sizeof br_audio_kit_partial);
-    put(br_audio_kit_key_partial[0][key_lane],
-        sizeof br_audio_kit_key_partial[0][key_lane]);
+    put(br_audio_kit_key_output(BR_DRUM_PART, key_lane, 1u << key_lane),
+        sizeof br_audio_kit_partial[0][0]);
     put(br_audio_fused_osc_block, sizeof br_audio_fused_osc_block);
     put(br_fx_track_stereo, sizeof br_fx_track_stereo);
 
@@ -266,9 +340,7 @@ int main(int argc, char **argv)
     full_frame();
     put(output, sizeof output);
     put(bus, sizeof bus);
-    /* Only the kit part's key row is ever read (a synth part's row is dead since BR_IDLE_SKIP_COMP_KEY_CLEAR no
-     * longer clears all four every block); the kit row is overwritten in full by its finalizer each frame. */
-    put(br_comp_key[BR_DRUM_PART], sizeof br_comp_key[BR_DRUM_PART]);
+    put(br_comp_key_row(BR_DRUM_PART), sizeof br_comp_key[0]);
     put(br_audio_fused_osc_block, sizeof br_audio_fused_osc_block);
     put(br_fx_track_stereo, sizeof br_fx_track_stereo);
 

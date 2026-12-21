@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the real-app unified_real_v16 test on the host; never access hardware."""
 import argparse
+from app_profile import app_flags
 from pathlib import Path
 import subprocess
 
@@ -25,6 +26,7 @@ def main():
     ap.add_argument('--stream-only', action='store_true', help='Compile with direct fixed-pair fallback disabled')
     ap.add_argument('--compressed-only', action='store_true', help='Run only bounded compressed project checks with sanitizers')
     args = ap.parse_args()
+    FLAGS[:] = app_flags(FLAGS, default='historical')
     if args.stream_only: FLAGS.append('-DFM1_PATTERN_STREAM_ONLY=1')
     if args.compressed_only: FLAGS.extend(['-DFM1_COMPRESSED_PROJECT_ONLY=1', '-fsanitize=address,undefined', '-fno-sanitize-recover=all'])
     out = ROOT / 'build/project-list-test'

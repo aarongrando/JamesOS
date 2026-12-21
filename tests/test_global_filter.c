@@ -1,6 +1,8 @@
 /* Global filter smoothness and note-triggered envelope, the track filter envelope depth, the new
  * screens and the session bytes that carry them. */
 #define DINGHY_HOST 1
+#define BR_MASTER_HP_TEST 1
+static unsigned br_master_hp_calls;
 #define main host_unused_main
 #include "../firmware/src/dinghy.c"
 #undef main
@@ -15,8 +17,73 @@ static void knob(uint32_t filter, int32_t depth, uint32_t smooth)
 }
 static uint32_t block(void) { br_master_snapshot_ram(); br_master_apply_lfo(); br_gf_apply(BR_BLOCK); return br_master_cached.filter; }
 
+/* RETRIGGER belongs to a track's modulation envelope. Its next note still
+ * excites the shared master filter, including during the track's release. */
+static void retrigger(void)
+{
+    br_mod_state_t state;
+    br_mod_config_t cfg = {0};
+    setup(); knob(64u, 36, 0u);
+    for (uint32_t on = 0u; on < 2u; ++on)
+    for (uint32_t stage = BR_MOD_ENV_OFF; stage <= BR_MOD_ENV_RELEASE; ++stage) {
+        br_mod_init(&state, 1u); cfg.retrigger = on;
+        state.stage = stage; state.env = 1234u; state.env_pos = 1234u << 16;
+        state.release_start = 2345u;
+        br_mod_note_on(&state, &cfg, 72u, 91u);
+        assert(state.note == 72u && state.velocity == 91u);
+        if (on || stage == BR_MOD_ENV_OFF)
+            assert(state.stage == BR_MOD_ENV_ATTACK && !state.env && !state.env_pos && !state.release_start);
+        else
+            assert(state.stage == stage && state.env == 1234u && state.env_pos == (1234u << 16) && state.release_start == 2345u);
+        assert(br_gf_kick && block() == 100u && !br_gf_kick);
+        for (uint32_t i = 0; i < 8u; ++i) (void)block();
+        assert(block() < 100u);
+    }
+}
+
+/* The fractional part of cutoff only belongs to the target position.
+ * Count actual coefficient evaluations across block and frame boundaries. */
+static void high_pass(void)
+{
+    uint32_t positive = 0u, negative = 0u, stable = 0u, moving = 0u;
+    setup(); knob(89u, 31, 0u); br_gf_kick = 1u;
+    br_master_hp_calls = 0u;
+    for (uint32_t b = 0u; b < 360u; ++b) {
+        if (b == 30u) knob(119u, -21, 0u);
+        if (b == 90u) { br_gf_kick = 1u; knob(91u, -23, 0u); }
+        if (b == 120u) {
+            ++br_master.revision; br_master.fx.resonance = 127u;
+            RING_PUBLISH(); ++br_master.revision;
+        }
+        uint32_t key = br_master_state.stable_filter_alpha, calls = br_master_hp_calls;
+        assert(br_master_fx_begin_block(32u));
+        positive += br_master_filter_fine > 0; negative += br_master_filter_fine < 0;
+        stable += br_master_state.controls_stable;
+        moving += br_master_state.filter != br_master_cached.filter && br_master_filter_fine;
+        if (!br_master_state.controls_stable) assert(br_master_hp_calls == calls);
+        for (uint32_t frame = 0u; frame < 32u; ++frame) {
+            int32_t stereo[2] = {15000, -15000};
+            br_master_fx_process_frame(stereo);
+            uint32_t filter = br_master_state.filter;
+            if (filter > 64u) {
+                int32_t fine = filter == br_master_cached.filter ? br_master_filter_fine : 0;
+                uint32_t want = BR_MASTER_HP_KEY(filter, br_master_state.resonance, fine);
+                calls += key != want;
+                key = want;
+                assert(br_master_state.stable_filter_alpha == key);
+            }
+            assert(br_master_hp_calls == calls);
+        }
+    }
+    assert(positive && negative && moving && stable && br_master_hp_calls);
+    printf("high-pass: %u coefficient changes, %u moving fractional blocks, %u stable blocks\n",
+           br_master_hp_calls, moving, stable);
+}
+
 int main(void)
 {
+    retrigger();
+    high_pass();
     /* Full-range movement takes about 250 ms, independent of legacy smooth. */
     setup(); knob(0u, 0, 0u); assert(block() == 0u);
     knob(127u, 0, 0u);

@@ -69,8 +69,54 @@ static void check_mix_gain(void)
     }
 }
 
+/* A block without a compressor sample cannot consume the pending reset
+ * or update the gain meter. The first real frame must do both. */
+static void check_skipped_reset(void)
+{
+    static int32_t bus[BR_PARTS][BR_BLOCK], out[BR_BLOCK * 2u];
+    br_app_init();
+    br_fx_meter_enable(0u);
+    br_compressor_config_t c = BR_COMP_DEFAULTS;
+    c.source = BR_COMP_ALL;
+    c.mix = 127u;
+    br_comp_snapshot(&c, 20000u);
+    br_comp_reset_detector();
+    br_fx_comp_key_part = BR_PARTS;
+    br_gr_run = 0u;
+    bus[0][0] = 12000;
+    const snap_t pending = snap();
+    assert(pending.reseed);
+    br_fx_finish_block(bus, out, 0u, 1u, 0u);
+    const snap_t empty = snap();
+    assert(!memcmp(&pending, &empty, sizeof pending));
+    br_fx_finish_block(bus, out, 1u, 1u, 1u);
+    const snap_t dry = snap();
+    assert(!memcmp(&pending, &dry, sizeof pending));
+
+    ++br_fx_block_seq;
+    for (unsigned p = 0; p < BR_PARTS; ++p) {
+        br_fx_track_silent_seq[p] = br_fx_block_seq - 1u;
+        br_fx_track_stereo[p][0][0] = p ? 0 : 12000;
+        br_fx_track_stereo[p][0][1] = 0;
+    }
+    (void)br_comp_next_mix_gain(12000, BR_COMP_ALL);
+    const snap_t expected = snap();
+    put(&pending);
+    br_fx_finish_block(bus, out, 1u, 1u, 0u);
+    const snap_t actual = snap();
+    assert(!actual.reseed);
+    assert(!memcmp(&actual, &expected, sizeof actual));
+}
+
 int main(void)
 {
+    /* Every possible signed difference between two compressor gains. */
+    for (int32_t d = -32768; d <= 32768; ++d) {
+        int32_t start = d < 0 ? 32768 : 0;
+        int32_t step = d / 96;
+        if (!step && d) step = d > 0 ? 1 : -1;
+        assert(br_comp_gain_slew96(start, start + d) == start + step);
+    }
     check_rounding();
     check_mix_gain();
     uint64_t steps = 0;
@@ -125,6 +171,7 @@ int main(void)
         const snap_t after = snap();
         assert(!memcmp(&rest, &after, sizeof after));
     }
+    check_skipped_reset();
     printf("compressor block-local step matches the global step over %llu frames\n",
            (unsigned long long)steps);
     return 0;

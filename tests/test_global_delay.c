@@ -68,6 +68,7 @@ static void check_track_sends(void)
     static const uint32_t tails[] = {0, 1, 11, BR_BLOCK - 1, FS / 4, FS / 2};
     int32_t input[BR_BLOCK];
     br_fx_init();
+    for (uint32_t wrap = 0; wrap < 2u; ++wrap)
     for (uint32_t t = 0; t < sizeof tails / sizeof tails[0]; ++t)
     for (uint32_t mode = 0; mode < 128; ++mode) {
         uint32_t core = mode & 1u, pan = mode & 2u ? 29u : 64u;
@@ -87,7 +88,7 @@ static void check_track_sends(void)
         memset(br_mod_line, 0x35, sizeof br_mod_line);
         memset(br_gd_send, 0, sizeof br_gd_send);
         memset(br_gr_send, 0x51, sizeof br_gr_send);
-        br_gd_block_cursor = 2u * BR_BLOCK - 13u;
+        br_gd_block_cursor = wrap ? 2u * BR_BLOCK - 13u : BR_BLOCK;
         for (uint32_t i = 0; i < n; ++i)
             input[i] = i < 13u && (mode & 64u) ? 0 : (int32_t)((i * 7919u + 13u) % 54001u) - 27000;
         assert(br_fx_process_track_job_staged(0, input, n, enabled, pan, core));
@@ -116,6 +117,52 @@ static void check_track_sends(void)
         assert(!memcmp(br_mod_line[0], br_mod_line[1], sizeof br_mod_line[0]));
     }
 }
+
+#if BR_FX_JOIN_SENDS
+/* A sliced track may finish exactly at the ring edge or cross it by
+ * one sample. Only the delay sum accumulates. Both sends clip before
+ * scaling, but the dry stereo path retains all of the input headroom. */
+static void check_joined_sends(void)
+{
+    static const int32_t input[] = {
+        INT32_MIN, -16000001, -16000000, -15999999, -127, -1, 0,
+        1, 127, 15999999, 16000000, 16000001, INT32_MAX
+    };
+    const uint32_t n = sizeof input / sizeof input[0], base = 7u;
+    const br_fx_config_t cfg = {0};
+    br_fx_init();
+    for (uint32_t level = 0; level <= 127u; ++level)
+    for (uint32_t cross = 0; cross <= 1u; ++cross)
+    for (uint32_t core = 0; core <= 1u; ++core) {
+        const uint32_t wet = (level * 37u) & 127u;
+        const br_sound_t sound = {.delay = level, .reverb = wet, .pan = 64u};
+        const br_fx_controls_t c = {.delay_amount = level, .reverb_wet = wet};
+        br_fx_track_t st = {0};
+        uint32_t tail = 0;
+        br_gd_block_cursor = 2u * BR_BLOCK - n - base + cross;
+        br_gd_have[0] = br_gd_have[1] = 0;
+        memset(br_gr_send, 0x51, sizeof br_gr_send);
+        for (uint32_t i = 0; i < 2u * BR_BLOCK; ++i) {
+            br_gd_send[core][i] = -123;
+            br_gd_send[core ^ 1u][i] = 456;
+        }
+        br_fx_stage_send_block(&st, 0, base, core, 64, 0, input, input, n,
+                               &sound, &cfg, &c, &tail, br_fx_track_stereo[0] + base);
+        assert(br_gd_have[core] == (level != 0u) && !br_gd_have[core ^ 1u]);
+        for (uint32_t i = 0; i < n; ++i) {
+            uint32_t at = (br_gd_block_cursor + base + i) % (2u * BR_BLOCK);
+            int32_t x = input[i] < -16000000 ? -16000000 : input[i] > 16000000 ? 16000000 : input[i];
+            assert(br_gd_send[core][at] == -123 + x * (int32_t)level / 127);
+            assert(br_gd_send[core ^ 1u][at] == 456);
+            assert(br_gr_send[br_gr_cur][0][base + i] == (wet ? x * (int32_t)wet / 127 : 0x51515151));
+            assert(br_fx_track_stereo[0][base + i][0] == (input[i] >> 2));
+            assert(br_fx_track_stereo[0][base + i][1] == (input[i] >> 2));
+        }
+        assert(br_gd_send[core][br_gd_block_cursor + base - 1u] == -123);
+        assert(br_gd_send[core][cross] == -123);
+    }
+}
+#endif
 
 /* Compare the block tail clock and fade with single-sample emission.
  * A value of +/-2 is quiet. +/-3 resets the clock before that sample. */
@@ -283,7 +330,7 @@ int main(void)
             for (uint32_t i = 0u; i < BR_BLOCK; ++i)
                 br_fx_track_stereo[p][i][0] = br_fx_track_stereo[p][i][1] = 0;
         }
-        for (uint32_t i = 0u; i < BR_BLOCK; ++i) br_comp_key[BR_DRUM_PART][i] = 120000;
+        for (uint32_t i = 0u; i < BR_BLOCK; ++i) br_comp_key_row(BR_DRUM_PART)[i] = 120000;
         br_fx_meter_enable(0u); br_master_fx_init();
         br_fx_finish_block(bus, bypassed, BR_BLOCK, 0u, 0u);
         br_master_fx_init(); br_comp_reset_detector();
@@ -457,6 +504,9 @@ int main(void)
     check_send_gain();
     check_track_sends();
     check_mod_tail();
+#if BR_FX_JOIN_SENDS
+    check_joined_sends();
+#endif
     puts("PASS global delay sum, single job, tail, return, reset and variable blocks");
     return 0;
 }

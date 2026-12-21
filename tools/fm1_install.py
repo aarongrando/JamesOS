@@ -15,7 +15,7 @@ the FM-1 restarts and the installed identity is checked.
 The device is the one whose model (FM-1, SMK-37 Pro) matches the package: every
 candidate port answers the identity handshake first, and a package is never
 offered to a device of the other model. --port picks the port: a port whose
-name is exactly NAME (ignoring case and a trailing Windows port number) wins
+name is exactly NAME (ignoring case and an endpoint index) wins
 over ports that merely contain NAME, so "--port FM-1" means the FM-1 even when
 an SMK-37 Pro port called "FM-1 JamesOS" is also connected. --info lists every
 device that answers.
@@ -41,20 +41,22 @@ written unit may be back before the second round of questions is over, and it
 is the one that started after the write ended.
 After the restart only a unit that was not there before counts as the written
 one, because two units on one build answer with the same identity and their
-port names and indexes change while a unit restarts. When another unit of the model appears during the install, the
-result is reported as unverified rather than guessed. Every unit of a firmware
+port names and indexes change while a unit restarts. Leave the other instruments
+connected and running throughout. Switching on another unit on the same build
+during the restart can make it look like the unit just written. Every unit of a firmware
 starts the same update loader: an install is refused before anything is sent
 when another unit already answers as that loader, stopped before the write when
 two answer at once, and reported as unverified when a unit still answers as
 that loader after the restart.
 
-Exit codes: 0 done, 1 cancelled or other error, 2 bad arguments or package, or
+Exit codes: 0 done, 1 cancelled, 2 bad arguments or package, or
 several devices of the package's model (choose one with --port or --identity), or
-several devices matching --identity, 3 FM-1 not found or no device matches --identity, 4 connection lost or the device stopped, 5 timeout (no
+several devices matching --identity before an update, 3 no matching instrument,
+4 MIDI or transfer error, including indistinguishable loaders after switching
+to update mode, 5 timeout (no
 loader / no restart), 6 wrong model, another identity after the install, or the
-FM-1 is in another firmware's update mode, 7 written but not verified: another unit
-of the model appeared during the install, so the restarted unit cannot be told
-from it. An update-mode device is resumed only
+instrument is in an incompatible update mode, 7 written but not verified
+(ambiguous restart or MIDI error during verification). An update-mode device is resumed only
 when its loader identity exactly matches the loader independently verified in
 that package; the app and loader may use different numeric identities.
 """
@@ -75,6 +77,7 @@ except ImportError:  # imported as tools.fm1_install by the test suite
 HS_QUERY = bytes([0xF0, 0x00, 0x32, 0x45, 0x00, 0x00, 0x00, 0x40, 0x7F, 0xF7])
 UPGRADE = bytes([0xF0, 0x22, 0x24, 0x35, 0x7F, 0xF7])
 FINISH_CHECK, FINISH_WRITE = 0xE0000000, 0xF0000000
+BOOT_CURRENT = 0xE0000002        # ota.c refuses to stage a second copy of the same boot area
 MAXDATA = 512
 BLOCKS, BLK, KEEP = 20, 0x30, 0x2F
 PORT_RE = re.compile(r"smk|fm-1|jamesos|felucca|ota|composite|sinco|usb-midi", re.I)   # never probe other gear
@@ -85,7 +88,7 @@ DELAY = {"open": 0.3, "start": 2.0, "reply": 0.01, "loader": 3.0, "reboot": 3.0,
          "wait_loader": 30.0, "wait_reboot": 40.0, "port_gone": 3.0}
 
 EXIT = {"usage": 2, "badpkg": 2, "ambiguous": 2, "notfound": 3, "model": 6, "lost": 4, "stopped": 4, "badreq": 4,
-        "noloader": 5, "noreturn": 5, "mismatch": 6, "foreign": 6, "unverified": 7}
+        "loaderconflict": 4, "noloader": 5, "noreturn": 5, "mismatch": 6, "foreign": 6, "unverified": 7}
 
 # what a unit answers when it starts in rescue (firmware/product.h BR_PRODUCT_RESCUE_IDENTITY)
 RESCUE_IDENTITIES = ("FM-1_000", "SMK-37 Pro_000")
@@ -212,18 +215,31 @@ def model_of(text):
 
 
 SMK_VENDOR_LOADER = "ota-SMK-37 family stock loader"     # validate_package's label for M-VAVE's SMK-37 loader
+MBOOT_NAMES = ("ota-FM-1_900", "ota-SMK-37 Pro_900")
 
 
 def expected_loader(loader_identity, unit):
-    """The loader identity to wait for: the validator's name, adjusted to the unit it is started from.
-    M-VAVE's SMK-37 loader answers "ota-" + the identity of the firmware that started it, and its FM-1 loader
-    "ota-FM-1_015", or "ota-FM-1_016" when started from M-VAVE's FM-1_016 (the web installer's loaderFor).
-    `unit` is the identity the unit answers now: a running firmware, or a loader of an install to resume."""
+    """Validate the route before the first update request, including an interrupted installation."""
     bare = unit.removeprefix("ota-")
+    if unit in MBOOT_NAMES or loader_identity in MBOOT_NAMES:
+        # Other loaders can use the same name. A handshake alone cannot prove a resident m-bootloader.
+        raise InstallError("foreign", f"{unit} may be m-bootloader MIDI MODE. This installer cannot verify "
+                                      "or write through that mode. Do not switch the instrument off. "
+                                      "Check the recovery instructions for your instrument. Nothing was written.")
     if loader_identity == SMK_VENDOR_LOADER:
+        # M-VAVE's loader echoes the source identity. Never derive its name from either of the
+        # reserved identities, even if a running app happens to use the same number.
+        if bare in ("SMK-37 Pro_900", "SMK-37 Pro_9260001"):
+            raise InstallError("foreign", f"{unit} cannot take the keyboard package with a bootloader. "
+                                          "Nothing was written.")
         return "ota-" + bare if re.fullmatch(r"SMK-37 Pro_[0-9]+", bare) else loader_identity
-    if loader_identity == "ota-FM-1_015" and bare == "FM-1_016":
-        return "ota-FM-1_016"
+    if bare == "FM-1_016" and loader_identity != "ota-FM-1_016":
+        raise InstallError("model", "This package cannot migrate an FM-1 from M-VAVE V16. Back up first. "
+                                    "Use the stable from-v16 package. It clears all twelve project slots. "
+                                    "Nothing was written.")
+    if loader_identity == "ota-FM-1_016" and bare != "FM-1_016":
+        raise InstallError("model", f"this package erases the saved projects and is only for an FM-1 on M-VAVE "
+                                    f"firmware V16. The device is {unit}. Nothing was written.")
     return loader_identity
 
 
@@ -237,12 +253,13 @@ class MidoLink:
         self.backend, self.name, self.mido = backend, in_name, mido
         self.q = queue.Queue()
         self.inp = mido.open_input(in_name, callback=self._rx)
+        self.out = None
         try:
             self.out = mido.open_output(out_name)
-        except Exception:
-            self.inp.close()
+            time.sleep(DELAY["open"])   # CoreMIDI may drop a message sent just after opening
+        except BaseException:
+            self.close()
             raise
-        time.sleep(DELAY["open"])   # CoreMIDI may drop a message sent just after opening
 
     def _rx(self, msg):
         if msg.type == "sysex":
@@ -250,7 +267,7 @@ class MidoLink:
 
     @property
     def lost(self):
-        return self.name not in self.backend.input_names()
+        return not any(_bare(n) == _bare(self.name) for n in self.backend.input_names())
 
     def send(self, pkt):
         try:
@@ -271,6 +288,8 @@ class MidoLink:
 
     def close(self):
         for p in (self.inp, self.out):
+            if p is None:
+                continue
             try:
                 p.close()
             except Exception:
@@ -292,33 +311,32 @@ class MidoBackend:
         return MidoLink(self, in_name, out_name)
 
 
-def _port_base(name):
-    """a port name without case and without the number Windows appends to each port"""
-    return re.sub(r"\s+\d+$", "", name).casefold()
-
-
 def _bare(name):
-    """a port name without the index the macOS adapter appends and without a Windows port number"""
-    return _port_base(re.sub(r" \[index \d+\]$", "", name))
+    """Ignore CoreMIDI indices, ALSA client:port numbers and Windows port numbers."""
+    return re.sub(r"(?: \[index \d+\]|\s+\d+(?::\d+)?)$", "", name).casefold()
 
 
 def port_matches(port, names):
-    """-> (exact, partial): the ports named exactly `port` (ignoring case and a Windows port
-    number), and the other ports whose names contain it. An exact match wins."""
+    """The ports named exactly `port` and the other ports whose names contain it."""
     want = port.casefold()
-    exact = [n for n in names if n.casefold() == want or _port_base(n) == want]
+    exact = [n for n in names if n.casefold() == want or _bare(n) == want]
     partial = [n for n in names if n not in exact and want in n.casefold()]
     return exact, partial
 
 
-def pair_output(name, outs):
+def pair_output(name, outs, inputs=None):
+    """Pair the nth input of a name with its nth output. USB endpoints can have different indices."""
+    same = [o for o in outs if _bare(o) == _bare(name)]
+    if inputs is not None and same:
+        matching = [i for i in inputs if _bare(i) == _bare(name)]
+        if name not in matching or len(same) != len(matching):
+            return None
+        return same[matching.index(name)]
     if name in outs:
         return name
-    base = re.sub(r"\s+\d+$", "", name)     # Windows numbers each port
-    same = [o for o in outs if re.sub(r"\s+\d+$", "", o) == base]
     if len(same) == 1:
         return same[0]
-    return outs[0] if len(outs) == 1 else None
+    return outs[0] if len(outs) == 1 and PORT_RE.search(outs[0]) else None
 
 
 # --------------------------------------------------------------- updater ---
@@ -348,6 +366,8 @@ class Updater:
     def __init__(self, backend, port=None):
         self.backend = backend
         self.port = port
+        self.written_at = None
+        self.discovery = None
 
     def candidates(self, only_port, prefer=None, names=None):
         """port names to try, in order. With --port: the exact match(es), else the ports
@@ -367,25 +387,29 @@ class Updater:
             order = [prefer] + [n for n in order if n != prefer]
         return order
 
-    def _open(self, name, outs):
-        out = pair_output(name, outs)
+    def _open(self, name, outs, names=None):
+        out = pair_output(name, outs, names)
         if not out:
             return None
         try:
             link = self.backend.open(name, out)
         except Exception:
             return None
-        ident = handshake(link, 2)
-        if ident:
-            return Device(link, ident, name)
-        link.close()
-        return None
+        try:
+            ident = handshake(link, 2)
+        except BaseException:
+            link.close()
+            raise
+        if not ident:
+            link.close()
+            return None
+        return Device(link, ident, name)
 
     def find(self, want=None, only_port=True, prefer=None):
         """the first matching port that answers the handshake (and want(identity))"""
-        outs = self.backend.output_names()
-        for name in self.candidates(only_port, prefer):
-            dev = self._open(name, outs)
+        names, outs = self.backend.input_names(), self.backend.output_names()
+        for name in self.candidates(only_port, prefer, names):
+            dev = self._open(name, outs, names)
             if dev and (want is None or want(dev.id)):
                 return dev
             if dev:
@@ -394,8 +418,19 @@ class Updater:
 
     def find_all(self):
         """every candidate port that answers the handshake (links open; the caller closes them)"""
-        outs = self.backend.output_names()
-        return [d for d in (self._open(n, outs) for n in self.candidates(True)) if d]
+        names, outs = self.backend.input_names(), self.backend.output_names()
+        self.discovery = (names, outs)
+        devs = []
+        try:
+            for name in self.candidates(True, names=names):
+                dev = self._open(name, outs, names)
+                if dev:
+                    devs.append(dev)
+            return devs
+        except BaseException:
+            for dev in devs:
+                dev.link.close()
+            raise
 
     def pick(self, product):
         """the one connected device of the package's model; refuses the other model"""
@@ -428,7 +463,7 @@ class Updater:
             for name in self.candidates(False, names=names):
                 if name == skip:
                     continue
-                dev = self._open(name, outs)
+                dev = self._open(name, outs, names)
                 if dev:
                     dev.link.close()
                     if model_of(dev.id.text) == model:
@@ -442,19 +477,22 @@ class Updater:
         served, last = 0, time.monotonic()
         while True:
             pkt = link.read(DELAY["poll"])
-            if pkt is None:
+            r = parse_request(pkt) if pkt is not None else None
+            if not r:
                 if link.lost:
                     return served, False, True
                 if time.monotonic() - last > idle:
                     return served, False, False
                 continue
-            r = parse_request(pkt)
-            if not r:
-                continue
             fl, addr, n = r
             last = time.monotonic()
-            if addr in (FINISH_CHECK, FINISH_WRITE):
+            if addr == BOOT_CURRENT and finish == FINISH_CHECK and n == 8:
                 link.send(response(addr, b"success\0"))
+                raise InstallError("model", "the boot area already matches. Use the application-only package. "
+                                            "Nothing was written.")
+            if addr in (FINISH_CHECK, FINISH_WRITE):
+                if not link.send(response(addr, b"success\0")):
+                    return served, False, True
                 if addr == finish:
                     return served, True, False
                 continue
@@ -468,16 +506,19 @@ class Updater:
 
     def check(self, dev, image, loader_identity, step):
         """step 1: the running firmware checks the package and starts the loader"""
-        step("start", dev.id.text)
-        dev.link.send(UPGRADE)
-        time.sleep(DELAY["start"])
-        served, finished, lost = self.serve(dev.link, image, FINISH_CHECK, DELAY["idle_check"],
-                                            lambda k, end: step("check", k))
-        dev.link.close()
+        try:
+            step("start", dev.id.text)
+            if not dev.link.send(UPGRADE):
+                raise InstallError("lost", "could not send the update request. Nothing was written.")
+            time.sleep(DELAY["start"])
+            served, finished, lost = self.serve(dev.link, image, FINISH_CHECK, DELAY["idle_check"],
+                                                lambda k, end: step("check", k))
+        finally:
+            dev.link.close()
         if not finished:
             raise InstallError("lost" if lost else "stopped",
-                               f"the FM-1 {'was disconnected' if lost else 'stopped answering'} after "
-                               f"{served} requests; nothing was written")
+                               f"the {model_of(dev.id.text)} {'was disconnected' if lost else 'stopped answering'} "
+                               f"after {served} requests. Nothing was written.")
         step("loader")
         time.sleep(DELAY["loader"])
         return self.wait_loader(model_of(dev.id.text), loader_identity)
@@ -486,8 +527,8 @@ class Updater:
         """Whether the unit on port `name`, answering as `text`, started after `since` (time.monotonic()): True,
         False, or None when it does not say (another unit on the port by now, or no reply). A unit that was
         running before `since` has counted more audio halves than fit into the time since then. Read only."""
-        outs = self.backend.output_names()
-        dev = self._open(name, outs) if name in self.backend.input_names() else None
+        names, outs = self.backend.input_names(), self.backend.output_names()
+        dev = self._open(name, outs, names) if name in names else None
         if not dev:
             return None
         try:
@@ -530,33 +571,41 @@ class Updater:
         while True:
             hits = [n for i, n in self.census(model) if i.text.casefold() == loader_identity.casefold()]
             if len(hits) > 1:
-                raise InstallError("ambiguous", f"{len(hits)} {model} units answer as the update loader "
+                raise InstallError("loaderconflict", f"{len(hits)} {model} units answer as the update loader "
                                                 f"{loader_identity} ({', '.join(hits)}), so the one to write cannot "
-                                                "be told. Nothing was written. Disconnect the other one and run the "
+                                                "be told. Nothing was written. Keep the chosen instrument powered. "
+                                                "Disconnect the other one and run the "
                                                 f"install again to finish: this {model} stays in update mode until it is done")
             if hits:
-                ota = self._open(hits[0], self.backend.output_names())
+                ota = self._open(hits[0], self.backend.output_names(), self.backend.input_names())
                 if ota and ota.id.text.casefold() == loader_identity.casefold():
                     return ota
                 if ota:
                     ota.link.close()
             if time.monotonic() >= end:
-                raise InstallError("noloader", "the update loader did not appear. Replug the USB cable and "
-                                               f"run the install again: the {model} stays in update mode until it is done")
+                raise InstallError("noloader", "the update loader did not appear. Keep the instrument powered "
+                                               "and check its identity with --info before trying again.")
             time.sleep(DELAY["retry"])
 
     def write(self, ota, image, step):
         """step 2: the loader reads and writes the whole package, then restarts"""
-        step("write", 0)
-        ota.link.send(UPGRADE)
-        time.sleep(DELAY["start"])
-        served, finished, lost = self.serve(ota.link, image, FINISH_WRITE, DELAY["idle_write"],
-                                            lambda k, end: step("write", min(99, end * 100 // len(image))))
-        ota.link.close()
+        try:
+            step("write", 0)
+            if not ota.link.send(UPGRADE):
+                raise InstallError("lost", "could not start the loader transfer. Keep the instrument powered "
+                                           "and run the install again to finish.")
+            time.sleep(DELAY["start"])
+            served, finished, lost = self.serve(ota.link, image, FINISH_WRITE, DELAY["idle_write"],
+                                                lambda k, end: step("write", min(99, end * 100 // len(image))))
+            if finished:
+                # Timestamp the final answer, before closing a USB endpoint that may already be gone.
+                self.written_at = time.monotonic()
+        finally:
+            ota.link.close()
         if not finished:
             raise InstallError("lost" if lost else "stopped",
                                f"the loader {'was disconnected' if lost else 'stopped answering'} after "
-                               f"{served} requests. Replug the USB cable and run the install again to finish")
+                               f"{served} requests. Keep the instrument powered and run the install again to finish.")
         step("write", 100)
 
     def verify(self, product, step, before=None, old=None, gone=None, loader=None, loaders_before=0, since=None,
@@ -656,6 +705,14 @@ class Updater:
         strangers = ", ".join(f"{t} ({n})" for t, n in seen if new[t] and not could_be_mine(t))
         if strangers:
             hint += f" Another {model} appeared meanwhile ({strangers}); it runs another build, so it is not the written one."
+        if not new and since is not None and not first and len(seen) == 1:
+            # A fast restart can land in the post-write census. Rescue and original firmware
+            # cannot report uptime. Name what answers without treating it as a verified return.
+            text, name = seen[0]
+            if text != product and not counts_halves(text) and (text in RESCUE_IDENTITIES or
+                    re.fullmatch(r"[^_]+_[0-9]{3}", text)):
+                raise InstallError("mismatch", f"written, but the only {model} answering reports {text} "
+                                               f"on {name} (expected {product}). Check it with --info.")
         if not new:
             raise InstallError("noreturn", f"the {model} did not come back: power-cycle it.{hint}")
         if not mine and len(list(new.elements())) == 1:
@@ -679,22 +736,24 @@ class Updater:
     def install(self, dev, image, product, loader_identity, step=lambda *a: None):
         """running firmware -> loader -> new firmware; dev from find(). A device already in
         update mode only needs the write."""
-        loader_identity = expected_loader(loader_identity, dev.id.text)
         if model_of(dev.id.text) != model_of(product):
             dev.link.close()
             raise InstallError("model", f"the device is {dev.id.text}, the package is for {product}")
-        if loader_identity == "ota-FM-1_016" and dev.id.text.removeprefix("ota-") != "FM-1_016":
-            dev.link.close()           # the package that clears the project store: for M-VAVE's V16 only
-            raise InstallError("model", f"this package erases the saved projects and is only for an FM-1 on M-VAVE "
-                                        f"firmware V16; the device is {dev.id.text}. Nothing was written.")
-        if dev.id.loader and dev.id.text.casefold() != loader_identity.casefold():
-            dev.link.close()           # another firmware's loader: its image layout may differ
-            raise InstallError("foreign", f"the FM-1 is in the update mode of another firmware ({dev.id.text}): "
-                                          "finish that update with its own updater (M-UPGRADE), then install again")
-        # The other units of the model, before anything is sent: the restarted unit must be a new one, and while
-        # it is in its loader no other unit may answer with the same loader name.
+        self.written_at = None
         model = model_of(product)
-        others = self.census(model, skip=getattr(dev, "name", None))
+        try:
+            loader_identity = expected_loader(loader_identity, dev.id.text)
+            if dev.id.loader and dev.id.text.casefold() != loader_identity.casefold():
+                raise InstallError("foreign", f"the {model} is in the update mode of another firmware "
+                                              f"({dev.id.text}). Use the matching package to finish that update.")
+            # A moved port index would make the census skip a different unit after the prompt.
+            if self.discovery is not None and self.discovery != (self.backend.input_names(), self.backend.output_names()):
+                raise InstallError("ambiguous", "MIDI ports changed during selection. Check --info and select "
+                                                "the instrument again. Nothing was written.")
+            others = self.census(model, skip=getattr(dev, "name", None))
+        except BaseException:
+            dev.link.close()
+            raise
         if not dev.id.loader:
             twins = [n for i, n in others if i.text.casefold() == loader_identity.casefold()]
             if twins:
@@ -708,7 +767,6 @@ class Updater:
         old = None if dev.id.loader else dev.id.text
         ota = dev if dev.id.loader else self.check(dev, image, loader_identity, step)
         self.write(ota, image, step)
-        ended = time.monotonic()
         # Asked again while the written unit restarts: a unit plugged in during the minute of the write is then
         # counted too. First the written unit's update port must have left, since a port leaving moves the
         # others' indexes; then one census, at once. The written unit may be back within it (an FM-1 on
@@ -717,7 +775,7 @@ class Updater:
         self.port_gone(getattr(ota, "name", None))
         after_write = Counter(i.text for i, _ in self.census(model, steady=False) if not i.loader)
         return self.verify(product, step, before | after_write, old, gone=before - after_write,
-                           loader=loader_identity, loaders_before=loaders_before, since=ended, first=before)
+                           loader=loader_identity, loaders_before=loaders_before, since=self.written_at, first=before)
 
 
 # ------------------------------------------------------------------- CLI ---
@@ -795,10 +853,12 @@ def package_damage(image):
 
 
 def not_found(up):
-    names = up.backend.input_names()
-    where = f"no MIDI port matching {up.port!r} answered" if up.port else "FM-1 not found"
+    names, outs = up.discovery or (up.backend.input_names(), up.backend.output_names())
+    unpaired = [n for n in up.candidates(True, names=names) if not pair_output(n, outs, names)]
+    hint = f"\n  No unique MIDI output for: {', '.join(unpaired)}" if unpaired else ""
+    where = f"no MIDI port matching {up.port!r} answered" if up.port else "FM-1 or SMK-37 not found"
     return InstallError("notfound", f"{where} (USB data cable? another app using it?)"
-                        f"\n  MIDI inputs: {', '.join(names) if names else '(none)'}")
+                        f"\n  MIDI inputs: {', '.join(names) if names else '(none)'}{hint}")
 
 
 class Progress:
@@ -812,8 +872,11 @@ class Progress:
             self.put(f"writing {a:3d}%")
         else:
             self.end()
-            msg = {"start": f"starting the update on {a}", "loader": "switching to update mode",
-                   "reboot": "restarting", "done": f"done: the FM-1 runs {a}"}[k]
+            if k == "done":
+                msg = f"done: the {model_of(a)} runs {a}"
+            else:
+                msg = {"start": f"starting the update on {a}", "loader": "switching to update mode",
+                       "reboot": "restarting"}[k]
             print(msg, file=self.out, flush=True)
 
     def put(self, s):
@@ -845,6 +908,12 @@ def select_identity(devs, prefix):
     return mine
 
 
+def is_midi_error(e):
+    # MIDI backend exceptions vary by platform. Leave programming errors visible.
+    return (isinstance(e, (OSError, RuntimeError, SystemError, ImportError)) or
+            type(e).__module__.split('.')[0] in ('rtmidi', '_rtmidi', 'mido'))
+
+
 def run(a, backend, out, ask):
     up = Updater(backend, a.port)
     if a.identity is not None:
@@ -855,21 +924,32 @@ def run(a, backend, out, ask):
             raise not_found(up)
         for dev in devs:
             dev.link.close()
-            mode = "update loader (update not finished)" if dev.id.loader else "running"
+            mode = ("possible MIDI MODE" if dev.id.text in MBOOT_NAMES else
+                    "update loader (update not finished)" if dev.id.loader else "running")
             print(f"{dev.id.text}  [{mode}]  port: {dev.name}", file=out)
         return 0
     product, loader_identity, image = load_package(a.package, a.force)
     print(f"package: {product}  ({a.package})", file=out)
     dev = up.pick(product)
-    print(f"device:  {dev.id.text}  ({dev.name})" + ("  in update mode: the write will be finished" if dev.id.loader else ""),
+    print(f"device:  {dev.id.text}  ({dev.name})" + ("  in update mode" if dev.id.loader else ""),
           file=out)
-    if not a.yes and not ask("Install? Do not unplug the FM-1 while writing. [y/N] "):
+    try:
+        confirmed = a.yes or ask(f"Install? Do not unplug the {model_of(product)} while writing. [y/N] ")
+    except BaseException:
+        dev.link.close()
+        raise
+    if not confirmed:
         dev.link.close()
         print("cancelled", file=out)
         return 1
     prog = Progress(out)
     try:
         up.install(dev, image, product, loader_identity, prog)
+    except Exception as e:
+        if up.written_at is not None and is_midi_error(e):
+            raise InstallError("unverified", f"written but not verified. MIDI error: {e}. "
+                                             "Check the instrument with --info.") from e
+        raise
     finally:
         prog.end()
     return 0
@@ -915,8 +995,15 @@ def main(argv=None, backend=None, out=sys.stdout, ask=ask_tty):
         print(f"error: {e}", file=sys.stderr)
         return EXIT.get(e.code, 1)
     except KeyboardInterrupt:
-        print("\ninterrupted: if the FM-1 is in update mode, run the install again to finish", file=sys.stderr)
+        print("\ninterrupted. Keep the instrument powered. If it is in update mode, run the install again to finish.",
+              file=sys.stderr)
         return 130
+    except Exception as e:
+        if not is_midi_error(e):
+            raise
+        print(f"error: MIDI error: {e}. Keep the instrument powered. If it is in update mode, "
+              "run the install again to finish.", file=sys.stderr)
+        return EXIT["lost"]
 
 
 if __name__ == "__main__":

@@ -22,7 +22,6 @@ int main(void)
             for (uint32_t p = 0u; p < BR_SYNTH_PARTS; ++p) {
                 memset(&expected, 0, sizeof expected); memset(&got, 0, sizeof got);
                 br_bank_state(&br_bank[defaults[p]], &expected);
-#if BR_PRODUCT_FM1
                 if (p == 0u) {
                     /* Analog VCF shares the original slot's envelopes. */
                     expected.preset = BR_FIRST_PLAITS;
@@ -33,11 +32,9 @@ int main(void)
                     expected.delay = 9u;
                     expected.reverb = 24u;
                 }
-#endif
                 br_bank_take(&got, &br_part[p].sound, &br_part[p].mod);
                 assert(!memcmp(&expected, &got, sizeof got));
             }
-#if BR_PRODUCT_FM1
             assert(br_part[0].fx.delay_engine == BR_DELAY_TAPE && br_part[0].fx.delay_time == 68u);
             assert(br_part[0].fx.delay_feedback == 55u && br_part_pending[0].delay_tone == 87u);
             assert(br_part[0].fx.mod_rate == 29u && br_part[0].fx.mod_depth == 34u);
@@ -45,10 +42,6 @@ int main(void)
             assert(br_master.reverb_engine == BR_REVERB_SPACE && br_master.reverb_size == 31u);
             assert(br_master.reverb_decay == 4u && br_master.reverb_manual == 32u);
             assert(br_master.reverb_extra[BR_REVERB_X_PREDELAY] == 1u);
-#else
-            assert(br_master.fx.filter == 64u && br_master.reverb_engine == BR_REVERB_ROOM);
-            assert(br_part[0].fx.delay_engine == BR_DELAY_DIGITAL && !br_master.reverb_manual);
-#endif
             br_kit_bank_take(&kit, &br_part[BR_DRUM_PART].sound);
             assert(kit.preset == BR_KIT_PLAITS && kit.timbre == 76u && kit.color == 82u &&
                    kit.harmonics == 84u && kit.decay == 64u && kit.snap == 92u && kit.tune == 0);

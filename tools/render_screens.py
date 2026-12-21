@@ -97,6 +97,16 @@ SCREENS = {
     'p0-glo-0-db-low': [('btn', 'glo'), ('enc', 'knob2', -127), ('enc', 'knob2', 20)],
     'p0-glo-0-db-inf': [('btn', 'glo'), ('enc', 'knob4', -127)],
     'dk-kit-level-db': [('enc', 'algorithm', 3), ('btn', 'edit'), ('enc', 'knob2', -30)],
+    # KIT SHAPE, EDIT's second screen: neutral; then lane 2 open with its sound, pitch, decay and tone changed
+    # and lanes 1 and 4 shaped.
+    'dk-shape': [('enc', 'algorithm', 3), ('btn', 'edit'), ('btn', 'edit')],
+    'dk-shape-set': [('enc', 'algorithm', 3), ('btn', 'edit'), ('btn', 'edit'), ('enc', 'knob2', -5), ('enc', 'knob3', 2),
+                     ('enc', 'select', 3), ('enc', 'knob1', 3), ('enc', 'knob2', 12), ('enc', 'knob4', -3),
+                     ('enc', 'select', -2), ('enc', 'knob1', 1), ('enc', 'knob2', 3), ('enc', 'knob3', -4), ('enc', 'knob4', 5)],
+    # A step with its own sound: hold the second snare step and turn PRESETS; the grid marks it with pips.
+    'dk-seq-step-sound': [('enc', 'algorithm', 3), ('btn', 'seq'), ('enc', 'select', 1)] +
+                         [x for k in (0, 7, 14) for x in (('keys', 1 << k), ('keys', 0))] + [('keys', 1 << 7), ('enc', 'presets', 2)],
+    'dk-retrig-sound': [('enc', 'algorithm', 3), ('btn', 'seq'), ('keys', 1), ('keys', 0), ('btn', 'arp'), ('keys', 1), ('enc', 'knob1', 3), ('enc', 'knob3', 1)],
     'p0-glo-0-levels': [('btn', 'glo'), ('enc', 'knob2', -30), ('enc', 'knob3', -60), ('keys', 1 << 7)],
     'p0-fx-0-levels': [('btn', 'fx'), ('enc', 'knob1', 40), ('enc', 'knob2', 90), ('enc', 'knob3', 127), ('enc', 'knob4', 15)],
     'p0-env-shape': [('btn', 'env'), ('enc', 'knob1', 30), ('enc', 'knob2', -40), ('enc', 'knob3', -70), ('enc', 'knob4', 25)],

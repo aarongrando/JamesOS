@@ -255,6 +255,15 @@ static void controller_faults(void)
     puts("retained command, missed scanner, no progress, suspend/resume and damaged data passed");
 }
 
+static void replay_step(sl_window v)
+{
+    if (w.result == SL_PLAN) sl_plan(&w);
+    else if (port.observe) {
+        nor_poll_at(&f, v.edge, 3900, 0);
+        sl_poll(&w);
+    } else sl_step(&w, v);
+}
+
 /* Clone each incoming step. Every individual callback can fail before or
  * after the modeled effect, including the last read and releasing the lease. */
 static void faults_by_call(void)
@@ -266,8 +275,7 @@ static void faults_by_call(void)
         sl_window v = edge();
         snapshot = f;
         checkpoint = w;
-        if (w.result == SL_PLAN) sl_plan(&w);
-        else sl_step(&w, v);
+        replay_step(v);
         after = f;
         completed = w;
         assert(!sl_restart_allowed(&checkpoint));
@@ -280,8 +288,7 @@ static void faults_by_call(void)
                 w = checkpoint;
                 f.fail_at = i;
                 f.fail_after = side;
-                if (w.result == SL_PLAN) sl_plan(&w);
-                else sl_step(&w, v);
+                replay_step(v);
                 assert(f.failures == 1 && w.result == SL_HELD && f.calls == i);
                 contained();
                 assert(!memcmp(f.data, snapshot.data, N) || !memcmp(f.data, after.data, N));
@@ -312,8 +319,7 @@ static void interrupted_media(void)
         assert(begin() == SL_PENDING);
         unsigned issued = 0;
         while (w.result == SL_PENDING || w.result == SL_PLAN) {
-            if (w.result == SL_PLAN) sl_plan(&w);
-            else sl_step(&w, edge());
+            replay_step(edge());
             if (f.starts == issued) continue;
             ++issued;
             assert(f.starts == issued && w.paused && !sl_restart_allowed(&w));
@@ -363,6 +369,107 @@ static void corrupt_each_read(void)
     printf("%u corrupted read grants rejected without a false acknowledgement\n", READS);
 }
 
+static void deadline_cases(void)
+{
+    unsigned trials = 0;
+    /* Independent signed arithmetic around every modeled poll phase,
+     * including exact ties and both sides of a wrapping Timer4 origin. */
+    for (unsigned origin = 0; origin < 2; ++origin)
+    for (unsigned phase = 0; phase < 5; ++phase)
+    for (unsigned age = 0; age < 600; age += 29)
+    for (unsigned cost = 47; cost <= 355; cost += 7)
+    for (int tie = -1; tie <= 1; ++tie) {
+        uint32_t base_tick = origin ? UINT32_MAX - 125000u : 134u;
+        int space = (500 - 100 * (int)phase - 10) * 24 - (int)age * 4;
+        int need = ((int)cost + 55 + 35) * 24;
+        int elapsed = space - need + tie;
+        fm1_save_window gate = {0};
+        fm1_save_sample s = {.edge=base_tick, .sequence=9, .current_sequence=9,
+            .poll=base_tick+4000u*24, .phase=(uint8_t)phase, .timer_age=(uint16_t)age};
+        s.now = s.poll + (uint32_t)elapsed;
+        int accepted = cost + 55 < 400 && elapsed > 0 && tie < 0;
+        assert((fm1_save_offer(&gate,&s,cost)==SW_OFFER)==accepted);
+        ++trials;
+    }
+    for (unsigned tie = 0; tie < 3; ++tie) {
+        fm1_save_window gate = {0};
+        fm1_save_sample s = {.edge=UINT32_MAX-550u, .sequence=1, .current_sequence=1};
+        s.now = s.edge + (5400u - 290u - 90u) * 24u - 1u + tie;
+        s.poll = s.now - 24u;
+        assert((fm1_save_offer(&gate,&s,290)==SW_OFFER)==(tie==0));
+    }
+    printf("%u phase/age/rollover comparisons and three audio boundary checks passed\n",trials);
+}
+
+static void scheduled_faults(void)
+{
+    assert(port.observe);
+    setup(2,2,700);
+    assert(begin()==SL_PENDING);
+    nor_poll_at(&f, 700, 3900, 4);
+    assert(sl_poll(&w)==SL_PENDING && !f.grants);
+    nor_poll_at(&f, 700, 4000, 0);
+    assert(sl_poll(&w)==SL_PENDING && f.grants==1);
+    nor_poll_at(&f, 700, 4500, 0);
+    assert(sl_poll(&w)==SL_PENDING && f.grants==1);
+    ++f.seq;
+    nor_poll_at(&f, 700 + bounds.period, 3900, 0);
+    f.timing.current_sequence--;
+    assert(sl_poll(&w)==SL_PENDING && f.grants==1);
+    assert(sl_cancel(&w));
+
+    for (int started=0; started<2; ++started) {
+        setup(2,2,700);
+        assert(begin()==SL_PENDING);
+        if (started) {
+            while (!w.paused) {
+                assert(w.result==SL_PENDING || w.result==SL_PLAN);
+                replay_step(edge());
+            }
+        }
+        unsigned prior = f.grants;
+        for (unsigned j=0; j<=SW_MAX_SKIPS; ++j) {
+            sl_window v=edge();
+            nor_poll_at(&f,v.edge,3900,0);
+            f.timing.blocked=1;
+            sl_poll(&w);
+            if (j<SW_MAX_SKIPS) assert(w.result==SL_PENDING);
+        }
+        assert(f.grants==prior && w.gate.stage==SW_DEFER && !memcmp(f.data,original,N));
+        if (started) {
+            contained();
+            assert(w.paused && f.held && !f.resume_count);
+        } else assert(w.result==SL_CANCELLED && !f.held && sl_restart_allowed(&w));
+    }
+
+    for (unsigned fault=0; fault<7; ++fault) {
+        setup(2,2,700);
+        assert(begin()==SL_PENDING);
+        nor_poll_at(&f,123,3900,0);
+        switch (fault) {
+        case 0: f.park_delay=12; break; /* 6 + 12 ties the park deadline */
+        case 1: f.resume_delay=7; break;
+        case 2: f.bad_witness=1; break;
+        case 3: f.poll_lost=1; break;
+        case 4: f.stall_clock=f.now; break;
+        case 5: f.overrun=1; break;
+        case 6: f.enter_delay=86; break;
+        }
+        sl_poll(&w);
+        if (fault==5) {
+            while (w.result==SL_PENDING || w.result==SL_PLAN) replay_step(edge());
+            assert(f.starts==1 && f.raw && f.parked && !f.pause_count);
+        }
+        contained();
+        if (fault==0 || fault==4) assert(!f.raw && f.parked && !f.reads);
+        if (fault==2 || fault==3) assert(f.raw && f.parked);
+        if (fault==3) assert(!f.reads);
+        if (fault==6) assert(f.raw && f.parked && !f.reads && !f.starts);
+        assert(!memcmp(f.data,original,N) && sl_poll(&w)==SL_DENIED);
+    }
+    puts("deadline gate: same-half retries, starvation, late worker, missing witness, clock and expiry passed");
+}
+
 int main(void)
 {
     success_cases();
@@ -371,6 +478,11 @@ int main(void)
     faults_by_call();
     interrupted_media();
     corrupt_each_read();
+    port.observe = nor_observe;
+    deadline_cases();
+    scheduled_faults();
+    faults_by_call();
+    interrupted_media();
     printf("host state %zu bytes, no device adapter\n", sizeof(sl_writer));
     return 0;
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare real four-way kit finalizer jobs with the single-key path off/on.
+"""Compare four-way kit finalizers, wide/compact scratch and one/two FX workers.
 
 Only the fusion-only build (BR_AUDIO_FUSION_ONLY_BUILD=1, what both products are) is run. With the
 switch off, br_audio_source_graph_layout is compiled to refuse every graph, so a joined partial
@@ -46,14 +46,17 @@ def main():
                         '-o', str(planner)], cwd=ROOT, stdout=log,
                        stderr=subprocess.STDOUT, check=True)
         linker = '-Wl,-dead_strip' if platform.system() == 'Darwin' else '-Wl,--gc-sections'
+        # Isolate the finalizer change from the storage change.
+        variants = ((0, 0), (1, 0), (1, 1))
         for fusion_only in (1,):
             config = [f'-DBR_AUDIO_FUSION_ONLY_BUILD={fusion_only}']
-            for value in (0, 1):
+            for value, compact in variants:
                 subprocess.run(['c++', '-x', 'c', *FLAGS, *INCLUDES, *config,
                                 f'-DBR_AUDIO_KIT_FINALIZE_SINGLE_KEY={value}',
+                                f'-DBR_AUDIO_COMPACT_SCRATCH={compact}',
                                 'tests/test_partial_frame_reconstruction.c', '-x', 'none',
                                 str(planner), *map(str, objects), linker,
-                                '-o', str(out / f'test_{fusion_only}_{value}')], cwd=ROOT,
+                                '-o', str(out / f'test_{fusion_only}_{value}_{compact}')], cwd=ROOT,
                                stdout=log, stderr=subprocess.STDOUT, check=True)
     for fusion_only in (1,):
         for kit in (76,):
@@ -62,16 +65,21 @@ def main():
                     for poison in (0, 1):
                         case = [str(kit), str(lane), str(pattern), str(poison)]
                         outputs = []
-                        for value in (0, 1):
-                            result = subprocess.run([str(out / f'test_{fusion_only}_{value}'), *case],
+                        for value, compact in variants:
+                            result = subprocess.run([str(out / f'test_{fusion_only}_{value}_{compact}'), *case],
                                                     cwd=ROOT, capture_output=True)
                             if result.returncode:
-                                raise SystemExit(f'fusion={fusion_only}, candidate={value}, case={case} failed:\n'
+                                raise SystemExit(f'fusion={fusion_only}, candidate={value}, compact={compact}, case={case} failed:\n'
                                                  + result.stderr.decode(errors='replace'))
                             outputs.append(result.stdout)
-                        if outputs[0] != outputs[1]:
+                        if any(o != outputs[0] for o in outputs[1:]):
                             raise SystemExit(f'single-key differential mismatch: fusion={fusion_only} case={case}')
                     print(f'PASS fusion={fusion_only} kit={kit} lane={lane} pattern={pattern}, clean and poisoned')
+    reference = subprocess.check_output([str(out / 'test_1_1_0'), 'serial'])
+    for mode in ('serial', 'parallel'):
+        if subprocess.check_output([str(out / 'test_1_1_1'), mode]) != reference:
+            raise SystemExit(f'FX scratch mismatch in {mode} mode')
+    print('PASS wide serial vs compact serial and parallel FX with rotating worker roles')
     print('single-key finalizer: PCM/key reference and baseline/candidate frames match')
 
 

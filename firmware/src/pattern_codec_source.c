@@ -4,7 +4,12 @@
 #include <string.h>
 
 #define CACHESIZE 2048u
-#define SOURCE_BLOCK 128u
+/* Each partial read of an active pattern runs its entire inner encoder.
+ * Refill a quarter of the ring at once. Leave space for the 1 KiB match
+ * window and lookahead, including a retry probing the next token. */
+#define SOURCE_BLOCK 512u
+_Static_assert(CACHESIZE % SOURCE_BLOCK == 0 && CACHESIZE >= SOURCE_BLOCK + 1024u + 64u,
+               "source ring must retain the match window across refills");
 typedef struct {
     fm1_codec_bytes bytes;
     fm1_codec_source_read read;

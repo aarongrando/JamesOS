@@ -12,11 +12,12 @@
 #include <stdio.h>
 #include <string.h>
 
-static uint8_t vel[27];
-static uint32_t W[16], held_keys;
-static uint32_t K(uint32_t note) { return 1u << (note - 53u - 12u * (uint32_t)br_ui.octave); }
-static void keys_down(uint32_t mask) { held_keys |= mask; br_smk_kb_seq(held_keys, mask, vel); }
-static void keys_up(uint32_t mask) { held_keys &= ~mask; br_smk_kb_seq(held_keys, 0u, vel); }
+static uint8_t vel[37];
+static uint32_t W[16];
+static br_kb_mask_t held_keys;
+static br_kb_mask_t K(uint32_t note) { return (br_kb_mask_t)1u << (note - 48u - 12u * (uint32_t)br_ui.octave); }
+static void keys_down(br_kb_mask_t mask) { held_keys |= mask; br_smk_kb_seq(held_keys, mask, vel); }
+static void keys_up(br_kb_mask_t mask) { held_keys &= ~mask; br_smk_kb_seq(held_keys, 0u, vel); }
 static void pad_down(uint32_t i) { br_step_press_begin(W[i], 1, 0u); }
 static void pad_up(void) { br_step_press_update(0u); }
 static void tap(uint32_t i) { pad_down(i); pad_up(); }
@@ -60,7 +61,7 @@ int main(void)
     assert(br_seq_grid_page());
 
     /* 1. Hold a chord, tap pads: each takes it at the hardest key's velocity, when the pad goes down. */
-    vel[60 - 53] = 70; vel[64 - 53] = 110; vel[67 - 53] = 90;
+    vel[60 - 48] = 70; vel[64 - 48] = 110; vel[67 - 48] = 90;
     keys_down(K(60)); keys_down(K(64) | K(67));
     pad_down(2);
     assert(is(st(2), cmaj, 3) && velo(st(2)) == 110u);           /* on press, before the release */
@@ -77,7 +78,7 @@ int main(void)
     /* 2. Keys up: the last chord is what new steps get; a tap on a step removes it; one key makes a single. */
     tap(9); assert(is(st(9), cmaj, 3) && velo(st(9)) == 110u);
     tap(9); assert(!on(9));
-    vel[62 - 53] = 64;
+    vel[62 - 48] = 64;
     keys_down(K(62)); keys_up(K(62));
     tap(10); assert(is(st(10), d1, 1) && velo(st(10)) == 64u && br_ui.seq_default[0][0].note == 62u);
     printf("last chord / note played is the default for new steps; a tap removes a step ok\n");
@@ -104,7 +105,7 @@ int main(void)
     expect_msg("4 NOTES MAX");
     keys_up(K(53) | K(57) | K(60) | K(64) | K(67));
     tap(13); { static const uint8_t f4[4] = {53, 57, 60, 64}; assert(is(st(13), f4, 4)); }
-    keys_down(K(53)); br_ui.octave = 1; br_smk_kb_seq(held_keys | (1u << 26), 1u << 26, vel);
+    keys_down(K(53)); br_ui.octave = 1; br_smk_kb_seq(held_keys | (1u << 31), 1u << 31, vel);
     expect_msg("CHORD TOO WIDE");
     br_ui.octave = 0; held_keys = 0u; br_smk_kb_seq(0u, 0u, vel);
     printf("fifth note and too-wide chords refused ok\n");

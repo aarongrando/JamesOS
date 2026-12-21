@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #ifndef BRAIDS_INSTRUMENT_H
 #define BRAIDS_INSTRUMENT_H
+#include <stddef.h>
+#include <string.h>
 #include <stdint.h>
 #include "br_shared_inline.h"
 #include "instrument_failure_job_profile.h"
@@ -136,11 +138,14 @@ BR_SHARED_INLINE int br_preset_allowed_on_part(uint32_t part, uint32_t preset)
     (part == BR_DRUM_PART ? br_is_kit(preset) : (BR_ENABLE_PLAITS && br_is_plaits(preset))); }
 static inline uint32_t br_default_part_preset(uint32_t part)
 { return part == BR_DRUM_PART ? BR_KIT_PLAITS : BR_FIRST_PLAITS; }
-/* Existing voice IDs 0..7 and their lane assignments remain stable. */
+/* Existing voice IDs 0..11 and their lane assignments remain stable. Each lane has four sounds: IDs
+ * lane * 2 and lane * 2 + 1, then 8 + lane, then 12 + lane. */
 enum { BR_DRUM_KCK1, BR_DRUM_KCK2, BR_DRUM_SNAR, BR_DRUM_CLAP,
        BR_DRUM_OPEN, BR_DRUM_CLOS, BR_DRUM_CYMB, BR_DRUM_PERC,
        BR_DRUM_KCK3, BR_DRUM_RIM, BR_DRUM_PEDL, BR_DRUM_TOM,
+       BR_DRUM_KCK4, BR_DRUM_BRSH, BR_DRUM_SHKR, BR_DRUM_BELL,
        BR_DRUM_VOICE_COUNT };
+#define BR_DRUM_LANE_CHOICES 4u
 static inline uint32_t br_drum_lane_choice(uint32_t choices, uint32_t lane)
 { return lane < BR_DRUM_LANES ? (choices >> (lane * 2u)) & 3u : 0u; }
 static inline uint32_t br_drum_set_lane_choice(uint32_t choices, uint32_t lane, uint32_t choice)
@@ -148,20 +153,46 @@ static inline uint32_t br_drum_set_lane_choice(uint32_t choices, uint32_t lane, 
     uint32_t shift;
     if (lane >= BR_DRUM_LANES) return choices & BR_DRUM_CHOICE_MASK;
     shift = lane * 2u;
-    choice %= 3u;
+    choice &= 3u;
     return ((choices & ~(3u << shift)) | (choice << shift)) & BR_DRUM_CHOICE_MASK;
 }
+/* The sound a lane plays for one of its four choices. */
+static inline uint32_t br_drum_lane_voice(uint32_t lane, uint32_t choice)
+{ return choice < 2u ? lane * 2u + choice : BR_DRUM_KCK3 + (choice - 2u) * BR_DRUM_LANES + lane; }
 static inline uint32_t br_drum_voice_id(uint32_t choices, uint32_t lane)
 {
-    uint32_t choice;
     if (lane >= BR_DRUM_LANES) return BR_DRUM_KCK1;
-    choice = br_drum_lane_choice(choices, lane);
-    if (choice == 2u) return BR_DRUM_KCK3 + lane;
-    if (choice > 2u) choice = 0u; /* reserved two-bit value */
-    return lane * 2u + choice;
+    return br_drum_lane_voice(lane, br_drum_lane_choice(choices, lane));
 }
 static inline uint32_t br_drum_voice_lane(uint32_t voice_id)
-{ return voice_id < 8u ? voice_id / 2u : (voice_id < BR_DRUM_VOICE_COUNT ? voice_id - 8u : 0u); }
+{ return voice_id < 8u ? voice_id / 2u : (voice_id < BR_DRUM_VOICE_COUNT ? voice_id & 3u : 0u); }
+/* Which of its lane's four choices a sound is. */
+static inline uint32_t br_drum_voice_choice(uint32_t voice_id)
+{ return voice_id < 8u ? voice_id & 1u : 2u + ((voice_id - 8u) >> 2u); }
+
+/* A step's own sound: bits 6-7 of its retrig byte. 0 plays the lane's sound; 1..3 pick the lane's other
+ * three sounds in order. */
+#define BR_STEP_SOUND_MASK 0xc0u
+static inline uint32_t br_drum_step_choice(uint32_t lane_choice, uint32_t retrig)
+{
+    uint32_t code = (retrig >> 6u) & 3u;
+    return !code ? lane_choice : code - 1u < lane_choice ? code - 1u : code;
+}
+static inline uint32_t br_drum_step_code(uint32_t lane_choice, uint32_t choice)
+{ return choice == lane_choice ? 0u : choice < lane_choice ? choice + 1u : choice; }
+
+/* Per-lane shaping, on top of the kit's own knobs. Each of the three words holds one signed byte per
+ * lane (lane 0 in the low byte): PITCH in semitones, DECAY and TONE in steps. Zero leaves the lane
+ * exactly where the kit's knobs put it. */
+#define BR_DRUM_LANE_TUNE_MAX 24
+#define BR_DRUM_LANE_STEP_MAX 5
+static inline int32_t br_drum_lane_shape(uint32_t word, uint32_t lane)
+{ return (int8_t)(word >> ((lane & 3u) * 8u)); }
+static inline uint32_t br_drum_set_lane_shape(uint32_t word, uint32_t lane, int32_t value)
+{
+    uint32_t shift = (lane & 3u) * 8u;
+    return (word & ~(0xffu << shift)) | (((uint32_t)value & 0xffu) << shift);
+}
 
 typedef struct {
     uint32_t preset, timbre, color;
@@ -181,7 +212,13 @@ typedef struct {
     uint32_t drum_key_lane; /* audio-block snapshot, 0..3, derived from compressor source */
     uint32_t voice_mode; /* 0: inherit older project's global setting, 1: mono, 2: poly */
     uint32_t harmonics_mod; /* 0: legacy unity; 1..128: attenuverter value + 1 */
-    uint32_t portamento, glide_mode, amp_mode, lpg_gate; /* per synth track; kit ignores these */
+    /* Per synth track: portamento, glide_mode, amp_mode, lpg_gate. The kit never glides and its amp_mode
+     * stays 0, so it keeps its per-lane shaping (br_drum_lane_shape()) in the three words that leaves
+     * unread; zero is neutral for both uses. */
+    union { uint32_t portamento, drum_lane_tune; };
+    union { uint32_t glide_mode, drum_lane_decay; };
+    uint32_t amp_mode;
+    union { uint32_t lpg_gate, drum_lane_tone; };
 } br_sound_t;
 
 /* Finite legacy gate values retain the existing note-length response.
@@ -278,18 +315,43 @@ static inline void br_arp_part_defaults(br_part_t *p)
 #ifndef BR_CHORD_VOICE_COST
 #define BR_CHORD_VOICE_COST 8000u            /* block time per voice with both cores busy (SMK-37 3225) */
 #endif
+/* Opt-in only. When no whole allowance remains, bits 6 and 7 carry
+ * warm engine allowances in the same atomic reading. */
+#ifndef BR_CHORD_WARM_SPARE
+#define BR_CHORD_WARM_SPARE 0
+#endif
+#if BR_CHORD_WARM_SPARE
+#define BR_CHORD_SPARE_CHIP 128u
+#define BR_CHORD_SPARE_FOLDER 64u
+#define BR_CHORD_WHOLE_MASK 63u
+#else
+#define BR_CHORD_WHOLE_MASK 255u
+#endif
 /* The room word the foreground writes (br_chord_voice_room), read by the audio side once a block:
- *   bits 0-7   the room: how many new chord voices the load reading allows;
+ *   bits 0-7   whole slots allowed by the reading, plus the optional hint above;
  *   bits 8-15  the count of blocks that overran since boot (its low byte; 0x61 does not clear it): when it
  *              moves, a chord voice is faded out, the unit's way out;
- *   bits 16-31 a stamp that differs for each reading (0: none, as on the host, where every block counts
+ *   bits 16-31 a millisecond stamp that wraps every 32.768 seconds (0: none, as on the host, where every block counts
  *              as a new reading). A voice that has started is taken as in the reading only once a new
  *              reading has come, so a reading that stops arriving lets no more voices in. */
 #define BR_CHORD_ROOM(count, overruns, stamp) \
     (((uint32_t)(count) & 255u) | (((uint32_t)(overruns) & 255u) << 8) | (((uint32_t)(stamp) & 0xffffu) << 16))
-/* 1: the n-th extra note of a chord starts n blocks after its step, cold or warm (the measured behaviour).
- * 0: only cold starts wait; a warm voice starts in its step's block, with the step note. To be measured on
- * the unit before it becomes the default (the tracks' own warm stagger showed no gain there). */
+static inline uint32_t br_chord_room_reading(uint32_t *peak, uint32_t last, uint32_t average,
+                                             uint32_t overruns_boot, uint32_t ms)
+{
+    if (last > *peak) *peak = last;
+    else *peak -= (*peak - last) >> 7;
+    uint32_t load = *peak > average ? *peak : average;
+    uint32_t room = load < BR_CHORD_VOICE_LOAD_MAX ? (BR_CHORD_VOICE_LOAD_MAX - load) / BR_CHORD_VOICE_COST : 0u;
+    uint32_t word = BR_CHORD_ROOM(room > 7u ? 7u : room, overruns_boot, ms | 0x8000u);
+#if BR_CHORD_WARM_SPARE && BR_CHORD_VOICE_COST == 8000u && BR_CHORD_VOICE_LOAD_MAX == 100000u
+    if (!room && last && average) {
+        if (load <= BR_CHORD_VOICE_LOAD_MAX - 6000u) word |= BR_CHORD_SPARE_CHIP;
+        if (load <= BR_CHORD_VOICE_LOAD_MAX - 7500u) word |= BR_CHORD_SPARE_FOLDER;
+    }
+#endif
+    return word;
+}
 #define BR_CHORD_DIAG_WORDS 13u
 
 /* Per-trigger metadata is separate from the packed step word so a kit step
@@ -322,7 +384,29 @@ extern volatile uint8_t br_seq_synth_velocity[BR_SYNTH_PARTS][BR_STEPS];
 extern volatile uint16_t br_seq_kit_length[BR_STEPS][BR_DRUM_LANES];
 extern volatile uint8_t br_seq_kit_condition[BR_STEPS][BR_DRUM_LANES];
 extern volatile uint8_t br_seq_kit_velocity[BR_STEPS][BR_DRUM_LANES];
+/* The pattern's parameter locks. (These 256 bytes were the retired per-step drum voice; they travel with
+ * the pattern everywhere it goes: snapshots, the pattern bank, project files.) 63 entries of one
+ * little-endian word: bits 0-5 step, 6-7 track, 8-10 slot, 16-31 the value; 0xffffffff is a free entry
+ * (and what a new pattern holds). The 64th word is BR_PLOCK_MAGIC when the block holds locks; anything
+ * else (a new pattern, an old pattern's voice numbers) means none.
+ * Slots are HOME's two pages, knob by knob: TIMBRE, HARMONICS, MORPH, OSC MIX (the kit: GATE), FILTER,
+ * RESONANCE, ENV DEPTH, KEY TRACK. A lock sets the track's parameter when its step comes round, whether
+ * or not the step plays a note, and the parameter stays there until another lock or a knob moves it. */
 extern volatile uint8_t br_seq_kit_note[BR_STEPS][BR_DRUM_LANES];
+#define BR_PLOCK_SLOTS 8u
+#define BR_PLOCK_MAX 63u
+#define BR_PLOCK_MAGIC 0x4b434f4cu
+#define BR_PLOCK_KEY(part, step) ((step) | (part) << 6u)
+#define BR_PLOCK_LIVE ((uint32_t *)(void *)br_seq_kit_note)
+extern volatile uint32_t br_plock_fired;   /* counts the steps whose locks playback has applied */
+/* (instrument_audio.c) The parameter of `slot` in a track's sound. */
+volatile uint32_t *br_plock_field(volatile br_sound_t *s, uint32_t part, uint32_t slot);
+/* The slots locked at `key`, as a mask; with a sound, sets them in it. */
+uint32_t br_plock_apply(const uint32_t *t, uint32_t key, volatile br_sound_t *s);
+/* Lock `slot` at `key` to `value` (its low 16 bits). 0 when all 63 entries are taken. */
+uint32_t br_plock_put(uint32_t *t, uint32_t key, uint32_t slot, uint32_t value);
+/* Remove the locks whose key matches under `mask`: 0xff one step of one track, 0xc0 a whole track. */
+void br_plock_clear(uint32_t *t, uint32_t key, uint32_t mask);
 extern volatile uint8_t br_seq_kit_pitch[BR_STEPS][BR_DRUM_LANES];
 /* Retrigger byte: low three bits extra hits, next three bits note spacing. */
 #define BR_RETRIG_COUNT_MAX 7u
@@ -552,7 +636,6 @@ static inline void br_step_trigger_clear(uint32_t part, uint32_t step, uint32_t 
         br_seq_kit_retrig[step][lane] = 0u;
         br_seq_kit_pitch[step][lane] = 255u;
         br_seq_kit_micro[step][lane] = 0;
-        br_seq_kit_note[step][lane] = 255u;
         br_seq_kit_velocity[step][lane] = 100u;
         br_step_length_set(part, step, lane, 0u);
         br_step_condition_set(part, step, lane, BR_STEP_COND_ALWAYS);
@@ -952,15 +1035,38 @@ typedef struct {
     uint32_t frames, valid;
 } br_pipeline_frame_t;
 
-/* Audio-only selected-lane taps, one bounded block per track. Tonal
- * sidechains use their track bus; only the selected kit lane enters its key. */
-#ifdef BR_SPLIT_AUDIO
-extern int32_t br_comp_key[BR_PARTS][BR_BLOCK];
-#elif defined(__ELF__) && !defined(DINGHY_HOST) && !defined(DINGHY_WEB)
-static int32_t br_comp_key[BR_PARTS][BR_BLOCK] __attribute__((section(".pool")));
-#else
-static int32_t br_comp_key[BR_PARTS][BR_BLOCK];
+/* In a single in-flight block the frozen detector selects at most one kit
+ * lane. Synth detectors read their bus. Keep separate source and post-gain
+ * rows so that only the kit finalizer can publish the finished detector.
+ * The experimental overlapping pipeline retains its per-part keys. */
+#ifndef BR_AUDIO_COMPACT_SCRATCH
+#define BR_AUDIO_COMPACT_SCRATCH BR_AUDIO_FUSION_ONLY_BUILD
 #endif
+#if BR_AUDIO_COMPACT_SCRATCH && !BR_AUDIO_FUSION_ONLY_BUILD
+#error "compact audio scratch requires a single in-flight block"
+#endif
+#if BR_AUDIO_COMPACT_SCRATCH
+#define BR_COMP_KEY_ROWS 1u
+/* The four-way source already has one unsaturated row per lane. */
+#define BR_KIT_KEY_ROWS (BR_AUDIO_FUSION_FOUR_WAY_KIT ? 0u : 1u)
+#define BR_FX_SCRATCH_ROWS 2u
+#else
+#define BR_COMP_KEY_ROWS BR_PARTS
+#define BR_KIT_KEY_ROWS BR_AUDIO_KIT_JOB_LANES
+#define BR_FX_SCRATCH_ROWS BR_PARTS
+#endif
+#ifdef BR_SPLIT_AUDIO
+extern int32_t br_comp_key[BR_COMP_KEY_ROWS][BR_BLOCK];
+#elif defined(__ELF__) && !defined(DINGHY_HOST) && !defined(DINGHY_WEB)
+static int32_t br_comp_key[BR_COMP_KEY_ROWS][BR_BLOCK] __attribute__((section(".pool")));
+#else
+static int32_t br_comp_key[BR_COMP_KEY_ROWS][BR_BLOCK];
+#endif
+
+static inline int32_t *br_comp_key_row(uint32_t part)
+{
+    return br_comp_key[BR_AUDIO_COMPACT_SCRATCH ? 0u : part];
+}
 
 /* Audio owner: original BRAIDS adapter and compact drum state live in its pool.
  * Main-loop note methods enqueue events; render is the sole DSP-state writer. */
@@ -1000,6 +1106,7 @@ extern volatile uint8_t br_poly_user_off;
 static volatile uint8_t br_poly_user_off;
 #endif
 uint32_t br_poly_live_ready(uint32_t part);
+uint32_t br_engine_midi_room(void);
 void br_engine_midi_transport(uint8_t status);
 uint32_t br_engine_metro_frames(void);      /* frames into the current beat (metronome_click.h) */
 uint32_t br_engine_quarter_frames(void);    /* frames per quarter note at the current tempo */
@@ -1085,6 +1192,7 @@ static void br_engine_note_on(uint32_t part, uint32_t note, uint32_t velocity);
 static void br_engine_note_off(uint32_t part, uint32_t note);
 static void br_engine_note_on_tagged(uint32_t part, uint32_t note, uint32_t velocity, uint32_t tag);
 static void br_engine_note_off_tagged(uint32_t part, uint32_t note, uint32_t tag);
+static uint32_t br_engine_midi_room(void);
 static void br_engine_midi_transport(uint8_t status);
 static uint32_t br_engine_metro_frames(void);
 static uint32_t br_engine_quarter_frames(void);

@@ -198,8 +198,32 @@ static void scenario(int mode, run_t *r, uint32_t seed, uint32_t segments)
     r->hits = br_master_ladder_block_hits; r->mono_hits = br_master_ladder_block_mono_hits; r->unstable_hits = br_master_ladder_block_unstable_hits;
 }
 
+static void check_tail_threshold(void)
+{
+    const uint32_t n = 33u, initial = FS / 4u + n;
+    for (uint32_t last = 0; last <= n; ++last) {
+        int32_t samples[66];
+        for (uint32_t i = 0; i < n; ++i) {
+            samples[2u * i] = -2;
+            samples[2u * i + 1u] = 2;
+        }
+        if (last) samples[2u * (last - 1u) + (last & 1u)] = last & 1u ? 3 : -3;
+        br_master_state.filter = 40u;
+        br_master_state.controls_stable = 1u;
+        br_master_state.filter_tail = initial;
+        for (uint32_t ch = 0; ch < 2; ++ch) {
+            br_filter_init(&br_master_state.ladder[ch]);
+            br_master_state.ladder[ch].mix = 32767;
+            br_master_state.ladder[ch].ladder_tick = 1u;
+        }
+        assert(br_master_ladder_block(samples, n));
+        assert(br_master_state.filter_tail == (last ? FS * 2u - (n - last) : initial - n));
+    }
+}
+
 int main(int argc, char **argv)
 {
+    check_tail_threshold();
     uint32_t segments = argc > 1 ? (uint32_t)atoi(argv[1]) : 120u;
     uint64_t frames = 0; uint32_t hits = 0, ranges_total = 0, mono = 0, unstable = 0;
     for (uint32_t seed = 1u; seed <= 3u; ++seed) {

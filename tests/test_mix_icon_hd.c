@@ -31,11 +31,43 @@ static uint32_t lit_at(int32_t x, int32_t y)
     return y >= 0 && y < 60 && cv_px[y * 60 + x] != swap16(C_BLACK);
 }
 
+/* Same RGB565 output when the graph uses the card's local coordinates.
+ * Exercise both clipped bands, the two filter columns and COMP MIX. */
+static void strip_origins(void)
+{
+    static uint16_t ref[60 * 32];
+    static const struct { uint32_t kind, variant; int32_t x, y; } icons[] = {
+        {BR_WIDGET_ENV_AMOUNT, 0, 120, BR_PARAM_ICON_Y},
+        {BR_WIDGET_KEYTRACK, 0, 180, BR_PARAM_ICON_Y},
+        {BR_WIDGET_MONITOR, 0, 180, BR_PARAM_ICON_Y},
+        {BR_WIDGET_MONITOR, 1, 180, BR_PARAM_ICON_Y},
+        {BR_WIDGET_MONITOR, 2, 180, BR_PARAM_ICON_Y},
+        {BR_WIDGET_MIX, BR_BLEND_OSC, 180, 46}
+    };
+    for (unsigned i=0; i<sizeof icons/sizeof icons[0]; ++i) {
+        int32_t x=icons[i].x, y=icons[i].y;
+        int depth=icons[i].kind==BR_WIDGET_ENV_AMOUNT;
+        for (int32_t band=0; band<2; ++band) for (uint32_t v=0; v<(depth?255u:128u); ++v) {
+            int32_t oy=-y-30*band;
+            uint32_t variant=depth?v<<8:icons[i].variant, q=depth?v/2u:v;
+            cv_begin(60, 32, C_BLACK); cv_ox=x; cv_oy=oy;
+            br_widget_draw(icons[i].kind, x, y, 60, q, variant, 0, 0);
+            memcpy(ref, cv_px, sizeof ref);
+            cv_begin(60, 32, C_BLACK); cv_ox=x; cv_oy=oy;
+            br_strip_widget(icons[i].kind, x, y, q, variant, 0);
+            HD_CHECK(cv_ox==x && cv_oy==oy && !memcmp(ref, cv_px, sizeof ref),
+                     "graph icon %u band %d value %u must retain pixels and canvas", i, band, v);
+        }
+    }
+    cv_ox=0; cv_oy=0;
+}
+
 int main(int argc, char **argv)
 {
     static uint16_t low[60 * 60];
     uint32_t env[4] = {0};
     if (argc > 1) hd_crop_dir = argv[1];
+    strip_origins();
     for (uint32_t n = 0; n < 2; n++) {
         int32_t x = n ? 16 : 0, y = n ? 16 : 0; uint32_t size = n ? 28 : 60;
         int32_t cy = ((y + (int32_t)size / 2) & ~1) + 1;

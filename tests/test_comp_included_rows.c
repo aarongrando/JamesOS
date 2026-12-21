@@ -44,7 +44,8 @@ int main(void) {
             br_fx_job_kit[p] = p == BR_DRUM_PART;
             for (unsigned i = 0; i < BR_BLOCK; ++i) {
                 bus[p][i] = (int32_t)(random32() % 140001u) - 70000;
-                br_comp_key[p][i] = (int32_t)(random32() % 140001u) - 70000;
+                int32_t key = (int32_t)(random32() % 140001u) - 70000;
+                if (br_fx_job_kit[p]) br_comp_key_row(p)[i] = key;
                 br_fx_track_stereo[p][i][0] = (int32_t)(random32() % 140001u) - 70000;
                 br_fx_track_stereo[p][i][1] = (int32_t)(random32() % 140001u) - 70000;
             }

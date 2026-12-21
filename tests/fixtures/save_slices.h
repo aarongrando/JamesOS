@@ -3,10 +3,12 @@
  * No chip register mappings or hardware qualifications are supplied. */
 #ifndef FM1_FIXTURE_SAVE_SLICES_H
 #define FM1_FIXTURE_SAVE_SLICES_H
-#if defined(FM1_DEVICE) || defined(FM1_PATTERN_DEVICE) || !defined(FM1_SAVE_SLICES_FIXTURE) || !FM1_SAVE_SLICES_FIXTURE
+#if defined(FM1_DEVICE) || defined(FM1_PATTERN_DEVICE) || defined(__pi32v2__) || defined(__PI32V2__) || \
+    !defined(FM1_SAVE_SLICES_FIXTURE) || !FM1_SAVE_SLICES_FIXTURE
 #error "save slices require an isolated host fixture"
 #endif
 #include "pattern_pair_stream.h"
+#include "pattern_save_window.h"
 
 /* Reference and compact layouts must use the same definition in both
  * translation units. The compact writer plans one pair per SL_PLAN. */
@@ -43,6 +45,9 @@ typedef struct {
     void *validator;
     uint8_t role[16];
     unsigned require_named; /* QuickSave needs the same existing named destination. */
+    /* Optional host port with microsecond bounds and an independent 24 MHz
+     * timing sample. Once selected the legacy window API is unavailable. */
+    int (*observe)(void *, fm1_save_sample *);
 } sl_port;
 /* Ticks on a common wrapping clock. overhead includes both worker transitions,
  * all status transfers, suspend latency, controller transitions and cache work.
@@ -61,6 +66,7 @@ typedef struct {
     uint32_t token, slot, length, edge_sequence, last_edge, slices;
     unsigned phase, pair, index, have_edge, claimed, started, paused, verified, running;
     uint32_t target[2];
+    fm1_save_window gate;
     char name[PS_NAME_BYTES];
 #if !FM1_SLICES_COMPACT
     uint8_t payload[PPS_MAX_PAYLOAD];
@@ -74,6 +80,7 @@ typedef struct {
 enum sl_result sl_begin(sl_writer *, const sl_port *, const sl_bounds *, uint32_t token,
                         unsigned slot, const char *name, const uint8_t *payload, uint32_t length);
 enum sl_result sl_step(sl_writer *, sl_window);
+enum sl_result sl_poll(sl_writer *);
 /* CPU-only planning runs separately from the bounded bus steps. */
 enum sl_result sl_plan(sl_writer *);
 int sl_cancel(sl_writer *);

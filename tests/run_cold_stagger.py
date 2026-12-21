@@ -4,7 +4,6 @@ import argparse
 from pathlib import Path
 import subprocess
 
-from host_target import target
 
 ROOT = Path(__file__).resolve().parents[1]
 FLAGS = [
@@ -48,7 +47,7 @@ def main():
             binary = out / name
             flags = ['-DBR_MODEL_MOD=1', f'-DBR_EXPECT_COLD_PAIR={paired}']
             # Exercise the actual product default and the opposite setting.
-            if paired != (target() == 'fm1'):
+            if not paired:
                 flags.append(f'-DBR_COLD_SYNTH_PAIR={paired}')
             subprocess.run(['c++', '-x', 'c', *FLAGS, *flags, 'tests/test_cold_stagger.c',
                             '-x', 'none', str(planner), *map(str, objects),

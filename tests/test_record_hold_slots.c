@@ -83,10 +83,10 @@ int main(void)
     assert(br_record_hold_for(0u, 60u)->midi_stale_offs == 1u && br_record_hold_for(0u, 61u)->active);
     for (uint32_t i = 0u; i < 15u; ++i) begin(70u + i, 1u);     /* fill the rest of the list */
     assert(br_record_hold_for(0u, 60u)->midi_stale_offs == 1u); /* never reclaimed while owed */
-    br_record_note_midi_off(0u, 60u);                            /* the swallowed off: clears the debt, no recording to finish */
+    br_record_note_midi_off(0u, 60u, 1u);                            /* the swallowed off: clears the debt, no recording to finish */
     assert(br_record_hold_for(0u, 60u)->midi_stale_offs == 0u);
     assert(br_record_hold_for(0u, 61u)->active && br_record_hold_for(0u, 61u)->midi_source);
-    br_record_note_midi_off(0u, 61u);
+    br_record_note_midi_off(0u, 61u, 1u);
     assert(!br_record_hold_for(0u, 61u)->active);
     /* Retrigger while held: the old off is counted stale, the new hit stays held until its own off. */
     fresh();
@@ -94,7 +94,7 @@ int main(void)
     assert(br_record_hold_for(0u, 60u)->midi_stale_offs == 1u);
     for (uint32_t i = 0u; i < 15u; ++i) begin(70u + i, 1u);     /* 16 busy; 60 still keyed */
     assert(br_record_hold_for(0u, 60u)->active && br_record_hold_for(0u, 60u)->midi_stale_offs == 1u);
-    br_record_note_midi_off(0u, 60u);                            /* the note's own off closes the newest hit */
+    br_record_note_midi_off(0u, 60u, 1u);                            /* the note's own off closes the newest hit */
     assert(!br_record_hold_for(0u, 60u)->active && br_record_hold_for(0u, 60u)->midi_stale_offs == 0u);
     assert(busy(0u) == 15u);
     printf("stale MIDI note-offs survive entry reuse ok\n");

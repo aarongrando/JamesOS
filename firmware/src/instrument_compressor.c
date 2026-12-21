@@ -195,28 +195,15 @@ br_comp_div8_toward_zero(int32_t value)
     return (value + (value < 0 ? 7 : 0)) >> 3;
 }
 
-/* Exact reciprocal quotient for /96. ceil(2^38 / 96) is exact for every
- * uint32 magnitude; the wide product maps to a native 32x32->64 multiply and
- * avoids signed overflow and implementation-defined shifts. */
-static __attribute__((always_inline)) inline uint32_t
-br_comp_div96_magnitude(uint32_t magnitude)
-{
-    return (uint32_t)(((uint64_t)magnitude * 0xaaaaaaabu) >> 38);
-}
-
-static __attribute__((always_inline)) inline int32_t
-br_comp_div96_toward_zero(int32_t value)
-{
-    uint32_t bits = (uint32_t)value;
-    uint32_t magnitude = value < 0 ? 0u - bits : bits;
-    int32_t quotient = (int32_t)br_comp_div96_magnitude(magnitude);
-    return value < 0 ? -quotient : quotient;
-}
-
+/* Q15 gains are in 0..32768. Multiplying their signed difference
+ * by ceil(2^32 / 96) introduces less than 1/96 of error in magnitude.
+ * The high word therefore gives the quotient for positive differences.
+ * For each negative difference it rounds one below truncation, even
+ * at multiples of 96, because the reciprocal rounds strictly upward. */
 static BR_FX_RAM_AUDIO int32_t br_comp_gain_slew96(int32_t current, int32_t target)
 {
     int32_t difference = target - current;
-    int32_t step = br_comp_div96_toward_zero(difference);
+    int32_t step = (int32_t)(((int64_t)difference * 44739243) >> 32) + (difference < 0);
     if (!step && difference) step = difference > 0 ? 1 : -1;
     return current + step;
 }
@@ -415,8 +402,7 @@ static BR_FX_RAM_AUDIO uint32_t br_comp_gain_target_rate_n(uint32_t envelope)
 static BR_FX_RAM_AUDIO uint32_t br_comp_mix_gain(uint32_t compressed_q15, uint32_t makeup_q15,
                                 uint32_t mix)
 {
-    uint32_t wet_q15 = compressed_q15 * (makeup_q15 >> 15) +
-        (compressed_q15 * (makeup_q15 & 32767u) >> 15);
+    uint32_t wet_q15 = (uint32_t)(((uint64_t)compressed_q15 * makeup_q15) >> 15);
     mix = br_comp_clamp(mix, 127u);
     /* At the fully-wet endpoint, (wet - unity) * 127 / 127 is exact and
      * returns wet directly. The selected mix is stable until the next block. */
@@ -478,12 +464,13 @@ static BR_FX_RAM_AUDIO uint32_t br_comp_next_mix_gain(int32_t detector,
  * parameters. Each load or store of these globals costs about ten cycles on
  * this part, and the per-frame gain step touched roughly thirty of them. The
  * finish loop loads this once, runs br_comp_local_next per frame and stores it
- * once. br_comp_local_next is br_comp_next_mix_gain with every global replaced
- * by the matching field; tests/test_comp_local.c checks them step for step. */
+ * once. A reset takes effect before the first frame. Only the final gain
+ * reduction is published, so derive it at store time. The caller skips both
+ * load and store if there are no compressor frames. */
 typedef struct {
     int32_t envelope;
-    uint32_t hold_left, gain_q15, reduction_q15;
-    uint32_t target_from_q15, target_to_q15, target_phase, target_valid, target_reseed;
+    uint32_t hold_left, gain_q15;
+    uint32_t target_from_q15, target_to_q15, target_phase, target_valid;
     uint32_t attack, release, hold, makeup, mix, threshold_recip_q24, ratio_loss_q15;
     uint32_t attack_recip_q16, release_recip_q16;
 } br_comp_local_t;
@@ -493,12 +480,14 @@ static inline __attribute__((always_inline)) void br_comp_local_load(br_comp_loc
     l->envelope = br_comp_envelope;
     l->hold_left = br_comp_hold_left;
     l->gain_q15 = br_comp_gain_q15;
-    l->reduction_q15 = br_comp_reduction_q15;
     l->target_from_q15 = br_comp_gain_target_from_q15;
     l->target_to_q15 = br_comp_gain_target_to_q15;
     l->target_phase = br_comp_gain_target_phase;
     l->target_valid = br_comp_gain_target_valid;
-    l->target_reseed = br_comp_gain_target_reseed;
+    if (br_comp_gain_target_reseed) {
+        l->target_phase = 0u;
+        l->target_valid = 0u;
+    }
     l->attack = br_comp_attack_cached;
     l->release = br_comp_release_cached;
     l->hold = br_comp_hold_cached;
@@ -515,12 +504,12 @@ static inline __attribute__((always_inline)) void br_comp_local_store(const br_c
     br_comp_envelope = l->envelope;
     br_comp_hold_left = l->hold_left;
     br_comp_gain_q15 = l->gain_q15;
-    br_comp_reduction_q15 = l->reduction_q15;
+    br_comp_reduction_q15 = 32768u - l->gain_q15;
     br_comp_gain_target_from_q15 = l->target_from_q15;
     br_comp_gain_target_to_q15 = l->target_to_q15;
     br_comp_gain_target_phase = l->target_phase;
     br_comp_gain_target_valid = l->target_valid;
-    br_comp_gain_target_reseed = l->target_reseed;
+    br_comp_gain_target_reseed = 0u;
 }
 
 static inline __attribute__((always_inline)) uint32_t br_comp_local_target(
@@ -528,11 +517,6 @@ static inline __attribute__((always_inline)) uint32_t br_comp_local_target(
 {
     uint32_t position;
     int32_t difference;
-    if (l->target_reseed) {
-        l->target_phase = 0u;
-        l->target_valid = 0u;
-        l->target_reseed = 0u;
-    }
     if (!l->target_phase) {
         uint32_t next = br_comp_gain_for_coeff(envelope, l->threshold_recip_q24,
                                                l->ratio_loss_q15);
@@ -581,7 +565,6 @@ static inline __attribute__((always_inline)) uint32_t br_comp_local_next(
     if (gain_q15 != l->gain_q15)
         l->gain_q15 = (uint32_t)br_comp_gain_slew96((int32_t)l->gain_q15, (int32_t)gain_q15);
     combined_q = br_comp_mix_gain(l->gain_q15, l->makeup, l->mix);
-    l->reduction_q15 = 32768u - l->gain_q15;
     return combined_q;
 }
 static BR_FX_RAM_AUDIO void br_comp_process_tracks(

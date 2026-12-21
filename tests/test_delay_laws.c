@@ -239,10 +239,8 @@ int main(int argc, char **argv)
 
     /* The visible reverb page selects and stores the synced note division. */
     br_ui.page = BR_PAGE_FX; br_ui.screen[BR_PAGE_FX] = BR_FX_REVERB;
-#if BR_PRODUCT_FM1
     CHECK(!strcmp(br_control(3u).text, "1/64T"), "Analog VCF starts with synced pre-delay");
     br_control_turn(3u, -1);
-#endif
     CHECK(!strcmp(br_control(3u).text, "AUTO"), "reverb pre-delay at AUTO");
     br_control_turn(3u, 1);
     CHECK(!strcmp(br_control(3u).text, "1/64T"), "reverb pre-delay selected via UI");

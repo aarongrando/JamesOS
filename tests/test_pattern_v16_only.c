@@ -4,7 +4,7 @@
 #define FM1_PATTERN_DEVICE 1
 #define BR_PATTERN_SESSION_LOAN 1
 #define main host_unused_main
-#include "../firmware/src/dinghy.c"
+#include "project_app_host.h"
 #undef main
 #include <assert.h>
 #include <stdio.h>

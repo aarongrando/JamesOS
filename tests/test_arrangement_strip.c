@@ -245,9 +245,24 @@ int main(void)
     shot("strip-pattern-mode");
     br_ui.page = BR_PAGE_HOME; br_part[0].length = 16; br_ui.redraw = 1;
     shot("strip-home-stopped");
-    /* A stopped transport does not show a playhead, even if position is step zero. */
-    br_ui.cursor = BR_STEPS; br_step_pos[0] = 0; br_ui.redraw = 1; settle(100);
-    for (unsigned x = 6; x < 19; ++x) CHECK(fb[24 * 240 + x] != C_WHITE);
+    /* HOME has a real cursor. Its underline is independent of the playhead above it.
+     * Check a stopped position of zero both under the cursor and away from it. */
+    br_step_pos[0] = 0;
+    for (unsigned end = 0; end < 2; ++end) {
+        br_ui.cursor = end ? br_part[0].length - 1u : 0u;
+        br_ui.redraw = 1; settle(100);
+        CHECK(!br_playing && !br_song_strip_visible());
+        for (unsigned x = 6; x < 19; ++x) CHECK(fb[24 * 240 + x] != C_WHITE);
+        CHECK(fb[27 * 240 + (end ? 232 : 7)] == C_WHITE);
+    }
+    /* The grid with no step held hides the cursor. The strip computes its own
+     * off-grid mark here, without putting an invalid step into the app state. */
+    br_ui.page = BR_PAGE_SEQ; br_ui.screen[BR_PAGE_SEQ] = 0; br_ui.redraw = 1; settle(100);
+    for (unsigned x = 0; x < 240; ++x) {
+        CHECK(fb[24 * 240 + x] != C_WHITE);
+        CHECK(fb[27 * 240 + x] != C_WHITE);
+    }
+    br_ui.page = BR_PAGE_HOME; br_ui.redraw = 1; settle(100);
     play_start(); CHECK(br_playing && !br_song_strip_visible());
     shot("strip-home-pattern-playing");
     br_ui.page = BR_PAGE_MIX; br_ui.redraw = 1; shot("strip-mixer-pattern-playing");

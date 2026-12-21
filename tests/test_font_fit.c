@@ -15,8 +15,6 @@ static void draw_page(uint32_t part, uint32_t page, uint32_t screen)
 
 int main(void)
 {
-    static const uint32_t synth_presets[]={0u, 8u, BR_FIRST_PLAITS, BR_PRESET_COUNT-1u};
-    static const uint32_t kits[]={BR_KIT_PLAITS};
     uint32_t screens=0, variations=0;
     br_app_init(); cv_begin(60,40,BR_BACKGROUND); font_audit_silent=1;
     font_audit(58,0,"TEST",1); assert(font_audit_count==1);
@@ -41,12 +39,15 @@ int main(void)
       int width=br_widget_text_width(number), x=223-width/2;
       assert(x>208 && x+width<=240);
     }
+    /* Check all selectable models. The kit has only one engine, and
+     * retired preset numbers are not playable on the synth tracks. */
     for(uint32_t part=0;part<BR_PARTS;part++)
-      for(uint32_t preset=0;preset<4; preset++)
+      for(uint32_t preset=0;preset<BR_PRESET_COUNT;preset++) {
+        if(!br_preset_allowed_on_part(part,preset)) continue;
         for(uint32_t page=0;page<BR_PAGE_COUNT;page++)
           for(uint32_t screen=0;screen<8;screen++) {
             br_app_init(); br_ui.part=part; br_ui.page=page; br_ui.screen[page]=screen;
-            br_part[part].sound.preset=part==BR_DRUM_PART?kits[preset]:synth_presets[preset];
+            br_part[part].sound.preset=preset;
             if(screen>=br_screen_count())continue;
             draw_page(part,page,screen); screens++;
             /* Each control is exercised at each extreme, independently. */
@@ -56,12 +57,8 @@ int main(void)
                 br_control_turn(k,-direction*10000);
             }
           }
-    /* Exercise every permitted engine/kit title on every track. */
-    for(uint32_t part=0;part<BR_PARTS;part++) for(uint32_t preset=0;preset<BR_PRESET_COUNT;preset++) {
-      if(!br_preset_allowed_on_part(part,preset)) continue;
-      br_app_init(); br_part[part].sound.preset=preset;
-      draw_page(part,BR_PAGE_HOME,0); variations++;
-    }
+      }
+    assert(screens && variations);
     /* Scroll each sounds/kits browser through its available rows. */
     for(uint32_t part=0;part<BR_PARTS;part++) {
       br_app_init(); br_ui.part=part; br_ui.page=BR_PAGE_SCALE; br_ui.screen[BR_PAGE_SCALE]=0;

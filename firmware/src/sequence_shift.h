@@ -22,6 +22,12 @@ static void br_sequence_shift_track(uint32_t part, int direction)
     uint32_t n = br_part[part].length;
     if (n > BR_STEPS) n = BR_STEPS;
     if (n < 2u) return;
+    if (BR_PLOCK_LIVE[BR_PLOCK_MAX] == BR_PLOCK_MAGIC)   /* the track's parameter locks move with their steps */
+        for (uint32_t i = 0u; i < BR_PLOCK_MAX; ++i) {
+            uint32_t w = BR_PLOCK_LIVE[i], step = w & 63u;
+            if (((w >> 6u) & 0x3e3u) == part && step < n)   /* this track's, and a slot (a free entry is none) */
+                BR_PLOCK_LIVE[i] = (w & ~63u) | (step + (direction > 0 ? 1u : n - 1u)) % n;
+        }
     BR_ROTATE_ROW(br_part[part].step, n, direction, uint32_t);
     if (part != BR_DRUM_PART) {
         BR_ROTATE_ROW(br_seq_synth_length[part], n, direction, uint16_t);
@@ -47,7 +53,6 @@ static void br_sequence_shift_track(uint32_t part, int direction)
         BR_ROTATE_KIT(br_seq_kit_condition, uint8_t);
         BR_ROTATE_KIT(br_seq_kit_velocity, uint8_t);
         BR_ROTATE_KIT(br_seq_kit_retrig, uint8_t);
-        BR_ROTATE_KIT(br_seq_kit_note, uint8_t);
         BR_ROTATE_KIT(br_seq_kit_pitch, uint8_t);
         BR_ROTATE_KIT(br_seq_kit_micro, int8_t);
 #undef BR_ROTATE_KIT

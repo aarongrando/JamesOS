@@ -18,7 +18,28 @@
 #define BR_V19_VERSION 19u
 #define BR_V20_VERSION 20u
 #define BR_V21_VERSION 21u
-#define BR_V17_VERSION 22u /* current; 22 to 17 are read */
+#define BR_V22_VERSION 22u
+#define BR_V17_VERSION 23u /* current; 23 to 17 are read */
+
+/* v23: each kit lane's shaping lives in the bits its two KIT bytes never used. A voice_choice byte holds the
+ * lane's sound (0..3) in bits 0-1 and PITCH (-24..24) in bits 2-7 as a 6-bit two's complement number. A
+ * lane_mute byte holds the mute in bit 0 and 11 * D + T in bits 1-7, where D and T are DECAY and TONE
+ * (-5..5 each) modulo 11. All-zero upper bits are neutral, and they are what every older record holds. */
+static inline uint32_t br_v23_voice_byte(uint32_t choice, int32_t tune)
+{ return (choice & 3u) | (((uint32_t)tune & 63u) << 2u); }
+static inline uint32_t br_v23_mute_byte(uint32_t mute, int32_t decay, int32_t tone)
+{ return (mute & 1u) | (((uint32_t)((decay + 11) % 11) * 11u + (uint32_t)((tone + 11) % 11)) << 1u); }
+static inline int32_t br_v23_tune(uint32_t byte) { return (int32_t)(((byte >> 2u) & 63u) ^ 32u) - 32; }
+static inline int32_t br_v23_shape(uint32_t byte, uint32_t tone)   /* tone 0: DECAY, 1: TONE */
+{
+    uint32_t code = (byte >> 1u) & 127u;
+    code = tone ? code % 11u : code / 11u;
+    return code > 5u ? (int32_t)code - 11 : (int32_t)code;
+}
+/* A byte whose shaping is out of range keeps its sound or mute and loses the shaping. */
+static inline uint32_t br_v23_voice_fix(uint32_t byte)
+{ int32_t tune = br_v23_tune(byte); return tune < -24 || tune > 24 ? byte & 3u : byte; }
+static inline uint32_t br_v23_mute_fix(uint32_t byte) { return (byte >> 1u) > 120u ? byte & 1u : byte; }
 
 /* Inverted old multipliers have no representation in the new 0..200% law. */
 static inline uint32_t br_v19_from_old_mod(uint32_t old)
@@ -228,9 +249,9 @@ static inline uint32_t br_v19_from_old_mod(uint32_t old)
 /* Kit lanes are 0..3 (kick, snare, hat, cymbal). def_*_l123[i] is the SEQ
  * page default step of kit lane i+1 (lane 0 is the kit track's seq_def_*). */
 #define BR_V17_KIT_ROWS(S, A) \
-    A(voice_choice, 4, VOICE, 0) \
+    A(voice_choice, 4, BYTE, 0) /* v23: bits 0-1 the lane's sound, bits 2-7 its PITCH (br_v23_voice_byte) */ \
     A(lane_level, 4, U7, 113) \
-    A(lane_mute, 4, BOOL, 0) \
+    A(lane_mute, 4, BYTE, 0) /* v23: bit 0 the mute, bits 1-7 the lane's DECAY and TONE (br_v23_mute_byte) */ \
     S(kit_gate, GATE, 128) \
     S(drum_snap, U7, 64) \
     S(chord_style, CHORD_STYLE, 0) /* v22; before v22 these four bytes were the punch modes (dead, ignored on read) */ \
@@ -262,7 +283,7 @@ static inline uint32_t br_v19_from_old_mod(uint32_t old)
     X(kit_condition, 256, 1, BR_V17_PR_COND, 0)        /* [64][4] */ \
     X(kit_velocity, 256, 1, BR_V17_PR_VELOCITY, 100)   /* [64][4] */ \
     X(kit_pitch, 256, 1, BR_V17_PR_KIT_PITCH, 255)     /* [64][4], 36..84, 255 = C4 */ \
-    X(kit_retrig, 256, 1, BR_V17_PR_RETRIG, 0)         /* [64][4]: bits 0-2 count, 3-5 spacing, 6-7 zero */
+    X(kit_retrig, 256, 1, BR_V17_PR_RETRIG, 0)         /* [64][4]: bits 0-2 count, 3-5 spacing, 6-7 the step's own sound (v23) */
 
 enum { BR_V17_PR_SYNTH_STEP, BR_V17_PR_KIT_STEP, BR_V17_PR_LEN_MICRO, BR_V17_PR_COND,
        BR_V17_PR_NOTE_OR_NONE, BR_V17_PR_VELOCITY, BR_V17_PR_KIT_PITCH, BR_V17_PR_RETRIG };
@@ -492,7 +513,7 @@ static uint32_t br_v17_pattern_fix(uint32_t rule, uint32_t w)
     case BR_V17_PR_NOTE_OR_NONE: return w > 127u ? 255u : w;
     case BR_V17_PR_VELOCITY: return w > 127u ? 127u : w;
     case BR_V17_PR_KIT_PITCH: return w != 255u && (w < 36u || w > 84u) ? 255u : w;
-    default: return w & 0x3fu; /* BR_V17_PR_RETRIG */
+    default: return w; /* BR_V17_PR_RETRIG: every byte is valid since v23 */
     }
 }
 
@@ -582,7 +603,7 @@ static uint32_t br_v17_encode(const br_session_v17_t *s, uint8_t *out, uint32_t 
 }
 
 /* Decode one field-section payload of `len` bytes. */
-static void br_v17_decode_fields(br_session_v17_t *s, uint32_t sec, const uint8_t *p, uint32_t len, uint32_t *clamps, uint32_t packed_patches, uint32_t chord_saved)
+static void br_v17_decode_fields(br_session_v17_t *s, uint32_t sec, const uint8_t *p, uint32_t len, uint32_t *clamps, uint32_t packed_patches, uint32_t chord_saved, uint32_t lane_shaping)
 {
     const br_v17_section_t *d = &br_v17_sections[sec];
     uint32_t rep, i, k, stride = len / d->repeat;
@@ -603,6 +624,14 @@ static void br_v17_decode_fields(br_session_v17_t *s, uint32_t sec, const uint8_
                 x = (int32_t)br_v17_rd(q + at, n);
                 if (packed_patches && sec == 2u && i == BR_V17_TROW_route_enabled) x &= 1;
                 if (r->min < 0) x = n == 2u ? (int32_t)(int16_t)(uint16_t)x : (int32_t)(int8_t)(uint8_t)x;
+                if (sec == 3u && (i == BR_V17_KROW_voice_choice || i == BR_V17_KROW_lane_mute)) {
+                    /* before v23 the byte held only the sound (0..2) or the mute; since v23 see br_v23_voice_byte */
+                    int32_t top = i == BR_V17_KROW_voice_choice ? 2 : 1;
+                    int32_t y = !lane_shaping ? (x > top ? top : x) :
+                        (int32_t)(i == BR_V17_KROW_voice_choice ? br_v23_voice_fix((uint32_t)x) : br_v23_mute_fix((uint32_t)x));
+                    if (y != x && clamps) ++*clamps;
+                    x = y;
+                }
                 v[slot] = (int16_t)br_v17_clamp(x, r, clamps);
             }
         }
@@ -619,7 +648,7 @@ static int br_v17_decode(const uint8_t *in, uint32_t len, br_session_v17_t *out,
     br_v17_defaults(out);
     if (!in || len < BR_V17_HEADER_LEN) return BR_V17_ERR_SHORT;
     if ((br_v17_rd(in, 2u) | br_v17_rd(in + 2, 2u) << 16) != BR_V17_MAGIC) return BR_V17_ERR_MAGIC;
-    if (br_v17_rd(in + 4, 2u) != BR_V17_VERSION && br_v17_rd(in + 4, 2u) != BR_V21_VERSION && br_v17_rd(in + 4, 2u) != BR_V20_VERSION && br_v17_rd(in + 4, 2u) != BR_V19_VERSION && br_v17_rd(in + 4, 2u) != BR_V18_VERSION && br_v17_rd(in + 4, 2u) != BR_V17_LEGACY_VERSION) return BR_V17_ERR_VERSION;
+    if (br_v17_rd(in + 4, 2u) != BR_V17_VERSION && br_v17_rd(in + 4, 2u) != BR_V22_VERSION && br_v17_rd(in + 4, 2u) != BR_V21_VERSION && br_v17_rd(in + 4, 2u) != BR_V20_VERSION && br_v17_rd(in + 4, 2u) != BR_V19_VERSION && br_v17_rd(in + 4, 2u) != BR_V18_VERSION && br_v17_rd(in + 4, 2u) != BR_V17_LEGACY_VERSION) return BR_V17_ERR_VERSION;
     if (br_v17_rd(in + 4, 2u) < BR_V19_VERSION)
         for (i = 0u; i < BR_V17_TRACKS; ++i)
             out->track[i].timbre_mod = out->track[i].pitch_mod = out->track[i].morph_mod = 127;
@@ -645,7 +674,7 @@ static int br_v17_decode(const uint8_t *in, uint32_t len, br_session_v17_t *out,
         }
         for (sec = 0u; br_v17_sections[sec].id != id; ++sec) {}
         if (slen % br_v17_sections[sec].repeat) return BR_V17_ERR_TRACKS;
-        br_v17_decode_fields(out, sec, p, slen, clamps, br_v17_rd(in + 4, 2u) >= BR_V18_VERSION, br_v17_rd(in + 4, 2u) >= BR_V17_VERSION);
+        br_v17_decode_fields(out, sec, p, slen, clamps, br_v17_rd(in + 4, 2u) >= BR_V18_VERSION, br_v17_rd(in + 4, 2u) >= BR_V22_VERSION, br_v17_rd(in + 4, 2u) >= BR_V17_VERSION);
         if (sec == 3u && br_v17_rd(in + 4, 2u) >= BR_V19_VERSION) {
             for (uint32_t rep = 0u; rep < 3u; ++rep) {
                 uint32_t at = BR_V17_KIT_BYTES - 8u + rep * 2u;

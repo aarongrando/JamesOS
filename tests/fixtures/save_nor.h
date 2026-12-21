@@ -15,6 +15,8 @@ typedef struct {
     unsigned starts, commits, reads, grants, pause_count, resume_count;
     int status, held, parked, raw, race, stall, bad_pause, false_zero;
     int corrupt, bad_read, overrun, suspect_resume, frozen_clock, stale_status;
+    fm1_save_sample timing;
+    unsigned park_delay, resume_delay, enter_delay, stall_clock, bad_witness, poll_lost;
 } chip;
 
 static const sl_bounds bounds = {
@@ -45,6 +47,24 @@ static int nor_erase(void *ctx, uint32_t a)
 static uint32_t nor_now(void *ctx)
 {
     return ((chip *)ctx)->frozen_clock ? 1 : ((chip *)ctx)->now;
+}
+
+/* Synthetic Timer4 wraps independently of the microsecond transfer clock. */
+static int nor_observe(void *ctx, fm1_save_sample *sample)
+{
+    chip *c = ctx;
+    *sample = c->timing;
+    sample->now = (c->stall_clock ? c->stall_clock : c->now) * SW_US;
+    if (c->poll_lost && c->raw) sample->current_sequence++;
+    return 1;
+}
+
+static void nor_poll_at(chip *c, uint32_t edge, unsigned offset, unsigned phase)
+{
+    c->now = edge + offset + 40;
+    c->timing = (fm1_save_sample){.edge = edge * SW_US, .sequence = c->seq,
+        .current_sequence = c->seq, .poll = (edge + offset) * SW_US,
+        .timer_age = 60, .phase = (uint8_t)phase};
 }
 
 static void nor_finish_command(chip *c)
@@ -84,7 +104,7 @@ static int nor_emulate(chip *c, enum sl_action action, uint32_t arg, uint8_t *pa
         assert(!c->parked && !c->raw);
         c->parked = 1;
         ++c->grants;
-        c->now += 6;
+        c->now += 6 + c->park_delay;
         return 1;
     }
     assert(c->parked);
@@ -100,18 +120,19 @@ static int nor_emulate(chip *c, enum sl_action action, uint32_t arg, uint8_t *pa
     if (action == SL_ENTER) {
         assert(!c->raw);
         c->raw = 1;
-        c->now += 3;
+        c->now += 3 + c->enter_delay;
         return 1;
     }
     if (action == SL_UNPARK) {
         assert(!c->raw);
         c->parked = 0;
-        c->now += 5;
+        c->now += 5 + c->resume_delay;
         return 1;
     }
     assert(c->raw);
     switch (action) {
     case SL_PROBE:
+        if (c->bad_witness) return 0;
         return c->status == (int)arg && c->status != SL_BUSY && c->status != SL_ENABLED;
     case SL_RESTORE:
         assert(c->status == SL_IDLE || c->status == SL_ERASE_PAUSED ||

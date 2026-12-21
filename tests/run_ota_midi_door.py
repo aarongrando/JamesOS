@@ -28,6 +28,9 @@ def cut(text, start, end, name):
 
 def main():
     usb = (ROOT / 'firmware/src/usb.c').read_text()
+    sysex = cut(usb, 'static uint8_t sx_frame[', '#define SXQ', 'SysEx buffer')
+    sysex += cut(usb, 'static void sysex_byte(', '/* one USB-MIDI event', 'SysEx assembly')
+    sysex += cut(usb, 'static int ota_frame_get(', '\n#endif', 'SysEx read')
     usb = usb[usb.index('static volatile uint32_t mi_w, mi_r, mo_w, mo_r;'):]
     platform = (ROOT / 'firmware/src/platform.c').read_text()
     door = cut(usb, '#ifndef FELUCCA_LOADER\n', 'static void midi_out_event', 'door')   # the door's flags and
@@ -36,8 +39,15 @@ def main():
     event = cut(usb, 'static void midi_in_event(uint32_t pkt)', '/* one EP1 OUT packet', 'midi_in_event')
     take = cut(usb, '#define EP1_ROOM', 'static void ep1_rx(void)', 'ep1_take')
     session = cut(platform, 'static void ota_session_closed(void)', '\n}\n', 'ota_session_closed') + '\n}\n'
+    stall = cut(platform, '    {   /* the ring is not being emptied:', '\n#endif', 'stall detector')
+    jcp = (ROOT / 'firmware/src/instrument_jcp.h').read_text()
+    ping = cut(jcp, 'static uint32_t jcp_pack7(', 'static void jcp_w32(', 'JCP codec')
+    ping += cut(jcp, 'static int br_jcp_frame(', '\n#endif', 'JCP receive')
     with tempfile.TemporaryDirectory(prefix='ota-midi-door-') as tmp:
         t = Path(tmp)
+        (t / 'ota_sysex.h').write_text(sysex)
+        (t / 'ota_stall.h').write_text(stall)
+        (t / 'ota_jcp.h').write_text(ping)
         (t / 'ota_midi_door_cut.h').write_text(door + event + take)
         (t / 'ota_midi_door_session.h').write_text(session)
         exe = t / 'test_ota_midi_door'

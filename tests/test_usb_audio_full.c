@@ -30,6 +30,10 @@ volatile uint32_t br_fx_output_scale_request, br_fx_output_prescaled;
 
 #include "usb_audio_full_usb_state.inc"     /* usb.c: the ring, the stream state, the resampler history */
 #include "usb_audio_full_switch.inc"        /* platform.c: BR_USB_AUDIO_FULL and the setting */
+#if BR_USB_TRACK_CAPTURE
+/* The isolated tap does not link the mixer that owns this object. */
+br_usb_track_t br_usb_track;
+#endif
 #include "usb_audio_full_usb_tap.inc"       /* usb.c: uac_s16, uac_input_s16, uac_tap48, uac_tap */
 #include "usb_audio_full_commit.inc"        /* platform.c: fm1_usb_audio_full_now, platform_audio_block_done */
 
@@ -277,12 +281,23 @@ int main(void)
     { br_control_t c = br_control(0u); assert(!strcmp(c.label, "BPM")); }
     { br_control_t c = br_control(1u); assert(!strcmp(c.label, "SWING")); }
     { br_control_t c = br_control(2u); assert(!strcmp(c.label, "CLOCK SOURCE")); }
-    { br_control_t c = br_control(3u); assert(!strcmp(c.label, "USB AUDIO") && !strcmp(c.text, "MASTER") && c.low == 0 && c.high == 1 && c.value == 0); }
+    { br_control_t c = br_control(3u); assert(!strcmp(c.label, "USB AUDIO") && !strcmp(c.text, "MASTER") && c.low == 0 && c.high == (BR_USB_TRACK_CAPTURE ? 5 : 1) && c.value == 0); }
     {   /* the knob changes nothing else on the screen */
         uint32_t bpm = br_bpm, swing = br_swing, clock = br_midi_clock_enabled;
         br_control_turn(3u, 1); assert(fm1_usb_audio_full == 1u);
         { br_control_t c = br_control(3u); assert(!strcmp(c.text, "FULL") && c.value == 1); }
-        fm1_ms += 1000u; br_control_turn(3u, 5); assert(fm1_usb_audio_full == 1u);      /* stops at FULL */
+#if BR_USB_TRACK_CAPTURE
+        const char *const labels[] = {"TRACK 1", "TRACK 2", "TRACK 3", "KIT"};
+        for (int i = 0; i < 4; ++i) {
+            fm1_ms += 1000u;
+            br_control_turn(3u, 1);
+            br_control_t c = br_control(3u);
+            assert(c.value == 2 + i && !strcmp(c.text, labels[i]));
+            assert(fm1_usb_audio_full == 1u && br_usb_track.request == i + 1);
+        }
+#endif
+        fm1_ms += 1000u; br_control_turn(3u, 5); assert(fm1_usb_audio_full == 1u);
+        assert(br_control(3u).value == br_control(3u).high);
         assert(br_bpm == bpm && br_swing == swing && br_midi_clock_enabled == clock);
     }
     br_ui.redraw = 1u; br_draw();                                      /* the screen draws with the knob */
@@ -293,6 +308,7 @@ int main(void)
     assert(BR_V17_USB_FULL_BIT == 38u && (s.b[at] & 0x10u));
     fm1_usb_audio_full = 0u;
     assert(br_restore(&s) && fm1_usb_audio_full == 1u);
+    assert(br_control(3u).value == 1 && !strcmp(br_control(3u).text, "FULL"));
     assert(br_capture(&t) && !memcmp(&s, &t, sizeof s));
 
     /* MASTER writes the record 1.0 writes: clearing the bit by hand gives the same bytes. */

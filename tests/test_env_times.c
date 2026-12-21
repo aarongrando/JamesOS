@@ -300,8 +300,17 @@ static void check_kit_fall(void)
             expected[i] = br_filter_mul_q15(row[i], e.amp);
             detector[i] = br_filter_mul_q15(key[i], e.amp);
         }
+        /* Both neutral positions must preserve the same restart sample
+         * and filter state as a full pass over the post-envelope kit. */
+        s->filter = release ? 63u : 64u;
         memset(&br_filter[p], 0, sizeof br_filter[p]);
+        br_filter[p].low = -12345;
+        br_filter[p].band = 567;
+        br_filter_t reference = br_filter[p];
+        reference.band = 0;
+        br_filter_block(&reference, expected, BR_BLOCK, s->filter, 0);
         br_engine_post_part_row(p, row, key, BR_BLOCK);
+        assert(!memcmp(&br_filter[p], &reference, sizeof reference));
         assert(!memcmp(row, expected, sizeof row));
         assert(!memcmp(key, detector, sizeof key));
 #if defined(BR_ENABLE_PLAITS) && BR_ENABLE_PLAITS

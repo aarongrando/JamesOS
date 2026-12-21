@@ -18,6 +18,7 @@ static void fm1_uac_diagnostic_snapshot(uint32_t out[19]) { memset(out,0,76u); o
 #include "../firmware/src/dinghy.c"
 #undef main
 #include "../firmware/src/instrument_audio_unit.c"
+#include "app_profile.h"
 #include <assert.h>
 #include <stdio.h>
 fm1_pattern_song br_ps_state;

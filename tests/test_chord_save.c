@@ -87,6 +87,28 @@ int main(void)
     assert(br_part[2].step[7] == 0u && br_part[0].step[8] == 0u);
     for (p = 0; p < BR_SYNTH_PARTS; ++p) for (i = 0; i < BR_STEPS; ++i) assert(br_chord_word_valid(br_part[p].step[i]));
     printf("bad block value cleared, OFF step ignored, others kept ok\n");
+#if defined(BR_TEST_INSTRUMENT_AUDIO)
+    /* SAVE with a chord and settings absent from the historical app fixture. */
+    br_midi_clock_out = 0u;
+    br_midi_clock_hand = br_midi_clock_enabled = 1u;
+    br_part[0].mod.lfo[0].target = BR_TARGET_MODEL;
+    br_part[0].fx.delay_feedback = 61u;
+    br_part[0].sound.delay = 23u;
+    br_part[1].sound.delay = 82u;
+    host_store[0] = 0u; host_store_len = 0u;
+    save();
+    assert(host_store_len == PLAIN + BLOCK);
+    br_midi_clock_hand = br_midi_clock_enabled = 0u;
+    br_part[0].mod.lfo[0].target = BR_TARGET_OFF;
+    br_part[0].fx.delay_feedback = br_part[0].sound.delay = br_part[1].sound.delay = 0u;
+    fresh(); cold();
+    assert(br_part[0].step[0] & BR_STEP_CHORD_MASK);
+    assert(br_midi_clock_enabled && br_midi_clock_hand && !br_midi_clock_out);
+    assert(br_part[0].mod.lfo[0].target == BR_TARGET_MODEL);
+    assert(br_fx_send_global(1u) && br_part[0].fx.delay_feedback == 61u);
+    assert(br_part[0].sound.delay == 23u && br_part[1].sound.delay == 82u);
+    puts("SAVE restores chords, clock mode, MODEL target and distinct global delay sends");
+#endif
     puts("chord save passed");
     return 0;
 }

@@ -1,8 +1,8 @@
-# Building JamesOS 1.1 Public Test Realm, build 3989
+# Building JamesOS 1.1 Public Test Realm, build 9133
 
 Both products are built with the open pi32v2 LLVM compiler and the AC79 SDK revision pinned in `tools/build.py`. The released pi32v2-llvm 23.1.6-2 miscompiles JamesOS, so this build's compiler is made from its sources with fixes. Do not install firmware built with an unfixed compiler.
 
-The compiler of build 3989 is [jvitkauskas/pi32v2-llvm](https://github.com/jvitkauskas/pi32v2-llvm) at the tag `pi32v2-23.1.6-2` (LLVM 23.1.6), with these changes applied in this order:
+The compiler of build 9133 is [jvitkauskas/pi32v2-llvm](https://github.com/jvitkauskas/pi32v2-llvm) at the tag `pi32v2-23.1.6-2` (LLVM 23.1.6), with these changes applied in this order:
 
 1. `tools/llvm/0001-PI32V2-A-virtual-register-pair-is-spilled-and-reload.patch`: a register pair is spilled and reloaded as one instruction.
 2. `tools/llvm/0002-PI32V2-A-pair-shift-by-a-constant-writes-psr.patch`: 64-bit shifts by a constant are marked as writing the flags.
@@ -20,7 +20,7 @@ tools/make-llvm-toolchain.sh ../pi32v2-toolchain /path/to/llvm-prefix /path/to/n
 
 The tools are short shell wrappers over the LLVM ones (`objdump` adds `--mcpu=r3`, so the core's float instructions are decoded). `libm.a` holds one member, `sqrtf`, compiled from `tools/runtime/sqrtf.c` (its host check over every input is `tools/runtime/test_sqrtf.c`); `libcompiler-rt.a` is a copy of the release's builtins, from which the link takes no member. The headers are declarations only: the firmware links no C library.
 
-The [release archive](https://github.com/aarongrando/JamesOS/releases/tag/v1.1-ptr-3989) includes Plaits at `79176bb`. For a Git checkout of this tag, initialize the submodule before building.
+The [release archive](https://github.com/aarongrando/JamesOS/releases/tag/v1.1-ptr-9133) includes Plaits at `05905f4`. For a Git checkout of this tag, initialize the submodule before building.
 
 ```sh
 git submodule update --init firmware/plaits
@@ -30,54 +30,29 @@ Set `JIELI_TOOLCHAIN` to that folder, `AC79_SDK` to the SDK checkout (`--sdk` ov
 
 `FM1_LLVM_TU_FLAGS` sets the loop-unroll threshold of the two units with the most code in fast memory, so that it fits: 150 on the FM-1, 100 on the SMK-37. Set `FM1_LLVM_VERIFY` to an existing directory. Each unit is compiled a second time with the machine verifier. The Plaits build uses `firmware/plaits/build/r3_schedule.py` and `r3_loops.py` for R3 instruction scheduling and counted loops. Leave Python assertions enabled and include the compiler's `llvm/bin` utilities.
 
-These are the commands of the published build 3989. The Public Test Realm build is published for the FM-1.
+## Application packages
 
-## FM-1
-
-```sh
-mkdir -p build-verify
-FM1_LLVM_TU_FLAGS="firmware/src/instrument_audio_unit.c=-mllvm -unroll-threshold=150;firmware/plaits/upstream/plaits/dsp/engine/additive_engine.cc=-mllvm -unroll-threshold=150" \
-FM1_LLVM_VERIFY=build-verify \
-python3 -B tools/build.py --pattern-device-candidate --app-opt Oz --target fm1 --build-number 3989 --diagnostics distribution --release 1.1-ptr
-```
-
-Output: `build/pattern-device-candidate-distribution/fm1-braids-plaits-1.1-ptr.fwsc`, the application package, identity `FM-1_9673989`. Published as `JamesOS-1.1-ptr-build-3989.fwsc`. Its screen reads "V1.1 PTR BUILD 3989" under TEMPO.
-
-## SMK-37 Pro
-
-The same tree builds JamesOS-K for the SMK-37 Pro; no SMK-37 package is published for this build.
+Use a clean extraction and separate verification directories for each target. Run the commands for your instrument from the source root.
 
 ```sh
-mkdir -p build-verify
-FM1_LLVM_TU_FLAGS="firmware/src/instrument_audio_unit.c=-mllvm -unroll-threshold=100;firmware/plaits/upstream/plaits/dsp/engine/additive_engine.cc=-mllvm -unroll-threshold=100" \
-FM1_LLVM_VERIFY=build-verify \
-python3 -B tools/build.py --pattern-device-candidate --app-opt Oz --target smk37 --build-number 3989 --diagnostics distribution
+mkdir -p build-verify-fm1
+FM1_LLVM_TU_FLAGS='firmware/src/instrument_audio_unit.c=-mllvm -unroll-threshold=150;firmware/plaits/upstream/plaits/dsp/engine/additive_engine.cc=-mllvm -unroll-threshold=150' \
+FM1_LLVM_VERIFY=build-verify-fm1 \
+python3 -B tools/build.py --pattern-device-candidate --app-opt Oz --target fm1 --build-number 9133 --diagnostics distribution --release 1.1-ptr
+
+mkdir -p build-verify-smk37
+FM1_LLVM_TU_FLAGS='firmware/src/instrument_audio_unit.c=-mllvm -unroll-threshold=100;firmware/plaits/upstream/plaits/dsp/engine/additive_engine.cc=-mllvm -unroll-threshold=100' \
+FM1_LLVM_VERIFY=build-verify-smk37 \
+python3 -B tools/build.py --pattern-device-candidate --app-opt Oz --target smk37 --build-number 9133 --diagnostics distribution --release 1.1-ptr
 ```
 
-Output: `build/pattern-device-candidate-distribution-smk37/JamesOS-K-SMK-37-Pro.fwsc`, the application package, identity `SMK-37 Pro_9653989`.
+The FM-1 package is in build/pattern-device-candidate-distribution. The keyboard package is in build/pattern-device-candidate-distribution-smk37. Each package has its own identity. Check the corresponding machine verifier records and package validation before use.
 
-Build output includes `build-settings.json`, which names the configuration. The build also runs its own checks of memory budgets, code placement and register access, and stops on a failure. Include the licences and notices in `docs/legal/` with any distribution, the HD font notice among them.
-
-## Package with the bootloader
-
-An FM-1 on JamesOS 1.0b or on M-VAVE's V15 firmware takes a package that writes m-bootloader 3.0 and the application together, carried by M-VAVE's own update loader. `tools/build_mboot_move_package.py` makes it from the application package above, the published 1.0b build 3124 package that carries M-VAVE's loader, and m-bootloader 3.0's release file for the FM-1:
+To reproduce the companion files, set STOCK to the directory of the published 3124 files and BOOT to the directory holding the pinned m-bootloader 3.0 files for the two products. Each command below creates a local file.
 
 ```sh
-python3 tools/build_mboot_move_package.py --app-package fm1-braids-plaits-1.1-ptr.fwsc --identity FM-1_9673989 \
-  --stock-package JamesOS-1.0b-build-3124-from-v15.fwsc --boot fm1-uboot.boot --output JamesOS-1.1-ptr-build-3989-with-bootloader.fwsc
+python3 -B tools/build_mboot_move_package.py --app-package build/pattern-device-candidate-distribution/fm1-braids-plaits-1.1-ptr.fwsc --identity 'FM-1_9679133' --stock-package "$STOCK/JamesOS-1.0b-build-3124-from-v15.fwsc" --boot "$BOOT/fm1-uboot.boot" --output JamesOS-1.1-ptr-build-9133-with-bootloader.fwsc
+python3 -B tools/build_mboot_move_package.py --app-package build/pattern-device-candidate-distribution-smk37/JamesOS-K-SMK-37-Pro-1.1-ptr.fwsc --identity 'SMK-37 Pro_9659133' --stock-package "$STOCK/JamesOS-K-1.0b-build-3124-from-stock.fwsc" --boot "$BOOT/smk37-uboot.boot" --output JamesOS-K-1.1-ptr-build-9133-with-bootloader.fwsc
 ```
 
-No package that clears the space for saved projects is made for the Public Test Realm: an FM-1 on M-VAVE's V16 firmware installs JamesOS 1.0.1 first. `tools/validate_package.py` checks every package.
-
-## Host tests
-
-Host tests need Python and a native C/C++ compiler. Font regeneration checks also need fontTools; image previews use Pillow.
-
-```sh
-python3 tests/run_suite.py --config fm1
-python3 tests/run_suite.py --config smk37
-```
-
-Run them one after the other: suites in the same checkout share generated files under `build/`. Use `python3 tests/run_suite.py --help` for selection and baseline options.
-
-Building and running host tests do not install firmware. Use the [Public Test Realm installer](https://gjelly.com/JamesOS/install/ptr) for updates.
+The Public Test Realm packages preserve the project store. Keep the licences and notices in `docs/legal/` with any distribution.

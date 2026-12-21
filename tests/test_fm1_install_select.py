@@ -37,9 +37,12 @@ def request_packet(addr, n, fl=0):
     return b'\xF0' + fm.pack7(bytes(u)) + b'\xF7'
 
 
-def load_packet(halves):
-    """a unit's 0x60 reply: ten words, the fourth the audio halves it has rendered since its start"""
-    d = bytearray(b'\x00\x59\x60\x28\x00\x00') + b''.join(w.to_bytes(4, 'little') for w in (0, 0, 0, halves, 0, 0, 0, 0, 0, 0))
+def load_packet(halves, legacy=False):
+    """The fourth word counts audio halves. Newer units append a clock stop reason as word 11."""
+    words = (0, 0, 0, halves, 0, 0, 0, 0, 0, 0, 0x00020003)
+    if legacy:
+        words = words[:-1]
+    d = bytearray([0, 0x59, 0x60, 4 * len(words), 0, 0]) + b''.join(w.to_bytes(4, 'little') for w in words)
     d.append(~sum(d[6:]) & 0xFF)
     return b'\xF0' + fm.pack7(bytes(d)) + b'\xF7'
 
@@ -106,6 +109,7 @@ class Link:
     def __init__(self, backend, device, name):
         self.backend, self.device, self.name, self.q = backend, device, name, []
         self.closed = False
+        self.on_reply = None
 
     @property
     def lost(self):
@@ -115,15 +119,19 @@ class Link:
         if self.closed or self.lost:
             return False
         self.device.receive(pkt, self, self.backend)
+        if self.on_reply:
+            # The loader or app resets only after receiving the host's final acknowledgement.
+            assert b'success\x00' in fm.unpack7(pkt[1:-1])
+            callback, self.on_reply = self.on_reply, None
+            callback()
         return True
 
     def read(self, timeout):
         if not self.q:
             return None
         item = self.q.pop(0)
-        if isinstance(item, tuple):     # the device acts once the host has read this packet
-            item, then = item
-            then()
+        if isinstance(item, tuple):
+            item, self.on_reply = item
         return item
 
     def drain(self):
@@ -231,7 +239,7 @@ def test_both_connected_no_port():
             assert devs[mine].written == product and devs[mine].app == product
             assert devs[mine].upgrades == ['app', 'loader']
             assert untouched(devs[1 - mine]), (order, product)
-            assert f'done: the FM-1 runs {product}' in out
+            assert f'done: the {fm.model_of(product)} runs {product}' in out
 
 
 def test_both_connected_exact_port():
@@ -372,7 +380,7 @@ def test_single_device_paths():
     # Another firmware's loader is refused before anything is written.
     d = Device('FM-1_9260001', 'ota-FM-1_900', 'FM-1', mode='loader')
     code, out, err = install(Backend(d), FM1, FM1_LDR)
-    assert code == 6 and 'update mode of another firmware' in err and not d.upgrades
+    assert code == 6 and 'MIDI MODE' in err and 'M-UPGRADE' not in err and not d.upgrades
     # The check phase starts a loader whose identity differs from the package's: never written.
     d = Device('FM-1_9260001', 'ota-FM-1_900', 'FM-1')
     code, out, err = install(Backend(d), FM1, FM1_LDR)
@@ -389,6 +397,18 @@ def test_single_device_paths():
     assert code == 3
     code, out, err = install(Backend(fm1()), FM1, FM1_LDR, '--port', 'nothing')
     assert code == 3 and "no MIDI port matching 'nothing'" in err
+
+
+def test_midi_mode_is_never_a_stock_loader():
+    for mode in ('loader', 'app'):
+        d = Device('SMK-37 Pro_900', 'ota-SMK-37 Pro_900', 'SMK-37', loader_port='JamesOS Update', mode=mode)
+        code, out, err = install(Backend(d), SMK, fm.SMK_VENDOR_LOADER, '--identity', d.identity(), '--force')
+        assert code == 6 and 'Nothing was written' in err and not d.upgrades and d.written is None, (mode, err)
+    # Even an exact loader name supplied by a package must never make MIDI MODE an ordinary resume.
+    for product, loader in ((SMK, 'ota-SMK-37 Pro_900'), (FM1, 'ota-FM-1_900')):
+        d = Device(product, loader, 'JamesOS', loader_port='JamesOS Update', mode='loader')
+        code, out, err = install(Backend(d), product, loader, '--port', 'JamesOS Update', '--force')
+        assert code == 6 and 'Nothing was written' in err and not d.upgrades and d.written is None, (loader, err)
 
 
 def test_vendor_loader_names():
@@ -413,13 +433,22 @@ def test_vendor_loader_names():
         d = Device('SMK-37 Pro_016', bad, 'FM-1 JamesOS', loader_port='JamesOS-K OTA', mode='loader')
         code, out, err = install(Backend(d), SMK, V)
         assert code in (3, 6) and not d.upgrades and d.written is None, bad
-    # FM-1: M-VAVE V16 starts the loader as ota-FM-1_016, any other source as ota-FM-1_015
-    d = Device('FM-1_016', 'ota-FM-1_016', 'FM-1')
-    code, out, err = install(Backend(d), FM1, 'ota-FM-1_015')
-    assert code == 0 and d.upgrades == ['app', 'loader'] and d.app == FM1, err
-    d = Device('FM-1_016', 'ota-FM-1_015', 'FM-1')
-    code, out, err = install(Backend(d), FM1, 'ota-FM-1_015')
-    assert code == 5 and d.written is None
+    # A keyboard in m-bootloader MIDI MODE or the JamesOS-K loader cannot resume a vendor transfer.
+    for number in ('900', '9260001'):
+        for mode in ('app', 'loader'):
+            src = 'SMK-37 Pro_' + number
+            d = Device(src, 'ota-' + src, 'SMK-37', mode=mode)
+            code, out, err = install(Backend(d), SMK, V, '--force')
+            assert code == 6 and not d.upgrades and d.written is None, (number, mode, err)
+    d = Device('SMK-37 Pro_9653597', SMK_LDR, 'SMK-37', mode='loader')
+    code, out, err = install(Backend(d), SMK, SMK_LDR)
+    assert code == 0 and d.upgrades == ['loader'] and d.written == SMK, err
+    # V16 needs its dedicated migration package, including when resuming a write.
+    for mode in ('app', 'loader'):
+        for loader in ('ota-FM-1_015', FM1_LDR):
+            d = Device('FM-1_016', 'ota-FM-1_016', 'FM-1', mode=mode)
+            code, out, err = install(Backend(d), FM1, loader, '--force')
+            assert code == 6 and 'V16' in err and not d.upgrades and d.written is None, (mode, loader, err)
     d = Device('FM-1_9673124', 'ota-FM-1_016', 'FM-1')
     code, out, err = install(Backend(d), FM1, 'ota-FM-1_015')
     assert code == 5 and d.written is None
@@ -427,7 +456,7 @@ def test_vendor_loader_names():
     code, out, err = install(Backend(d), FM1, 'ota-FM-1_015')
     assert code == 0 and d.app == FM1
     d = Device('FM-1_016', 'ota-FM-1_016', 'FM-1', mode='loader')      # resumed from V16
-    code, out, err = install(Backend(d), FM1, 'ota-FM-1_015')
+    code, out, err = install(Backend(d), FM1, 'ota-FM-1_016')
     assert code == 0 and d.upgrades == ['loader']
     # the FM-1 package that erases the project store (the validator names its loader ota-FM-1_016): V16 only,
     # and any other unit is refused before its update mode is even started

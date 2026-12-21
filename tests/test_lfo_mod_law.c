@@ -420,7 +420,20 @@ static void test_global_lfo(void)
       uint32_t slow = br_global_lfo_state.phase[0];
       br_global_lfo_state.phase[0] = 0u;
       br_master.global_lfo.rate = 100u; br_engine_render(bus, BR_BLOCK); br_engine_post_join_finish();
-      assert(slow > 0u && br_global_lfo_state.phase[0] > slow); }
+      assert(slow > 0u && br_global_lfo_state.phase[0] > slow);
+      /* On the low-pass stream CPU0 advances the global LFO before
+       * dispatch. Draining a pending join, including a failed dispatch,
+       * must never apply that advance a second time. */
+      uint32_t fast = br_global_lfo_state.phase[0];
+      br_global_lfo_state.phase[0] = 0u;
+      br_engine_render(bus, BR_BLOCK);
+      assert(br_post_join.pending == BR_POST_PENDING);
+      br_global_lfo_advance(br_post_join.n);
+      br_post_join.pending = BR_POST_CLOCK_ADVANCED;
+      br_engine_post_join_finish();
+      assert(!br_post_join.pending && br_global_lfo_state.phase[0] == fast);
+      br_engine_post_join_finish();
+      assert(br_global_lfo_state.phase[0] == fast); }
 }
 
 static void test_mono_voice_modes(void)

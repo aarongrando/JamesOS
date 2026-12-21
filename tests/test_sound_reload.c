@@ -46,7 +46,13 @@ static void turn_sounds(uint32_t seed)
     for (uint32_t l = 0u; l < BR_DRUM_LANES; ++l) {
         br_part[BR_DRUM_PART].lane_level[l] = 40u + (seed * 5u + l * 9u) % 80u;
         br_part[BR_DRUM_PART].sound.drum_voice_mask =
-            br_drum_set_lane_choice(br_part[BR_DRUM_PART].sound.drum_voice_mask, l, (seed + l) % 3u);
+            br_drum_set_lane_choice(br_part[BR_DRUM_PART].sound.drum_voice_mask, l, (seed + l) % 4u);
+        {   /* each lane's PITCH, DECAY and TONE (KIT SHAPE) */
+            volatile br_sound_t *kit = &br_part[BR_DRUM_PART].sound;
+            kit->drum_lane_tune = br_drum_set_lane_shape(kit->drum_lane_tune, l, (int32_t)((seed * 7u + l * 5u) % 49u) - 24);
+            kit->drum_lane_decay = br_drum_set_lane_shape(kit->drum_lane_decay, l, (int32_t)((seed + l * 3u) % 11u) - 5);
+            kit->drum_lane_tone = br_drum_set_lane_shape(kit->drum_lane_tone, l, (int32_t)((seed * 3u + l) % 11u) - 5);
+        }
     }
     br_part[BR_DRUM_PART].sound.drum_snap = 30u + seed % 60u;
     br_master.fx.filter = 30u + seed % 90u; br_master.fx.heat_amount = seed % 100u; br_master.comp.threshold = 20u + seed % 80u;
@@ -92,6 +98,8 @@ static void saved_bytes(uint8_t take[sizeof(br_session_t)])
                         for (uint32_t j = 0u; j < 7u; ++j) if (k * 7u + j < 38u) m |= (uint8_t)(1u << (1u + j));
                         take[br_v17_wire_at(i, rep, k)] = m;
                     }
+                    /* a lane_mute byte: the lane's DECAY and TONE are sound; its mute (bit 0) is left alone */
+                    if (i == BR_V17_ROW(K, lane_mute)) take[br_v17_wire_at(i, rep, k)] = 0xfeu;
                 }
             }
     }

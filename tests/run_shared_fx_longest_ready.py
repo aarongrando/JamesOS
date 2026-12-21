@@ -20,12 +20,12 @@ with tempfile.TemporaryDirectory(prefix='shared-fx-ready-') as tmp:
     planner = tmp / 'planner.o'
     subprocess.run(['cc', *flags, '-c', str(root / 'firmware/src/audio_fixed8_plan_unit.c'), '-o', str(planner)], check=True)
     results = []
-    for enabled in (0, 1):
+    for enabled, split in ((0, []), (1, []), (1, ["-DBR_AUDIO_FM1_SCHEDULER=1"])):
         exe = tmp / str(enabled)
-        subprocess.run(['cc', *flags, f'-DBR_AUDIO_SHARED_FX_LONGEST_READY={enabled}',
+        subprocess.run(['cc', *flags, *split, f'-DBR_AUDIO_SHARED_FX_LONGEST_READY={enabled}',
                         linker, str(root / 'tests/test_shared_fx_longest_ready.c'), str(planner),
                         '-o', str(exe), '-lm'], check=True)
         results.append(subprocess.check_output([str(exe)], text=True))
-    if results[0] != results[1]:
+    if len(set(results)) != 1:
         raise AssertionError('Unexpected result text differs between variants')
 print('PASS: shared FX ready selector variants')

@@ -10,13 +10,13 @@ A [Gjelly](https://gjelly.com/JamesOS) project by Aaron Grando, a.k.a. James Os.
 
 **[Install or update](https://gjelly.com/JamesOS/install/ptr)** · **[FM-1 manual](https://gjelly.com/JamesOS/manual)** · **[SMK-37 Pro manual](https://gjelly.com/JamesOS/manual-k)** · **[What's new](https://gjelly.com/JamesOS/whats-new)** · **[Command line](https://github.com/aarongrando/jamesos-cli)**
 
-## Public Test Realm · 1.1 · Build 9133
+## Public Test Realm · 1.1 · Build 9150
 
 Runs on every M-VAVE FM-1, older and newer, and as JamesOS-K on the SMK-37 Pro, SMK-37 Elite, Donner Starrykey 37 Play and EROK MKE-P37.
 
 The [PTR guide](https://gjelly.com/JamesOS/ptr) lists the current build for each instrument. Open the [installer](https://gjelly.com/JamesOS/install/ptr) in Chrome or Edge and connect your instrument with a USB data cable. The installer selects the matching package. Keep your instrument switched on and connected until the update finishes.
 
-**Back up your projects first.** Projects saved with build 9133 need a compatible 1.1 build. Stable 1.0.1 and PTR 3989 cannot open them.
+**Back up your projects first.** Projects saved with build 9150 need a compatible 1.1 build. Stable 1.0.1 and PTR 3989 cannot open them.
 
 ## FM-1 drums
 
@@ -30,7 +30,7 @@ See [keyboard controls](docs/CONTROLS.md) and [parameter locks](docs/PARAMETER-L
 
 ## Source
 
-The [build instructions](docs/BUILD.md) describe the compiler, SDK and per-instrument commands. The [source archive](https://github.com/aarongrando/JamesOS/releases/tag/v1.1-ptr-9133) includes the Plaits files. After cloning this repository, run `git submodule update --init firmware/plaits`.
+The [build instructions](docs/BUILD.md) describe the compiler, SDK and per-instrument commands. The [source archive](https://github.com/aarongrando/JamesOS/releases/tag/v1.1-ptr-9150) includes the Plaits files. After cloning this repository, run `git submodule update --init firmware/plaits`.
 
 To [report an issue](https://github.com/aarongrando/JamesOS/issues), include PTR and the build number on the TEMPO screen in the title. Include your model, what you did and what you heard or saw.
 

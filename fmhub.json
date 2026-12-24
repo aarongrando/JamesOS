@@ -2,7 +2,7 @@
   "what": "A groovebox for the FM-1: three polyphonic synth tracks on 24 Plaits engines (virtual analog, wavetable, two-operator FM, six-operator FM with DX7 banks, granular, physical modelling, speech, chiptune), a four-lane drum kit, a step sequencer and a song arranger, with 128 starting sounds.",
   "author": "Aaron Grando",
   "kinds": ["groove", "synth"],
-  "devices": ["m-vave-fm-1", "m-vave-smk-37-pro"],
+  "devices": ["m-vave-fm-1", "m-vave-smk-37-pro", "m-vave-smk-37-elite", "m-vave-mke-p37"],
   "editor": "https://gjelly.com/editor",
   "video": "https://www.youtube.com/watch?v=9Nd_h5yRimA",
   "cheat": "https://gjelly.com/JamesOS/manual#quick-start",

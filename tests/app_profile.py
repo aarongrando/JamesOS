@@ -25,3 +25,11 @@ def app_flags(flags, *, default):
     if selected != 'instrument':
         raise ValueError('BR_HOST_APP_PROFILE must be instrument or historical')
     return instrument_flags(flags)
+
+
+def app_profiles(flags):
+    """[(profile, flags)] for a case that covers both: the instrument settings, then the
+    historical ones. BR_HOST_APP_PROFILE keeps only the named one."""
+    selected = os.environ.get('BR_HOST_APP_PROFILE')
+    names = ('instrument', 'historical') if selected is None else (selected,)
+    return [(name, app_flags(flags, default=name)) for name in names]

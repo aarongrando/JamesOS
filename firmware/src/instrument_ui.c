@@ -2426,6 +2426,25 @@ static void br_length_turn(int32_t turn)
     br_message(text);
 }
 
+#if defined(FM1_PATTERN_TICK_CLAIM) && FM1_PATTERN_TICK_CLAIM
+extern int br_ps_runtime_service(void);
+extern int br_ps_runtime_reset_stopped(void);
+/* Stopped: a pattern still waiting for its bar line will not come. The app loop drops it at the end of its pass
+ * (br_ps_tick_service), but storage goes on in this one, and refuses the project while a pattern waits. */
+static void br_drop_waiting_pattern(void)
+{
+    uint32_t irq;
+    if (br_playing) return;
+    (void)br_ps_runtime_service();          /* a change whose bar line has passed is finished first */
+    if (!br_quiescent_transaction_begin()) return;
+    irq = br_foreground_irq_save();
+    (void)br_ps_runtime_reset_stopped();
+    br_foreground_irq_restore(irq);
+    br_quiescent_transaction_end();
+}
+#else
+#define br_drop_waiting_pattern() ((void)0)
+#endif
 /* SAVE, LOAD and NEW stop the transport themselves, as PLAY would, instead of asking the player to stop and wait
  * (owner, 28 Nov 2026); the storage code then silences what still rings. 0: the transport could not be stopped here
  * (it follows an external MIDI clock, or the foreground could not take the change). */
@@ -2437,10 +2456,11 @@ static int br_stop_for_storage(void)
     if (br_midi_clock_enabled && br_playing) br_engine_midi_transport(0xFCu);   /* CLOCK: the follower stops too */
 #endif
     br_count_in = 0u;
-    if (!br_playing) return 1;
+    if (!br_playing) { br_drop_waiting_pattern(); return 1; }
     if (!br_foreground_mutation_begin(&irq)) return 0;
     br_playing = 0u;
     br_foreground_mutation_end(irq);
+    br_drop_waiting_pattern();
     br_ui.redraw = 1u;
     return 1;
 }
@@ -9408,7 +9428,9 @@ static void br_draw_smk_patterns(uint32_t force)
 {
     static uint32_t old;
     static uint8_t next;
-    uint32_t key = br_ps_state.used | br_ps_state.active << 16 | br_ps_state.queued << 24;
+    /* The slot stays active when the player changes tracks. Its ring changes colour. */
+    uint32_t key = (br_ps_state.used | (uint32_t)br_ps_state.active << 16 |
+                    (uint32_t)br_ps_state.queued << 24) ^ (br_ui_accent * 31u);
     for (uint32_t row = 0; row < 2u; ++row) {
         if (!br_band(&old, &next, key, row, force)) continue;
         cv_begin(240, 32, BR_BACKGROUND);

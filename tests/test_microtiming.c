@@ -17,7 +17,7 @@ static void setup(void) {
     br_seq_synth_condition[0][0]=br_seq_synth_condition[0][1]=0u;
     br_seq_synth_micro[0][0]=br_seq_synth_micro[0][1]=0;
     br_snapshot(0); br_select_mode(0); br_build_effective(0);
-    br_seq_frames[0]=br_seq_gate_frames[0]=0u; br_seq_note[0]=255u;
+    br_seq_frames[0]=br_seq_gate_frames[0]=br_seq_carry[0]=0u; br_seq_note[0]=255u;
     br_seq_next[0]=br_seq_started[0]=br_seq_deferred_off[0]=0u;
     br_seq_cycle[0]=0u; br_micro_active[0]=0u;
     br_playing=1u;
@@ -136,7 +136,7 @@ int main(void) {
     br_seq_kit_velocity[0][0]=br_seq_kit_velocity[1][1]=100u;
     br_seq_kit_condition[0][0]=br_seq_kit_condition[1][1]=0u;
     br_snapshot(BR_DRUM_PART); br_select_mode(BR_DRUM_PART); br_build_effective(BR_DRUM_PART);
-    br_seq_frames[BR_DRUM_PART]=0u; br_seq_next[BR_DRUM_PART]=0u; br_seq_started[BR_DRUM_PART]=0u;
+    br_seq_frames[BR_DRUM_PART]=br_seq_carry[BR_DRUM_PART]=0u; br_seq_next[BR_DRUM_PART]=0u; br_seq_started[BR_DRUM_PART]=0u;
     br_micro_active[BR_DRUM_PART]=0u;
     memset(br_seq_lane_gate_frames[BR_DRUM_PART],0,sizeof br_seq_lane_gate_frames[BR_DRUM_PART]);
     br_playing=1; duration=br_step_base_duration(BR_DRUM_PART); unit=duration/8u;
@@ -146,7 +146,7 @@ int main(void) {
     br_seq_process(BR_DRUM_PART,1); assert(br_seq_lane_gate_frames[BR_DRUM_PART][1]);
     /* The expanded range also schedules crossing kit lanes independently. */
     br_seq_kit_micro[0][0]=7; br_seq_kit_micro[1][1]=-7;
-    br_seq_frames[BR_DRUM_PART]=0u; br_seq_next[BR_DRUM_PART]=0u; br_seq_started[BR_DRUM_PART]=0u;
+    br_seq_frames[BR_DRUM_PART]=br_seq_carry[BR_DRUM_PART]=0u; br_seq_next[BR_DRUM_PART]=0u; br_seq_started[BR_DRUM_PART]=0u;
     br_micro_active[BR_DRUM_PART]=0u;
     memset(br_seq_lane_gate_frames[BR_DRUM_PART],0,sizeof br_seq_lane_gate_frames[BR_DRUM_PART]);
     br_seq_process(BR_DRUM_PART,unit); assert(!br_seq_lane_gate_frames[BR_DRUM_PART][0] && !br_seq_lane_gate_frames[BR_DRUM_PART][1]);

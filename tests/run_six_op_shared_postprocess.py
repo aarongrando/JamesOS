@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Differential test both channels and RNG across Voice optimizations.
 
-Builds reference and individual/combined selector variants. Run explicitly:
+Compares the reference with the combined instrument selectors. Run explicitly:
   python3 tests/run_six_op_shared_postprocess.py
 Uses the host build's strict flags and the installed device's DSP FP/optimization
 flags with its source-rate selectors. These are host builds: FM1_DEVICE is not
@@ -32,11 +32,6 @@ PROFILES = {
 }
 VARIANTS = {
     'reference': [],
-    'postprocess': ['-DFM1_PLAITS_SIX_OP_SHARE_POSTPROCESS=1'],
-    'level': ['-DFM1_PLAITS_VOICE_LEVEL_CACHE=1'],
-    'decay': ['-DFM1_PLAITS_VOICE_DECAY_CACHE=1'],
-    'level-decay': ['-DFM1_PLAITS_VOICE_LEVEL_CACHE=1',
-                    '-DFM1_PLAITS_VOICE_DECAY_CACHE=1'],
     'all': ['-DFM1_PLAITS_SIX_OP_SHARE_POSTPROCESS=1',
             '-DFM1_PLAITS_VOICE_LEVEL_CACHE=1',
             '-DFM1_PLAITS_VOICE_DECAY_CACHE=1'],

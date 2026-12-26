@@ -306,30 +306,27 @@ def tc(tool, *args):
     else:
         cmd = [str(toolchain() / tool), *rel]
     cmd, by_llvm = llvm_rewrite(tool0, args, cmd)  # pi32v2-llvm variant hook (no effect otherwise)
-    r = subprocess.run(cmd, cwd=SRC, capture_output=True, text=True)
-    if r.returncode:
-        sys.stderr.write(r.stdout + r.stderr)
-        raise SystemExit(f"build: {tool} failed")
-    if r.stderr.strip():
-        sys.stderr.write(r.stderr)
-    vdir = os.environ.get("FM1_LLVM_VERIFY")     # llvm-port: recompile each LLVM unit with the machine verifier on
+    vdir = os.environ.get("FM1_LLVM_VERIFY")
     if vdir and by_llvm and tool0.startswith("cc") and "-o" in cmd and "-c" in cmd:
-        i = cmd.index("-o"); name = cmd[i + 1].replace("/", "__")
-        v = cmd[:i] + ["-o", str(Path(vdir, name + ".tmp.o"))] + cmd[i + 2:] + ["-mllvm", "-verify-machineinstrs"]
-        rv = subprocess.run(v, cwd=SRC, capture_output=True, text=True)
-        diagnostics = rv.stdout + rv.stderr
-        bad = rv.returncode or "Bad machine code" in diagnostics
-        marker = Path(vdir, name + (".FAIL" if bad else ".ok"))
-        marker.write_text(f"rc={rv.returncode}\n" + (diagnostics if bad else ""))
-        if bad:
-            sys.stderr.write(diagnostics)
-            raise SystemExit(f"build: LLVM machine verifier failed for {cmd[i + 1]} (see {marker})")
+        from verified_compile import compile_verified
+        cache = None if check_runtime_ram.PINS_STRICT else os.environ.get("FM1_VERIFIED_CACHE")
+        out = compile_verified(cmd, SRC, vdir, cache)
+        i = cmd.index("-o")
+        name = cmd[i + 1]
         # Schedule Plaits R3 instructions only after the machine verifier passes.
         if Path(cmd[i + 1]).name.startswith("plaits_upstream_plaits_dsp_") and name.endswith(".cc.o"):
             source, = [Path(arg) for arg in cmd if arg.endswith(".cc")]
             subprocess.run([sys.executable, "-B", "firmware/plaits/build/r3_schedule.py",
                             Path(cmd[0]).parents[2] / "llvm/bin", cmd[i + 1], source.stem], cwd=SRC, check=True)
-    return llvm_post(tool0, args, cmd, by_llvm, r.stdout)   # pi32v2-llvm variant hook
+    else:
+        r = subprocess.run(cmd, cwd=SRC, capture_output=True, text=True)
+        if r.returncode:
+            sys.stderr.write(r.stdout + r.stderr)
+            raise SystemExit(f"build: {tool} failed")
+        if r.stderr.strip():
+            sys.stderr.write(r.stderr)
+        out = r.stdout
+    return llvm_post(tool0, args, cmd, by_llvm, out)
 
 
 def tc_all(*cmds):
@@ -462,29 +459,33 @@ def plaits_cold_tu_os():
 # instructions. Keep the voice adapter and unlisted units unchanged.
 PLAITS_SCHEDULE = {
     "chords/chord_bank.cc": [],
-    "engine/additive_engine.cc": [],
+    "engine/additive_engine.cc": ["-pi32v2-enable-pair-sched=false"],
     "engine/bass_drum_engine.cc": ["-misched-regpressure=false"],
     "engine/chord_engine.cc": [],
-    "engine/fm_engine.cc": [],
-    "engine/grain_engine.cc": [],
-    "engine/hi_hat_engine.cc": [],
-    "engine/noise_engine.cc": [],
-    "engine/particle_engine.cc": ["-pre-RA-sched=list-hybrid"],
+    "engine/fm_engine.cc": ["-pre-RA-sched=list-burr"],
+    "engine/grain_engine.cc": ["-pre-RA-sched=list-hybrid", "-pi32v2-enable-pair-sched=false"],
+    "engine/hi_hat_engine.cc": ["-inline-threshold=400"],
+    "engine/noise_engine.cc": ["-misched-prera-direction=bottomup"],
+    "engine/particle_engine.cc": ["-pi32v2-enable-pair-sched=false"],
     "engine/snare_drum_engine.cc": ["-misched-prera-direction=bottomup"],
     "engine/string_engine.cc": [],
-    "engine/swarm_engine.cc": ["-pre-RA-sched=list-hybrid"],
+    "engine/swarm_engine.cc": ["-pi32v2-enable-packetize=false"],
     "engine/virtual_analog_engine.cc": [],
     "engine/waveshaping_engine.cc": ["-misched-prera-direction=bottomup"],
-    "engine/wavetable_engine.cc": ["-pre-RA-sched=list-hybrid", "-enable-misched=false"],
+    "engine/wavetable_engine.cc": ["-pre-RA-sched=list-ilp", "-pi32v2-enable-pair-sched=false"],
+    "engine2/chiptune_engine.cc": ["-misched-prera-direction=bottomup"],
     "engine2/phase_distortion_engine.cc": [],
-    "engine2/six_op_engine.cc": ["-misched-regpressure=false"],
+    "engine2/six_op_engine.cc": ["-pre-RA-sched=list-ilp"],
     "engine2/string_machine_engine.cc": [],
-    "engine2/virtual_analog_vcf_engine.cc": ["-misched-prera-direction=bottomup"],
+    "engine2/virtual_analog_vcf_engine.cc": ["-pre-RA-sched=list-ilp"],
     "engine2/wave_terrain_engine.cc": ["-pre-RA-sched=list-ilp"],
-    "fm/algorithms.cc": [],
+    "fm/algorithms.cc": ["-pi32v2-enable-pair-sched=false"],
     "fm/dx_units.cc": [],
-    "physical_modelling/string.cc": [],
+    "physical_modelling/resonator.cc": ["-pre-RA-sched=list-burr", "-pi32v2-enable-pair-sched=false"],
+    "physical_modelling/string.cc": ["-misched-prera-direction=bottomup"],
     "physical_modelling/string_voice.cc": [],
+    "speech/lpc_speech_synth.cc": ["-pre-RA-sched=list-hybrid", "-pi32v2-enable-pair-sched=false"],
+    "voice.cc": ["-pre-RA-sched=list-burr"],
 }
 
 

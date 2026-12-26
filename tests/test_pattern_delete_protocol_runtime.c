@@ -37,4 +37,37 @@ int main(void){pdg_gate gate={0};pdp_ops protocol={0,review_delete,perform_delet
  memset(&gate,0,sizeof gate);start_review(&gate,&protocol,req,reply,4,0,PDG_UNAVAILABLE);
  assert(pdp_dispatch(&gate,&protocol,PDP_COMMIT,req,63,2,reply,&n)&&performs==2);assert(fm1_fixed_runtime_export(&runtime,0,copy,sizeof copy,&length,name)==PFS_EMPTY);
  puts("PASS: reviewed protocol and project runtime preserve other slots and reject stale reviews");return 0;}
+#else
+/* The website's project-delete-interop.node-check.js sends "cc hexdata" lines.
+ * Keep one simulated flash and gate alive across review, commit and lost replies. */
+int main(void) {
+    pdg_gate gate = {0};
+    pdp_ops protocol = {0, review_delete, perform_delete};
+    uint32_t now = 1;
+    char line[256];
+    setup();
+    setvbuf(stdout, NULL, _IONBF, 0);
+    while (fgets(line, sizeof line, stdin) && line[0] != 'Q') {
+        unsigned cmd, n, length = 0;
+        uint8_t body[63], reply[PDP_MAX_REPLY];
+        if (sscanf(line, "%2x", &cmd) != 1 || line[2] != ' ') { puts("-"); continue; }
+        char *p = line + 3;
+        while (length < sizeof body && p[0] && p[0] != '\n' && p[1] && p[1] != '\n') {
+            if (sscanf(p, "%2hhx", &body[length]) != 1) break;
+            length++;
+            p += 2;
+        }
+        if (*p != '\n') { puts("-"); continue; }
+        if (cmd == 0xe0 && !length) {
+            memcpy(reply, "PDL\1", 4);
+            n = 4;
+        } else if (!pdp_dispatch(&gate, &protocol, cmd, body, length, now++, reply, &n)) {
+            puts("-");
+            continue;
+        }
+        for (unsigned i = 0; i < n; i++) printf("%02x", reply[i]);
+        putchar('\n');
+    }
+    return 0;
+}
 #endif

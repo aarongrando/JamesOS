@@ -261,6 +261,43 @@ int main(void)
     ticks(50); stop();
     printf("lender T3 to SPEECH mid-note: its borrowers stopped first ok\n");
 
+#if BR_FX_GLOBAL_DELAY
+    /* All tracks share the delay in line 0; the other lines play nothing, whatever the sends. So with every
+     * delay up a 4th note takes one of those, and the shared delay plays on. */
+    sound(1, 15); sound(2, 15);
+    delay_send(0, 40); delay_send(1, 40); delay_send(2, 40); delay_send(3, 40);
+    ticks(20);
+    clear(); step(0, 0, 60, 4, 7, 11);
+    start(); ticks(12);
+    assert(voice_with(0, 64) && voice_with(0, 67) && voice_with(0, 71));
+    assert(br_chord_voice[BR_CHORD_DELAY_VOICE + 1u].part == 0u && !br_chord_voice[BR_CHORD_DELAY_VOICE + 1u].delay_in_use);
+    assert(br_fx_delay_lent == 1u << 1);
+    ticks(100);
+    {
+        uint32_t echo = 0u;
+        for (uint32_t i = 0; i < BR_FX_DELAY_SAMPLES; ++i) echo |= br_delay_line[0][i] != 0;
+        assert(echo && br_gd_state.delay_ring && !(br_fx_delay_lent & 1u));
+    }
+    stop();
+    assert(!br_fx_delay_lent);
+    for (uint32_t i = 0; i < BR_FX_DELAY_SAMPLES; ++i) assert(br_delay_line[1][i] == 0);
+    printf("every send up: the 4th note takes an unused line, the shared delay plays on ok\n");
+
+    /* The shared delay gives way only when no other memory is left: six notes take voices 0 and 1 and lines
+     * 1 to 3, then line 0. It comes back while the sequencer still runs. */
+    sound(1, 13); delay_send(1, 40); ticks(20);
+    clear(); step(0, 0, 60, 4, 7, 11); step(1, 0, 48, 3, 7, 10);
+    refusals = br_chord_refusals;
+    start(); ticks(14);
+    assert(sounding() == 6u && br_chord_refusals == refusals && br_chord_voice[2].part == 255u);
+    assert(br_fx_delay_lent == 15u && br_chord_voice[BR_CHORD_DELAY_VOICE].delay_in_use);
+    for (uint32_t q = 1u; q < BR_PARTS; ++q) assert(!br_chord_voice[BR_CHORD_DELAY_VOICE + q].delay_in_use);
+    { uint32_t t; for (t = 0; t < 1000u && (br_fx_delay_lent & 1u); ++t) tick(); }
+    assert(br_playing && !(br_fx_delay_lent & 1u));
+    stop();
+    assert(!br_fx_delay_lent);
+    printf("six notes with every send up: the shared delay's line goes last and comes back ok\n");
+#else
     /* Playing delays give way before notes, T3's first; the drums' never. Only voices 0 and 1 have memory
      * that changes no sound here (T2, T3 on SPEECH lend nothing), and every delay plays. */
     sound(1, 15); sound(2, 15);
@@ -276,6 +313,7 @@ int main(void)
     assert(!br_fx_delay_lent);
     for (uint32_t i = 0; i < BR_FX_DELAY_SAMPLES; ++i) assert(br_delay_line[2][i] == 0);
     printf("after the chord: T3's line returned and zeroed ok\n");
+#endif
 
     /* An unused delay line stays lent between chords while the sequencer runs; stop returns it. */
     delay_send(0, 0); delay_send(1, 0); delay_send(2, 0); delay_send(3, 0);
@@ -597,6 +635,6 @@ int main(void)
             tap(BTN_PLAY); assert(!br_playing); ticks(400);
         }
     printf("a note struck again while its first voice waits: nothing held after its key is up ok\n");
-    printf("chord voices: all passed\n");
+    printf("chord voices (%s): all passed\n", BR_FX_GLOBAL_DELAY ? "global delay" : "a delay per track");
     return 0;
 }

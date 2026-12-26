@@ -150,6 +150,29 @@ static uint32_t pattern_select(unsigned k) { uint8_t b = (uint8_t)k; return requ
 
 static uint32_t rng = 0x1234567u;
 static uint32_t rnd(void) { rng = rng * 1664525u + 1013904223u; return rng >> 8; }
+/* A drum hit whose byte 7 holds a sound of its own (bits 6-7), a retrigger spacing (3-5) and 1..7 extra hits (0-2).
+ * Over 16 steps a lane has every sound four times; two patterns with adjacent numbers differ in sound at every step. */
+static void sound_record(unsigned pattern, unsigned lane, unsigned at, uint8_t *r)
+{
+    memset(r, 0, JCP_STEP_BYTES);
+    r[0] = (uint8_t)(1u | (at & 1u) << 2); r[1] = (uint8_t)(48u + lane); r[2] = (uint8_t)(90u + at); r[3] = 16u;
+    r[7] = (uint8_t)(((at + lane + pattern) & 3u) << 6 | ((at + 3u * pattern) & 7u) << 3 | (1u + (at + lane) % 7u));
+}
+/* The pattern's four drum lanes, read by STEPS_READ and (by number or PLAYING) STEPS_SPARSE, are exactly `want`. */
+static void check_drums(unsigned pattern, record want[BR_DRUM_LANES][BR_STEPS])
+{
+    static record got[BR_STEPS], some[7][BR_STEPS]; unsigned parts;
+    if (pattern != LIVE) CHECK(sparse(pattern, some, &parts) == JCP_OK);
+    for (unsigned l = 0u; l < BR_DRUM_LANES; ++l) {
+        CHECK(read_lane(pattern, BR_SYNTH_PARTS + l, got) == JCP_OK);
+        for (unsigned s = 0u; s < BR_STEPS; ++s) {
+            CHECK(got[s][0] == want[l][s][0] && got[s][7] == want[l][s][7]);
+            if (!(want[l][s][0] & 1u)) continue;                /* an empty step: only that it is empty, byte 7 too */
+            CHECK(!memcmp(got[s], want[l][s], JCP_STEP_BYTES));
+            if (pattern != LIVE) CHECK(!memcmp(some[BR_SYNTH_PARTS + l][s], want[l][s], JCP_STEP_BYTES));
+        }
+    }
+}
 /* A step record as a client might send it: mostly valid, some off, some that must be refused. */
 static void random_record(unsigned k, uint8_t *r)
 {
@@ -394,6 +417,43 @@ int main(void)
       CHECK(read_pattern(LIVE, b) == JCP_OK && !memcmp(a, b, sizeof a));
       printf("stored and live writes agree: %u steps sent to both, every field equal\n", n); }
     mark_pattern(2); mark_pattern(7); select_stopped(0);       /* small again: the store has room */
+
+    /* 5b. A drum step's own sound shares byte 7 with its retriggers (random_record sends retriggers only). Pattern 1
+     *     is the active one, pattern 2 the stored one, with a different sound at every step. Each reads back as sent;
+     *     a write to one leaves the other as it was; both survive a switch, which encodes one and decodes the other. */
+    { static record drums[2][BR_DRUM_LANES][BR_STEPS]; unsigned l;
+      memset(drums, 0, sizeof drums);
+      select_stopped(1);
+      for (l = 0u; l < BR_DRUM_LANES; ++l) for (s = 0u; s < 16u; ++s) for (k = 0u; k < 2u; ++k) sound_record(1u + k, l, s, drums[k][l][s]);
+      for (l = 0u; l < BR_DRUM_LANES; ++l) {
+          CHECK(write_steps(LIVE, BR_SYNTH_PARTS + l, 0, 16, drums[0][l][0]) == JCP_OK && reply_n == 18u);
+          for (s = 0u; s < 16u; ++s) CHECK(reply[2 + s] == JCP_OK && br_seq_kit_retrig[s][l] == drums[0][l][s][7]);
+      }
+      assert(!br_pattern_snapshot_capture(&before));
+      for (l = 0u; l < BR_DRUM_LANES; ++l) {
+          CHECK(write_steps(2, BR_SYNTH_PARTS + l, 0, 16, drums[1][l][0]) == JCP_OK && reply_n == 18u);
+          for (s = 0u; s < 16u; ++s) CHECK(reply[2 + s] == JCP_OK);
+      }
+      assert(!br_pattern_snapshot_capture(&after));
+      CHECK(!memcmp(&before, &after, sizeof before));           /* stored writes: no active field changed */
+      check_drums(LIVE, drums[0]); check_drums(PLAYING, drums[0]); check_drums(1, drums[0]); check_drums(2, drums[1]);
+
+      /* One step in each: only the sound changes, then only the retriggers, then the step goes off and takes its
+       * sound with it. After every write both patterns are read whole. */
+      for (k = 0u; k < 2u; ++k) for (unsigned edit = 0u; edit < 3u; ++edit) {
+          uint8_t *r = drums[k][2][5];
+          if (edit == 0u) r[7] ^= 0xC0u; else if (edit == 1u) r[7] ^= 0x3Fu; else memset(r, 0, JCP_STEP_BYTES);
+          CHECK(write_steps(k ? 2u : LIVE, BR_SYNTH_PARTS + 2u, 5, 1, r) == JCP_OK && reply[2] == JCP_OK);
+          check_drums(1, drums[0]); check_drums(2, drums[1]);
+      }
+
+      select_stopped(2);                                        /* 2 is now live, 1 stored */
+      for (l = 0u; l < BR_DRUM_LANES; ++l) for (s = 0u; s < BR_STEPS; ++s) CHECK(br_seq_kit_retrig[s][l] == drums[1][l][s][7]);
+      check_drums(LIVE, drums[1]); check_drums(1, drums[0]);
+      select_stopped(1);
+      check_drums(LIVE, drums[0]); check_drums(2, drums[1]);
+      mark_pattern(1); mark_pattern(2); select_stopped(0); }    /* as section 5 left them */
+    puts("drum sounds: each step's own sound and its retriggers, active and stored, apart and through a switch");
 
     /* 6. Refusals, and requests of the wrong length. */
     { record one = {1, 60, 100, 16, 0, 0, 0, 0, 0, 0}; uint8_t q[6] = {0, 0, 0, 1, FM1_PATTERN_COUNT, 0}, sq[4] = {FM1_PATTERN_COUNT, 0x7F, 0, 0};

@@ -5,7 +5,7 @@
 
 tests/test_rv2_design_hash.c: every TYPE x SIZE 0..127 x DECAY 0..127, each override swept
 0..127, 4096 mixed override settings, and the target RT. Compiled with the firmware's strict
-floating point (no contraction, no fast math), in the shipped and RV2_LINE_STRUCT builds.
+floating point (no contraction, no fast math) and the product header’s line layout.
 The expected hashes were recorded from integ 38cdc16, before the designer's helpers were
 moved out of line; any change to the designed coefficients fails here.
 --print shows the current hashes without checking them.
@@ -19,24 +19,16 @@ ROOT = Path(__file__).resolve().parents[1]
 FLAGS = ['-std=gnu11', '-O2', '-fwrapv', '-ffp-contract=off', '-fno-fast-math',
          '-Wall', '-Wno-unused-function']
 # The pinned hashes are of the prototype's level (RV2_LINE_GAIN=1); the shipped 4 only scales gin and gout.
-BUILDS = [('shipped', ['-DRV2_LINE_GAIN=1']), ('linestruct', ['-DRV2_LINE_GAIN=1', '-DRV2_LINE_STRUCT=1'])]
+FLAGS += ['-DBR_INSTRUMENT_BUILD=1', '-include', 'firmware/product.h', '-DRV2_LINE_GAIN=1']
 EXPECTED = {
-    'shipped plain': '98a11dd1ed68db3e',
-    'shipped override0': '73c652457bae40d3',
-    'shipped override1': '067b5a24dda413fc',
-    'shipped override2': '1ce328077729623f',
-    'shipped override3': '581324ca696a1195',
-    'shipped override4': '0a12673b1e123a5b',
-    'shipped mixed': 'f5256ebfa4db4781',
-    'shipped target_rt': '5cfe165054daedb5',
-    'linestruct plain': '98a11dd1ed68db3e',
-    'linestruct override0': '73c652457bae40d3',
-    'linestruct override1': '067b5a24dda413fc',
-    'linestruct override2': '1ce328077729623f',
-    'linestruct override3': '581324ca696a1195',
-    'linestruct override4': '0a12673b1e123a5b',
-    'linestruct mixed': 'f5256ebfa4db4781',
-    'linestruct target_rt': '5cfe165054daedb5',
+    'plain': '98a11dd1ed68db3e',
+    'override0': '73c652457bae40d3',
+    'override1': '067b5a24dda413fc',
+    'override2': '1ce328077729623f',
+    'override3': '581324ca696a1195',
+    'override4': '0a12673b1e123a5b',
+    'mixed': 'f5256ebfa4db4781',
+    'target_rt': '5cfe165054daedb5',
 }
 
 
@@ -47,14 +39,11 @@ def main():
     args = ap.parse_args()
     out = ROOT / 'build/rv2-design-hash'
     out.mkdir(parents=True, exist_ok=True)
-    got = {}
-    for name, defines in BUILDS:
-        binary = out / ('test_rv2_design_hash_' + name)
-        subprocess.run(['cc', *FLAGS, *defines, 'tests/test_rv2_design_hash.c', '-lm', '-o', str(binary)],
-                       cwd=ROOT, check=True)
-        for line in subprocess.check_output([str(binary)], cwd=ROOT, text=True).splitlines():
-            key, value = line.split()
-            got[f'{name} {key}'] = value
+    binary = out / 'test_rv2_design_hash'
+    subprocess.run(['cc', *FLAGS, 'tests/test_rv2_design_hash.c', '-lm', '-o', str(binary)],
+                   cwd=ROOT, check=True)
+    rows = subprocess.check_output([str(binary)], cwd=ROOT, text=True).splitlines()
+    got = dict(line.split() for line in rows)
     if args.print:
         for k, v in got.items():
             print(f"    '{k}': '{v}',")

@@ -26,14 +26,14 @@ int main(void)
     br_ui.page = BR_PAGE_FX;
     br_ui.screen[BR_PAGE_FX] = BR_FX_DELAY;
     assert(br_fx_global_effect_page(BR_FX_REVERB));
-    assert(!!br_fx_global_effect_page(BR_FX_DELAY) == !!BR_FX_GLOBAL_DELAY);
+    assert(br_fx_global_effect_page(BR_FX_DELAY));
     assert(!br_fx_global_effect_page(BR_FX_SENDS));
     /* Screen order: sends, the track's drive and modulation, then the shared delay and reverb. */
     assert(BR_FX_SENDS == 0 && BR_FX_DRIVE == 1 && BR_FX_MOD == 2 && BR_FX_DELAY == 3 && BR_FX_REVERB == 4);
-    assert(br_fx_send_global(3u) && !!br_fx_send_global(1u) == !!BR_FX_GLOBAL_DELAY && !br_fx_send_global(0u) && !br_fx_send_global(2u));
-    assert(!strcmp(br_header_title(), "FX / DELAY"));   /* shared or not: the scope badge and the colour say global */
+    assert(br_fx_send_global(3u) && br_fx_send_global(1u) && !br_fx_send_global(0u) && !br_fx_send_global(2u));
+    assert(!strcmp(br_header_title(), "FX / DELAY"));
     for (uint32_t selected = 0; selected < BR_PARTS; ++selected) {
-        uint32_t owner = BR_FX_GLOBAL_DELAY ? 0u : selected;
+        const uint32_t owner = 0;  /* All tracks edit the same delay. */
         br_ui.part = selected;
         for (uint32_t knob = 0; knob < 4u; ++knob) {
             uint32_t rev[BR_PARTS], send[BR_PARTS], time[BR_PARTS], feedback[BR_PARTS], engine[BR_PARTS];

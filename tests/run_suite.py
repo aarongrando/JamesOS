@@ -8,7 +8,7 @@
 
 Configurations (tests/host_target.py CONFIGS): fm1 and smk37, the two instrument builds, both with
 polyphony (the builds without it were retired on 29 Nov 2026). The interface is always HD. Never touches
-hardware. Builds the host DSP objects once for the configuration (tools/build_braids_host.sh),
+hardware. Builds shared host DSP only when a selected runner uses it (tools/build_braids_host.sh),
 then runs the runners, --jobs at a time (default: the number of performance cores; --jobs 1 runs
 them one at a time in name order, as before). The shared DSP objects are read-only while the
 runners run, so a runner that tried to rebuild or delete them would fail visibly instead of
@@ -229,7 +229,6 @@ LOGIC = {
     'run_pattern_raw_export_runtime.py',
     'run_pattern_salvage_runtime.py',
     'run_pattern_save_cut_runtime.py',
-    'run_pattern_sector_diagnostic.py',
     'run_pattern_sector_panel_combined.py',
     'run_pattern_target_ui_lock2.py',
     'run_pattern_v16_only.py',
@@ -311,6 +310,14 @@ def reuse_args(runner):
     return []
 
 
+def needs_dsp(runner):
+    """Also cover direct object users that have no --reuse-dsp option."""
+    if reuse_args(runner):
+        return True
+    text = runner.read_text(errors='replace')
+    return any(token in text for token in ('build/host', 'plaits_reference', 'build_braids_host.sh'))
+
+
 class Scheduler:
     """Run runners `limit` at a time; a flaky failure is re-queued (up to `retries` attempts,
     not before `pause` seconds) and halves the limit for the rest of the run."""
@@ -376,7 +383,7 @@ def runners_for(cfg, only=()):
     return names
 
 
-def quick_selection(cfg, changed, for_files=(), areas=()):
+def quick_selection(cfg, changed, for_files=(), areas=(), only=()):
     """QUICK MODE: choose the runners (tests/suite_changed.py) and print the choice. `changed` is the
     --changed BASE (None: not given), for_files the --for files, areas the --area group names."""
     names = [r.name for r in runners_for(cfg) if not skip_reason(r.name, cfg)]
@@ -396,6 +403,9 @@ def quick_selection(cfg, changed, for_files=(), areas=()):
         chosen |= c3
         why[f'--area {",".join(areas)}'] = f'group(s): {len(c3)} runner(s)'
         causes.append((f'--area {",".join(areas)}', len(c3)))
+    if only:
+        chosen.intersection_update(p.name for p in runners_for(cfg, only))
+        why['--only'] = f'{len(chosen)} matching named runner(s)'
     quick = {'base': base, 'changed_files': files, 'why': why,
              'chosen': sorted(chosen), 'skipped': sorted(set(names) - chosen), 'of': len(names)}
     print(f'QUICK MODE: base {(base or "-")[:12]}, {len(files)} changed file(s)', flush=True)
@@ -405,8 +415,21 @@ def quick_selection(cfg, changed, for_files=(), areas=()):
     if broad:
         print('  ' + broad)
     print(f'  chosen ({len(chosen)}): ' + ' '.join(sorted(chosen)))
-    print(f'  skipped ({len(quick["skipped"])}): ' + ' '.join(quick['skipped']), flush=True)
+    print(f'  outside selection: {len(quick["skipped"])}', flush=True)
     return quick
+
+
+def summary(entries, mode):
+    counts = {k: sum(r['status'] == k for r in entries) for k in ('pass', 'fail', 'needs arguments', 'timeout', 'skip')}
+    return dict(counts, total=len(entries), mode=mode)
+
+
+def selector_list(value):
+    """An empty shell expansion must never turn a targeted command into a full run."""
+    parts = [item.strip() for item in value.split(',') if item.strip()]
+    if not parts:
+        raise argparse.ArgumentTypeError('expected a nonempty selection')
+    return parts
 
 
 def main(argv=None):
@@ -415,7 +438,7 @@ def main(argv=None):
                     help='a named configuration (default fm1: FM-1 with polyphony, the device default)')
     ap.add_argument('--baseline', help='baseline JSON (default tests/baselines/host-<config>.json); "none" skips')
     ap.add_argument('--out', help='result JSON (default build/host-suite-<config>.json)')
-    ap.add_argument('--only', default='', help='comma-separated runner names (comparison then covers only these); with '
+    ap.add_argument('--only', type=selector_list, default=(), help='comma-separated runner names (comparison then covers only these); with '
                                                '--changed/--for/--area: run only the chosen runners among these')
     ap.add_argument('--timeout', type=int, default=2400, help='seconds per runner')
     ap.add_argument('--jobs', type=int, default=0,
@@ -429,17 +452,17 @@ def main(argv=None):
                     help='also build the logic runners with -fsanitize=address,undefined (findings are '
                          'reported, not the default)')
     ap.add_argument('--changed', nargs='?', const='', default=None, metavar='BASE',
-                    help='QUICK MODE: run only the runners the files changed since BASE (default: git '
-                         'merge-base HEAD integ, plus uncommitted and untracked files) can affect '
+                    help='QUICK MODE: run only the runners the files changed since BASE (default: '
+                         'HEAD, including staged, unstaged and untracked files) can affect '
                          '(tests/suite_changed.py). Never a substitute for the full suite.')
-    ap.add_argument('--for', dest='for_files', default='', metavar='FILE[,FILE]',
+    ap.add_argument('--for', dest='for_files', type=selector_list, default=(), metavar='FILE[,FILE]',
                     help='QUICK MODE: select as if these whole files changed (runners executing any function '
                          'of a firmware file; otherwise the --changed file rule)')
-    ap.add_argument('--area', default='', metavar='NAME[,NAME]',
+    ap.add_argument('--area', type=selector_list, default=(), metavar='NAME[,NAME]',
                     help='QUICK MODE: run the named runner group(s) of tests/suite_changed.py GROUPS: '
                          + ', '.join(suite_changed.GROUPS))
     ap.add_argument('--dry-run', action='store_true',
-                    help='with --changed, --for or --area: print the runners it would choose and skip, run nothing')
+                    help='with --changed, --for or --area: show the selected runners and excluded count without building')
     ap.add_argument('--record-funcs', action='store_true',
                     help='record which firmware functions each passing runner executes '
                          '(build/suite-funcs-<config>.json, merged with --only; function-level quick mode)')
@@ -447,20 +470,25 @@ def main(argv=None):
                     help='do not record the dependency map quick mode uses (recorded by every full run)')
     ap.add_argument('--retry-pause', type=int, default=15, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
-    for_files = [f.strip() for f in a.for_files.split(',') if f.strip()]
-    areas = [x.strip() for x in a.area.split(',') if x.strip()]
+    for_files = [Path(f).as_posix() for f in a.for_files]
+    areas = a.area
     bad = [x for x in areas if x not in suite_changed.GROUPS]
     if bad:
         ap.error(f'--area: unknown group {", ".join(bad)} (known: {", ".join(suite_changed.GROUPS)})')
     targeted = a.changed is not None or bool(for_files) or bool(areas)
+    cfg = host_target.CONFIGS[a.config]
+    only = set(a.only)
+    if only:
+        known = {name for path in runners_for(cfg) for name in (path.name, path.stem)}
+        if only - known:
+            ap.error('--only: expected known runner names, got ' + ', '.join(sorted(only - known)))
+    quick = quick_selection(cfg, a.changed, for_files, areas, only) if targeted else None
     if a.dry_run:
         if not targeted:
             ap.error('--dry-run needs --changed, --for or --area')
-        quick_selection(host_target.CONFIGS[a.config], a.changed, for_files, areas)
         return 0
     jobs = a.jobs if a.jobs > 0 else default_jobs()
 
-    cfg = host_target.CONFIGS[a.config]
     name = a.config
     env = host_target.environment(cfg.target, cfg.poly)
     out = Path(a.out) if a.out else ROOT / (f'build/host-suite-{name}.json' if not targeted
@@ -468,7 +496,6 @@ def main(argv=None):
     out.parent.mkdir(parents=True, exist_ok=True)
     logs = out.parent / (out.stem + '-logs')
     logs.mkdir(exist_ok=True)
-    only = {n.strip() for n in a.only.split(',') if n.strip()}
 
     res = {'tree': str(ROOT), 'config': name, 'target': cfg.target, 'poly': cfg.poly,
            'product_flags': host_target.product_flags(cfg.target, cfg.poly),
@@ -482,16 +509,13 @@ def main(argv=None):
     except (OSError, ValueError, AttributeError):
         prev = {}
     t_start = time.time()
-    lock_dsp(False)                                    # a previous run interrupted while locked
-    rc, o, s, n = run_retrying(['sh', 'tools/build_braids_host.sh'], env, 3600, pause=a.retry_pause)
-    (logs / 'build_braids_host.log').write_text(o)
-    res['dsp_build'] = {'exit_code': rc, 'seconds': round(s, 1), 'attempts': n,
-                        'last_line': (o.strip().splitlines() or [''])[-1][:300]}
-    out.write_text(json.dumps(res, indent=1))
-    if rc != 0:
-        print(f'host DSP build failed (rc={rc}); see {logs / "build_braids_host.log"}', file=sys.stderr)
-        return 1
-
+    if quick:
+        res['quick'] = quick
+        if not quick['chosen']:
+            res.update(summary=summary([], 'quick'), finished=res['started'], wall_seconds=0)
+            out.write_text(json.dumps(res, indent=1))
+            print('QUICK MODE: no matching runners. No build or tests ran (exit 3).')
+            return 3
     lock = threading.Lock()
     serial = jobs == 1
     todo, results = [], {}
@@ -520,16 +544,23 @@ def main(argv=None):
                     'reason': why, 'last_line': '', 'seconds': 0, 'attempts': 0})
             continue
         todo.append(runner)
-    quick = None
-    if targeted:
-        quick = res['quick'] = quick_selection(cfg, a.changed, for_files, areas)
+    if quick:
         todo = [r for r in todo if r.name in quick['chosen']]
-        if only:
-            print(f'--only: {len([r for r in todo])} of the {len(quick["chosen"])} chosen runner(s) are among the named ones; '
-                  'the others are not run', flush=True)
         for k in [k for k, e in results.items() if e['status'] == 'skip']:
             del results[k]                             # declared skips are not part of a quick run
         res['runners'] = [results[k] for k in sorted(results)]
+    shared_dsp = any(needs_dsp(r) for r in todo)
+    if shared_dsp:
+        lock_dsp(False)                                    # a previous run interrupted while locked
+        rc, o, s, n = run_retrying(['sh', 'tools/build_braids_host.sh'], env, 3600, pause=a.retry_pause)
+        (logs / 'build_braids_host.log').write_text(o)
+        res['dsp_build'] = {'exit_code': rc, 'seconds': round(s, 1), 'attempts': n,
+                            'last_line': (o.strip().splitlines() or [''])[-1][:300]}
+        out.write_text(json.dumps(res, indent=1))
+        if rc != 0:
+            print(f'host DSP build failed (rc={rc}); see {logs / "build_braids_host.log"}', file=sys.stderr)
+            return 1
+
     # full runs record the dependency map; a partial run (--only, quick mode) only with --record-funcs (merged per
     # runner). Measured: recording costs about 30 % wall time on six runners, so it is opt-in there.
     record_deps = not a.no_record_deps and (a.record_funcs or (quick is None and not only))
@@ -587,7 +618,7 @@ def main(argv=None):
         counter[0] += 1
         report(entry, counter[0], total)
 
-    dsp_before = lock_dsp(True)
+    dsp_before = lock_dsp(True) if shared_dsp else {}
     backoffs = []
     try:
         if serial:                                     # in name order; skips print in their place
@@ -606,7 +637,7 @@ def main(argv=None):
             for runner in [r for r in todo if r.name in EXCLUSIVE]:
                 Scheduler(1, 4, a.retry_pause, launch, done).run([runner])
     finally:
-        dsp_after = lock_dsp(False)
+        dsp_after = lock_dsp(False) if shared_dsp else {}
     if dsp_after != dsp_before:
         res['dsp_changed'] = sorted(k for k in set(dsp_before) | set(dsp_after)
                                     if dsp_before.get(k) != dsp_after.get(k))
@@ -630,9 +661,7 @@ def main(argv=None):
     res['wall_seconds'] = round(time.time() - t_start, 1)
 
     rs = res['runners']
-    res['summary'] = {k: sum(r['status'] == k for r in rs) for k in ('pass', 'fail', 'needs arguments', 'timeout', 'skip')}
-    res['summary']['total'] = len(rs)
-    res['summary']['mode'] = 'quick' if quick else ('partial' if only else 'full')
+    res['summary'] = summary(rs, 'quick' if quick else ('partial' if only else 'full'))
     res['finished'] = time.strftime('%Y-%m-%d %H:%M:%S')
 
     base_path = a.baseline or str(ROOT / f'tests/baselines/host-{name}.json')
@@ -666,8 +695,8 @@ def main(argv=None):
     for r, j in backoffs:
         print(f'back-off: {r} failed on a flaky-compile message; parallelism now {j}')
     if quick:
-        print(f'QUICK MODE: {len(quick["chosen"])} of {quick["of"]} runners; run the full suite before merging'
-              + ('' if code else ' (exit 3: the chosen runners match; this is not a full pass)'))
+        print(f'QUICK MODE: {len(quick["chosen"])} of {quick["of"]} runners selected'
+              + ('' if code else ' (exit 3: selected checks match, partial coverage)'))
         if code == 0:
             code = 3
     if res.get('dsp_changed'):

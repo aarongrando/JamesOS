@@ -506,13 +506,13 @@ static void t_lengths(void)
         if (n < 2u * L + 1u) bad_order++;
         for (uint32_t i = 0; i < n; ++i) {
             if (steps[i] != i % L) { bad_order++; break; }
-            if (times[i] != times[0] + (uint64_t)i * dur) { bad_time++; break; }
+            if (times[i] != times[0] + (uint64_t)i * br_tempo_quarter_frames() / 4u) { bad_time++; break; }
         }
         n = heard_steps(BR_DRUM_PART, 0, steps, times, 400);
-        for (uint32_t i = 0; i < n; ++i) if (steps[i] != (i % L) % 49u || times[i] != times[0] + (uint64_t)i * dur) { kit_bad++; break; }
+        for (uint32_t i = 0; i < n; ++i) if (steps[i] != (i % L) % 49u || times[i] != times[0] + (uint64_t)i * br_tempo_quarter_frames() / 4u) { kit_bad++; break; }
     }
-    CHECK(!bad_order && !bad_time && !kit_bad, "lengths 1..64: each loop plays steps 0..L-1 in order, one step "
-          "duration apart, tonal and kit (%u order, %u timing, %u kit errors)", bad_order, bad_time, kit_bad);
+    CHECK(!bad_order && !bad_time && !kit_bad, "lengths 1..64: each loop plays steps 0..L-1 in order, a quarter "
+          "of a beat apart, tonal and kit (%u order, %u timing, %u kit errors)", bad_order, bad_time, kit_bad);
 
     /* Shorten 16 -> 8 while the playhead is on step 11, through SEQ + KNOB1. */
     fresh(); clear_all_steps(); select_track(0); open_seq_grid();
@@ -602,6 +602,24 @@ static void t_ties_lengths(void)
     collect(E_SYN, 0, 255, on_ev, 8);
     CHECK(nc >= 1u && cut[0].a == 60u && cut[0].t == on_ev[0].t + dur,
           "length 2.5 steps is cut at the next note one step later (mono track)");
+    /* A tied chain holds through every step edge at each SPEED, where a step is not a whole number of frames, and
+     * while the tempo is turned. */
+    for (uint32_t turn = 0; turn < 2u; ++turn) {
+        uint32_t broken = 0, held = 0;
+        for (uint32_t div = 0; div < 3u; ++div) {
+            fresh(); clear_all_steps(); br_bpm = 133u; play_reset(); clear_all_steps();
+            br_part[0].division = div; br_part[0].length = 16u;
+            for (uint32_t s = 0; s < 16u; ++s) { synth_step(0, s, 60, 16, 0); br_part[0].step[s] |= BR_STEP_TIE; }
+            play_start();
+            for (uint32_t i = 0; i < 40u; ++i) { if (turn) br_bpm = 133u + (i % 7u) * 3u; render_frames(FS / 10u); }
+            for (uint32_t i = 0; i < st_n; ++i) if (st_log[i].part == 0u) {
+                if (st_log[i].kind == E_SUS) ++held;
+                if (st_log[i].kind == E_OFF || st_log[i].kind == E_CUT) ++broken;
+            }
+        }
+        CHECK(!broken && held > 60u, "tied steps at 1/8, 1/16 and 1/32, 133 BPM%s: held through every edge (%u held, %u broken)",
+              turn ? " with the tempo turned" : "", held, broken);
+    }
     /* Same pitch, full length, no tie: retriggers. */
     play_reset(); clear_all_steps();
     synth_step(0, 0, 60, 16, 0); synth_step(0, 1, 60, 16, 0);
@@ -811,35 +829,60 @@ static void t_tempo(void)
         NOTE("%3u BPM: quarter %u frames (ideal %.2f); per bar, 1/8 steps fall %d frames short of 4 quarters, "
              "1/16 %d, 1/32 %d", bpms[i], q, ideal, (int)(4u * q - 8u * d8), (int)(4u * q - 16u * d16), (int)(4u * q - 32u * d32));
     }
-    /* Measure it: three tracks at 1/8, 1/16, 1/32 each hit on every quarter. */
-    uint32_t bars = SLOW ? 8u : 64u;
-    fresh(); clear_all_steps(); br_bpm = 133u; play_reset(); clear_all_steps();
-    br_part[0].division = 0; br_part[0].length = 2; synth_step(0, 0, 60, 4, 0);
-    br_part[1].division = 1; br_part[1].length = 4; synth_step(1, 0, 62, 4, 0);
-    br_part[2].division = 2; br_part[2].length = 8; synth_step(2, 0, 64, 4, 0);
-    play_start(); render_frames((uint64_t)br_tempo_quarter_frames() * 4u * bars + BR_BLOCK);
-    uint64_t last[3] = {0, 0, 0}, first = ~0ull; uint32_t cnt[3] = {0, 0, 0};
-    for (uint32_t i = 0; i < st_n; ++i) if (st_log[i].kind == E_SYN && st_log[i].part < 3u && st_log[i].t < first) first = st_log[i].t;
-    for (uint32_t i = 0; i < st_n; ++i) if (st_log[i].kind == E_SYN && st_log[i].part < 3u) {
-        uint32_t p = st_log[i].part;
-        if (cnt[p] == 4u * bars) last[p] = st_log[i].t - first;
-        ++cnt[p];
+    /* Three tracks at 1/8, 1/16 and 1/32 each hit on every quarter: they must keep meeting there, on the beat clock
+     * that drives the click, the arp, the punch loop and the pattern's bar line, at any tempo and swing. */
+    {
+        static const uint8_t tempo[][2] = {{133, 0}, {120, 0}, {240, 33}, {97, 77}, {61, 11}};
+        uint32_t bars = SLOW ? 8u : 64u;
+        for (uint32_t c = 0; c < sizeof tempo / sizeof *tempo; ++c) {
+            uint32_t cnt[3] = {0, 0, 0}, worst = 0u, least = ~0u;
+            uint64_t first = ~0ull;
+            if (c && !SLOW) bars = 16u;
+            fresh(); clear_all_steps(); br_bpm = tempo[c][0]; br_swing = tempo[c][1]; play_reset(); clear_all_steps();
+            for (uint32_t p = 0; p < 3u; ++p) {
+                br_part[p].division = p; br_part[p].length = 2u << p; synth_step(p, 0, 60 + 2 * p, 4, 0);
+            }
+            play_start(); render_frames((uint64_t)br_tempo_quarter_frames() * 4u * bars + BR_BLOCK);
+            for (uint32_t i = 0; i < st_n; ++i) if (st_log[i].kind == E_SYN && st_log[i].part < 3u && st_log[i].t < first) first = st_log[i].t;
+            for (uint32_t i = 0; i < st_n; ++i) if (st_log[i].kind == E_SYN && st_log[i].part < 3u) {
+                uint32_t p = st_log[i].part;
+                uint64_t want = first + (uint64_t)cnt[p]++ * br_tempo_quarter_frames();
+                uint64_t off = st_log[i].t > want ? st_log[i].t - want : want - st_log[i].t;
+                if (off > worst) worst = (uint32_t)off;
+            }
+            for (uint32_t p = 0; p < 3u; ++p) if (cnt[p] < least) least = cnt[p];
+            CHECK(worst == 0u && least >= 4u * bars, "%u BPM, swing %u, %u bars: 1/8, 1/16 and 1/32 tracks meet the beat "
+                  "clock on every quarter (%u quarters seen, furthest %u frames)", tempo[c][0], tempo[c][1], bars, least, worst);
+        }
+        br_swing = 0;
     }
-    uint64_t beat = (uint64_t)br_tempo_quarter_frames() * 4u * bars;
-    int64_t lag8 = (int64_t)beat - (int64_t)last[0], lag16 = (int64_t)beat - (int64_t)last[1], lag32 = (int64_t)beat - (int64_t)last[2];
-    BUG("SEQ-TEMPO-DRIFT", lag32 > 0 && lag32 > lag8,
-        "133 BPM after %u bars: the downbeat is early by %lld frames on a 1/8 track, %lld on 1/16, %lld (%.1f ms) on "
-        "1/32, against the beat clock that drives the arp, punch loop and pattern bar switch: tracks at different "
-        "SPEED drift apart", bars, (long long)lag8, (long long)lag16, (long long)lag32, lag32 * 1000.0 / FS);
-    /* Tempo change while playing takes effect on the next step. */
+    /* A tempo turned while playing leaves the three tracks together. */
+    {
+        uint64_t last[3] = {0, 0, 0};
+        fresh(); clear_all_steps(); br_bpm = 120u; play_reset(); clear_all_steps();
+        for (uint32_t p = 0; p < 3u; ++p) {
+            br_part[p].division = p; br_part[p].length = 2u << p; synth_step(p, 0, 60 + 2 * p, 4, 0);
+        }
+        play_start();
+        for (uint32_t bpm = 120u; bpm <= 160u; ++bpm) { br_bpm = bpm; render_frames(FS / 20u); }
+        render_frames((uint64_t)br_tempo_quarter_frames() * 8u);
+        for (uint32_t i = 0; i < st_n; ++i) if (st_log[i].kind == E_SYN && st_log[i].part < 3u) last[st_log[i].part] = st_log[i].t;
+        int64_t off16 = (int64_t)(last[1] - last[0]), off32 = (int64_t)(last[2] - last[0]);
+        CHECK(off16 >= -2 && off16 <= 2 && off32 >= -2 && off32 <= 2, "tempo turned 120 to 160 BPM in 2 s while playing: "
+              "the 1/16 track ends %lld frames and the 1/32 track %lld frames from the 1/8 track", (long long)off16, (long long)off32);
+    }
+    /* Tempo change while playing takes the rest of the step in progress along, as it does the beat clock. */
     fresh(); clear_all_steps(); br_bpm = 60u; play_reset(); clear_all_steps();
     for (uint32_t s = 0; s < 16; ++s) synth_step(0, s, 36 + s, 4, 0);
     play_start(); render_frames(br_step_duration(0, 0) + BR_BLOCK);
     uint32_t d60 = br_step_duration(0, 0); br_bpm = 240u;
     render_frames((uint64_t)d60 * 2u);
     st_ev e[16]; uint32_t n = collect(E_SYN, 0, 255, e, 16);
-    CHECK(n >= 4 && e[1].t - e[0].t == d60 && e[3].t - e[2].t == br_step_duration(0, 0),
-          "a tempo change applies from the next step boundary (60 -> 240 BPM)");
+    uint32_t d240 = br_step_duration(0, 0), cut = BR_BLOCK + (d60 - BR_BLOCK) / 4u;
+    /* The change is heard from the first block after it, 256 frames into step 2 (or one block later). */
+    CHECK(n >= 4 && e[1].t - e[0].t == d60 && e[2].t - e[1].t + 1u >= cut && e[2].t - e[1].t <= cut + BR_BLOCK &&
+          e[3].t - e[2].t + 1u >= d240 && e[3].t - e[2].t <= d240 + 1u,
+          "a tempo change applies at once, to what is left of the step (60 -> 240 BPM)");
 }
 
 /* 11. Track and page changes during a held edit; PLAY/REC while holding. */

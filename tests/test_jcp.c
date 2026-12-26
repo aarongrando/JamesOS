@@ -166,6 +166,17 @@ int main(void)
       CHECK(request(0x31, w, sizeof w) == JCP_OK && reply[2] == 0);
       CHECK((BR_STEP_HIT(br_part[BR_DRUM_PART].step[0]) >> 2 & 1u) && (BR_STEP_ACC(br_part[BR_DRUM_PART].step[0]) >> 2 & 1u) && br_seq_kit_retrig[0][2] == 0x0B);
       CHECK(request(0x30, rd, 4) == JCP_OK && reply[2] == 5 && reply[3] == 48 && reply[4] == 110 && reply[9] == 0x0B); }
+    /* the step's own sound, bits 6-7 of the same byte: each choice goes in and comes back with the retrig, and the
+     * other lanes of the step keep theirs. The last write leaves the step as the check above did. */
+    { uint8_t w[4 + 10] = {BR_DRUM_PART, 2, 0, 1, 5, 48, 110, 0, 0, 0, 0, 0, 0, 0}; const uint8_t rd[4] = {BR_DRUM_PART, 2, 0, 1};
+      uint8_t others[BR_DRUM_LANES];
+      for (unsigned l = 0u; l < BR_DRUM_LANES; ++l) others[l] = br_seq_kit_retrig[0][l];
+      for (unsigned code = 4u; code--;) {
+          w[4 + 7] = (uint8_t)(code << 6 | 0x0Bu);
+          CHECK(request(0x31, w, sizeof w) == JCP_OK && reply[2] == JCP_OK && br_seq_kit_retrig[0][2] == w[4 + 7]);
+          CHECK(request(0x30, rd, 4) == JCP_OK && !memcmp(reply + 2, w + 4, JCP_STEP_BYTES));
+          for (unsigned l = 0u; l < BR_DRUM_LANES; ++l) if (l != 2u) CHECK(br_seq_kit_retrig[0][l] == others[l]);
+      } }
     /* a held step refuses remote changes */
     br_ui.step_edit_active = 1u; br_ui.page = BR_PAGE_SEQ; br_ui.screen[BR_PAGE_SEQ] = 0u;
     if (br_seq_step_edit()) { CHECK(knob_set(1, 0, BR_PAGE_ENV, 0, 3, 5) == JCP_BUSY && br_part[1].sound.release == 99u); }

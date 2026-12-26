@@ -19,8 +19,8 @@ Rules, per changed file (the union over all changed files is run):
   an AREAS entry                                                        -> as above
   otherwise, a file in the dependency map                               -> the runners that read it
   otherwise (nothing is known to read it)                               -> every runner
-A runner the map does not know yet (new, or never recorded) always runs, and without any map the
-whole suite runs (and records one).
+Exact installer and package selections need no map or general smoke tests. Known
+areas also work before the first full run. Unknown inputs retain the broad fallback.
 
 Function level (build/suite-funcs-<config>.json, recorded by run_suite.py --record-funcs): for a
 changed file under firmware/src or firmware/hal the choice is by what a runner EXECUTES. The
@@ -50,10 +50,10 @@ ENV_LOG = 'BR_HOST_DEPS_LOG'
 
 ALWAYS_ALL = ['tests/run_suite.py', 'tests/suite_changed.py', 'tests/hd_runner.py', 'tests/run_drive.py',
               'tests/host_target.py', 'tests/host_cc/*', 'tests/depscan/*', 'tests/baselines/*.json',
-              'tools/build_braids_host.sh', 'tools/build.py']
+              'tools/build_braids_host.sh']
 NONE = ['docs/*', '*.md', 'LICENSE', 'tests/README-SPEED.md']
 
-# A small fixed set that every targeted selection (--changed, --for) also runs. The designer chooses it.
+# Smoke tests accompany inferred selections for general firmware changes.
 SMOKE = ['run_suite_targeting.py', 'run_screen_map.py', 'run_seq_defaults.py', 'run_drive.py', 'run_reader.py',
          'run_arp.py']
 
@@ -62,6 +62,11 @@ SMOKE = ['run_suite_targeting.py', 'run_screen_map.py', 'run_seq_defaults.py', '
 UI_INPUT = {'run_midi_app_regression.py', 'run_midi_routes.py', 'run_arp.py'}
 
 GROUPS = {
+    'build': ['run_product_switch.py', 'run_product_tests.py', 'run_firmware_metadata.py',
+              'run_mboot_clock_image.py', 'run_pinned_listing_policy.py', 'run_vcf_placement.py',
+              'run_validate_package_padding.py'],
+    'plaits': ['run_all_engines_audible.py', 'run_chord_voice.py', 'run_chord_voice_big.py',
+               'run_plaits_*.py', 'run_six_op_*.py'],
     'effects': ['run_drive.py', 'run_delay_*.py', 'run_global_reverb.py', 'run_reverb2_golden.py',
                 'run_comp_local.py', 'run_punch*.py', 'run_global_filter.py',
                 'run_filter_*.py', 'run_mix_laws.py', 'run_master_*.py', 'run_output_scale.py',
@@ -98,6 +103,8 @@ AREAS = [
     (['firmware/src/instrument_session*', 'firmware/src/instrument_project_device.c', 'firmware/src/pattern_*',
       'firmware/src/project_store*', 'firmware/src/example_song_import*'], 'narrow', ['save']),
     (['firmware/src/midi_*', 'firmware/src/instrument_midi_routes.h'], 'narrow', ['midi']),
+    (['tools/build.py', 'tools/toolchain_llvm.py',
+      'tools/check_runtime_ram.py'], 'narrow', ['build']),
     (['tools/*'], 'add', ['tools']),
 ]
 
@@ -470,12 +477,12 @@ def _git(*a):
 def changed_files(base=None):
     """(base commit, files changed since base: committed, staged, unstaged and untracked)"""
     try:
-        if not base:
-            base = _git('merge-base', 'HEAD', 'integ').strip()
-        files = set(_git('diff', '--name-only', base).split())
-        files |= set(_git('ls-files', '--others', '--exclude-standard').split())
+        base = base or 'HEAD'
+        files = set(_git('diff', '--name-only', '-z', base).split('\0'))
+        files.update(_git('ls-files', '--others', '--exclude-standard', '-z').split('\0'))
+        files.discard('')
     except (OSError, subprocess.CalledProcessError) as e:
-        raise SystemExit(f'--changed needs a git checkout with {base or "integ"}: {e}')
+        raise SystemExit(f'--changed needs a git checkout with {base}: {e}')
     return base, sorted(files)
 
 
@@ -740,7 +747,10 @@ def _file_rule(f, deps, readers, all_runners):
         pats, mode, groups = area
         grp = group_runners(groups, all_runners)
         sel = (dep & grp if dep else grp) if mode == 'narrow' else (dep | grp)
-        return sel, f'{"/".join(groups)} area ({mode}): {len(sel)} runner(s)'
+        if sel:
+            return sel, f'{"/".join(groups)} area ({mode}): {len(sel)} runner(s)'
+        if grp:
+            return grp, 'area fallback: no mapped reader in the group'
     if dep:
         return dep, f'read by {len(dep)} runner(s) (dependency map)'
     return set(all_runners), 'not in the dependency map nor the area table: every runner'
@@ -839,16 +849,53 @@ def _outside_rule(new_text, old_text, out_new, out_old, by_func, index):
                  + f'; mentioned by {len(funcs)} function(s)')
 
 
+def verified_plaits():
+    """Only reuse recorded upstream results for a clean checkout at the staged pin."""
+    if not (ROOT / 'firmware/plaits/.git').exists():
+        return None
+    try:
+        pin = _git('rev-parse', '--verify', ':firmware/plaits').strip()
+        known = _git('config', '--local', '--get-all', 'jamesos.verifiedPlaits').splitlines()
+        if (pin in known and pin == _git('-C', 'firmware/plaits', 'rev-parse', 'HEAD').strip()
+                and not _git('-C', 'firmware/plaits', 'status', '--porcelain', '--untracked-files=all')):
+            return pin
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    return None
+
+
+def direct_selection(path, runners):
+    """Exact routes compose with other changed files, independent of shared host links."""
+    if (path in ('tools/fm1_install.py', 'tools/fm1_rom_backup_gate.py', 'tools/fm1_rtmidi_indexed.py')
+            and 'run_fm1_install.py' in runners):
+        return {'run_fm1_install.py'}, 'installer and recovery tests'
+    if path == 'tests/run_suite_targeting.py' and 'run_suite_targeting.py' in runners:
+        return {'run_suite_targeting.py'}, 'selector behavior'
+    if path in ('tests/test_verified_compile.py', 'tests/test_build_guards.py', 'tools/verified_compile.py',
+                'tools/voile_board.py') and 'run_product_switch.py' in runners:
+        return {'run_product_switch.py'}, 'product and compiler guards'
+    if path.startswith('firmware/plaits_kit/') and 'run_plaits_kit_safe_prefix.py' in runners:
+        return {'run_plaits_kit_safe_prefix.py'} | {r for r in runners if r.startswith('run_kit_')}, 'kit adapter'
+    if path.startswith('firmware/plaits_port/') and 'run_plaits_host_cache_abi.py' in runners:
+        return {'run_plaits_host_cache_abi.py'}, 'Plaits host interface'
+    if path == 'firmware/plaits' or path.startswith('firmware/plaits/'):
+        if path == 'firmware/plaits' and 'run_product_switch.py' in runners:
+            pin = verified_plaits()
+            if pin:
+                return {'run_product_switch.py'}, f'verified Plaits {pin}: product integration'
+        return group_runners(['plaits'], runners), 'Plaits engine and audio checks'
+    return None, None
+
+
 def select_ex(changed, all_runners, lines=None, whole=(), base=None, deps=None, funcs=None, index=None):
     """-> (selected runners, {changed file: why}, causes [(label, runner count)]); selected == all_runners
     for a full run. lines: {file: Change or None} from changed_lines() (function level, needs a function
     map); whole: files that count as changed as a whole (--for). deps, funcs: the maps (default: recorded);
     index: the firmware Index (default: scanned from the tree when needed)."""
+    all_runners = sorted(all_runners)
+    changed = list(changed)
     deps = load_maps() if deps is None else deps
     funcs = load_funcs() if funcs is None else funcs
-    all_runners = sorted(all_runners)
-    if not deps:
-        return set(all_runners), {'*': 'no dependency map yet (build/suite-deps-*.json): full suite'}, []
     readers = {}
     for r, (files, dirs) in deps.items():
         for f in files:
@@ -859,6 +906,7 @@ def select_ex(changed, all_runners, lines=None, whole=(), base=None, deps=None, 
             by_func.setdefault(n, set()).add(r)
     lines = lines or {}
     chosen, why, causes, used_funcs = set(), {}, [], False
+    inferred = False
     for f in changed:
         if _match(f, ALWAYS_ALL):
             chosen |= set(all_runners)
@@ -867,6 +915,12 @@ def select_ex(changed, all_runners, lines=None, whole=(), base=None, deps=None, 
             continue
         if _match(f, NONE):
             why[f] = 'documentation: no runner'
+            continue
+        direct, reason = direct_selection(f, all_runners)
+        if direct:
+            chosen |= direct
+            why[f] = reason
+            causes.append((f, len(direct)))
             continue
         ch = None if f in whole else lines.get(f)
         if _scannable(f) and ch is not None and not ch.new and not ch.old:
@@ -882,7 +936,7 @@ def select_ex(changed, all_runners, lines=None, whole=(), base=None, deps=None, 
                 index = load_index()
             sel, w, cs = _function_rule(f, ch, funcs, by_func, base, index)
             if sel is not None:
-                used_funcs = True
+                used_funcs = inferred = True
                 chosen |= sel
                 why[f] = w
                 causes += cs
@@ -890,17 +944,21 @@ def select_ex(changed, all_runners, lines=None, whole=(), base=None, deps=None, 
             fallback = w
         else:
             fallback = None
+        if not any(_match(f, patterns) for patterns, _, _ in AREAS):
+            inferred = True
         sel, w = _file_rule(f, deps, readers, all_runners)
         chosen |= sel
         why[f] = (fallback + '; ' if fallback else '') + w
         causes.append((f, len(sel)))
+    if not inferred:
+        return chosen & set(all_runners), why, causes
     if used_funcs:
         nofunc = set(all_runners) - set(funcs)
         if nofunc:
             chosen |= nofunc
             why['(runners without a function map)'] = f'{len(nofunc)} runner(s) always run until recorded (--record-funcs)'
             causes.append(('(runners without a function map)', len(nofunc)))
-    unknown = set(all_runners) - set(deps)
+    unknown = set(all_runners) - set(deps) if deps else set()
     if unknown:
         chosen |= unknown
         why['(new runners)'] = 'not in the dependency map: ' + ', '.join(sorted(unknown))

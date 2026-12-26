@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-"""Run the real-app arpeggiator test on the host; never access hardware."""
+"""Run the real-app arpeggiator test on the host, with the instrument settings and with the
+historical ones (tests/app_profile.py); never access hardware."""
 import argparse
+from app_profile import app_profiles
+import host_target
 from pathlib import Path
 import subprocess
 
@@ -22,6 +25,7 @@ def main():
     ap.add_argument('--reuse-dsp', action='store_true',
                     help='Use existing host objects only when their C++ sources/headers are unchanged')
     args = ap.parse_args()
+    host_target.activate(host_target.target(), with_poly=True)   # every instrument build has polyphony
     out = ROOT / 'build/arp-test'
     out.mkdir(parents=True, exist_ok=True)
     with (out / 'compile.log').open('w') as log:
@@ -32,19 +36,24 @@ def main():
         objects += sorted((ROOT / 'build/host/plaits_reference').glob('*.o'))
         if not objects:
             raise RuntimeError('No host DSP objects; run without --reuse-dsp')
-        planner = out / 'planner.o'
-        subprocess.run(['cc', *FLAGS, '-c', 'firmware/src/audio_fixed8_plan_unit.c',
-                        '-o', str(planner)], cwd=ROOT, stdout=log,
-                       stderr=subprocess.STDOUT, check=True)
-        binary = out / 'test_arp'
-        subprocess.run(['c++', '-x', 'c', *FLAGS, 'tests/test_arp.c',
-                        '-x', 'none', str(planner), *map(str, objects),
-                        '-o', str(binary)], cwd=ROOT, stdout=log,
-                       stderr=subprocess.STDOUT, check=True)
-    result = subprocess.run([str(binary)], cwd=ROOT, capture_output=True, text=True)
-    (out / 'result.log').write_text(result.stdout + result.stderr)
-    print(result.stdout + result.stderr, end='')
-    result.check_returncode()
+        binaries = []
+        for profile, flags in app_profiles(FLAGS):
+            planner = out / f'planner-{profile}.o'
+            subprocess.run(['cc', *flags, '-c', 'firmware/src/audio_fixed8_plan_unit.c',
+                            '-o', str(planner)], cwd=ROOT, stdout=log,
+                           stderr=subprocess.STDOUT, check=True)
+            binary = out / f'test_arp_{profile}'
+            subprocess.run(['c++', '-x', 'c', *flags, 'tests/test_arp.c',
+                            '-x', 'none', str(planner), *map(str, objects),
+                            '-o', str(binary)], cwd=ROOT, stdout=log,
+                           stderr=subprocess.STDOUT, check=True)
+            binaries.append((profile, binary))
+    for profile, binary in binaries:
+        print(f'{profile} settings:', flush=True)
+        result = subprocess.run([str(binary)], cwd=ROOT, capture_output=True, text=True)
+        (out / f'result-{profile}.log').write_text(result.stdout + result.stderr)
+        print(result.stdout + result.stderr, end='')
+        result.check_returncode()
 
 if __name__ == '__main__':
     main()

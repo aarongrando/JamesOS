@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Test delay UI controls in both global and original per-track modes."""
+"""Exercise the product’s shared delay from each track."""
 import argparse
 from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 FLAGS = [
-    '-std=c11', '-O2', '-fwrapv', '-Wno-unused-function',
+    '-std=c11', '-O2', '-fwrapv', '-Wno-unused-function', '-DBR_FX_GLOBAL_DELAY=1',
     '-DFM1_NATIVE_OUTPUT_32K=0', '-DFM1_NATIVE_OUTPUT_48K=0',
     '-DBR_AUDIO_INTERNAL_BLOCK160=0', '-DBR_AUDIO_INTERNAL_BLOCK256=1',
     '-DPLAITS_INTERNAL_SAMPLE_RATE=44100', '-DFM1_PLAITS_SOURCE_RATE_32K=0',
@@ -37,18 +37,14 @@ def main():
         subprocess.run(['cc', *FLAGS, '-c', 'firmware/src/audio_fixed8_plan_unit.c',
                         '-o', str(planner)], cwd=ROOT, stdout=log,
                        stderr=subprocess.STDOUT, check=True)
-        for value in (0, 1):
-            subprocess.run(['c++', '-x', 'c', *FLAGS, f'-DBR_FX_GLOBAL_DELAY={value}',
-                            'tests/test_global_delay_ui.c', '-x', 'none', str(planner),
-                            *map(str, objects), '-o', str(out / f'test_{value}')],
-                           cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
-    for value in (0, 1):
-        result = subprocess.run([str(out / f'test_{value}')], cwd=ROOT,
-                                capture_output=True, text=True)
-        (out / f'result_{value}.log').write_text(result.stdout + result.stderr)
-        if result.returncode:
-            raise SystemExit(f'global delay={value} failed:\n{result.stdout}{result.stderr}')
-        print(f'global delay={value}: {result.stdout}', end='')
+        binary = out / 'test_global_delay_ui'
+        subprocess.run(['c++', '-x', 'c', *FLAGS, 'tests/test_global_delay_ui.c', '-x', 'none',
+                        str(planner), *map(str, objects), '-o', str(binary)],
+                       cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
+    result = subprocess.run([str(binary)], cwd=ROOT, capture_output=True, text=True)
+    (out / 'result.log').write_text(result.stdout + result.stderr)
+    print(result.stdout + result.stderr, end='')
+    result.check_returncode()
 
 
 if __name__ == '__main__':

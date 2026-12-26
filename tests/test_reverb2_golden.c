@@ -2,8 +2,8 @@
  * instrument_fx.c includes it) reproduces the host prototype's golden hashes bit for bit
  * (a golden table kept outside this repository): 6 settings x 2 inputs,
  * FNV-1a 64 over int32 L,R (little-endian), 3 s each in 256-frame blocks.
- * Build options: the default (RV2_UPSAMPLE_TAPS=6, RV2_INT_READS=0, RV2_LINE_STRUCT=0)
- * or one of them changed with -D, as tests/run_reverb2_golden.py does.
+ * The product line layout is common to all three sets of expected samples.
+ * Resampling and integer reads change the sound and have separate reference hashes.
  * Inputs (integer arithmetic): A, a 200,000 click at frame 100; B, 30 ms of LCG noise
  * (+-65,535), then a 3-voice integer saw chord held 1.5 s, then silence. */
 #include <stdint.h>

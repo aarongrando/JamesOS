@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""JCP stage 0 spike: set parameters through the panel's knob code on the host; never access hardware.
+"""Exercise JCP frames, parameter edits, steps and transport in the host app.
 
-    BR_HOST_TARGET=fm1|smk37 BR_HOST_POLY=1 python3 tests/run_jcp_spike.py [--reuse-dsp]
+    python3 tests/run_suite.py --config fm1 --only run_jcp --baseline none
+    python3 tests/run_suite.py --config smk37 --only run_jcp --baseline none
 """
 import argparse
 from pathlib import Path

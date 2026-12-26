@@ -28,18 +28,34 @@ int main() {
         plaits_note_on(full, model, 60 * 128, 15000, 16000, 17000, 100);
         plaits_note_on(compact, model, 60 * 128, 15000, 16000, 17000, 100);
         plaits_note_on(header, model, 60 * 128, 15000, 16000, 17000, 100);
-        for (unsigned block = 0; block < 24; ++block) {
-            int16_t a[32], b[32], c[32];
+        // Cross the internal render boundaries with all three layouts.
+        // Queued tails must survive a mix change and a retrigger.
+        const unsigned lengths[] = {
+            0, 1, 11, 12, 13, 23, 24, 25, 47, 48, 49, 131, 132, 133,
+            255, 256, 257, 263, 264, 265, 512, 1024
+        };
+        const uint16_t mixes[] = {0, 16384, 32767, 1};
+        for (unsigned block = 0; block < 24 + sizeof lengths / sizeof *lengths; ++block) {
+            const unsigned n = block < 24 ? 32 : lengths[block - 24];
+            const uint16_t mix = block < 24 ? 0 : mixes[block % 4];
+            int16_t a[1025], b[1025], c[1025];
+            a[n] = b[n] = c[n] = 0x5a5a;
             if (block == 12) {
                 plaits_note_off(full, 128);
                 plaits_note_off(compact, 128);
                 plaits_note_off(header, 128);
             }
-            plaits_render(full, model, 60 * 128, 15000, 16000, 17000, 0, a, 32);
-            plaits_render(compact, model, 60 * 128, 15000, 16000, 17000, 0, b, 32);
-            plaits_render(header, model, 60 * 128, 15000, 16000, 17000, 0, c, 32);
-            assert(std::memcmp(a, b, sizeof a) == 0);
-            assert(std::memcmp(a, c, sizeof a) == 0);
+            if (block == 24 || block == 36) {
+                plaits_note_on(full, model, 60 * 128, 15000, 16000, 17000, 100);
+                plaits_note_on(compact, model, 60 * 128, 15000, 16000, 17000, 100);
+                plaits_note_on(header, model, 60 * 128, 15000, 16000, 17000, 100);
+            }
+            plaits_render(full, model, 60 * 128, 15000, 16000, 17000, mix, a, n);
+            plaits_render(compact, model, 60 * 128, 15000, 16000, 17000, mix, b, n);
+            plaits_render(header, model, 60 * 128, 15000, 16000, 17000, mix, c, n);
+            assert(a[n] == 0x5a5a && b[n] == 0x5a5a && c[n] == 0x5a5a);
+            assert(std::memcmp(a, b, n * sizeof *a) == 0);
+            assert(std::memcmp(a, c, n * sizeof *a) == 0);
             for (unsigned i = 0; i < 16; ++i) {
                 assert(compact[bytes + i] == 0xa5);
                 assert(header[size + i] == 0xa5);

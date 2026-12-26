@@ -14,6 +14,7 @@ package without it.
   build_mboot_move_package.py --app-package APP.fwsc --identity FM-1_967NNNN \
       --stock-package JamesOS-1.0b-build-3124-from-v15.fwsc --boot fm1-uboot.boot --output OUT.fwsc
 
+Use the v3.1 release file for JamesOS 1.1. The validator can still check old v3.0 packages.
 The identity selects the product. For an SMK-37 ("SMK-37 Pro_965NNNN") the stock package is the published
 JamesOS-K-1.0b-build-3124-from-stock.fwsc and the bootloader is the release's smk37-uboot.boot; the image is
 0x9D000 bytes. JamesOS-K 1.0b stages M-VAVE's loader for a package whose boot area differs from the unit's
@@ -146,10 +147,18 @@ def main():
     boot = a.boot.read_bytes()
     smk37 = a.identity.startswith('SMK-37 Pro_')
     pinned = vp.MBOOT_SMK37_SHA256 if smk37 else vp.MBOOT_FM1_SHA256
-    board, version = mb.bankcb(boot)
+    try:
+        board, version = mb.bankcb(boot)
+    except (ValueError, struct.error) as exc:
+        raise SystemExit(f'not a valid bootloader file: {exc}') from None
     if board != ('smk37' if smk37 else 'fm1'):
         raise SystemExit(f'bootloader file is for {board}, the identity is {a.identity}')
-    dry = sha(boot) not in pinned
+    # Validation also accepts older releases. Packaging 1.1 must never
+    # silently reuse a v3.0 file from a previous build with the same name.
+    release = pinned.get(sha(boot))
+    if release is not None and release != '3.1-f71b87f':
+        raise SystemExit(f'JamesOS 1.1 requires m-bootloader 3.1, got {release}')
+    dry = release is None
     if dry and not (a.allow_unpinned_boot and a.output.suffix == '.dry-run'):
         raise SystemExit('bootloader file is not a pinned m-bootloader release')
     stock_raw, app_raw = a.stock_package.read_bytes(), a.app_package.read_bytes()
@@ -157,6 +166,8 @@ def main():
         raise SystemExit('stock package is not the published 3124 ' + ('JamesOS-K from-stock' if smk37 else 'from-V15') + ' package')
     image_size = 0x9D000 if smk37 else 0x93000
     app_info = vp.validate(app_raw, expected_identity=a.identity)
+    if app_info['loader_identity_source'] != 'embedded loader string':
+        raise SystemExit('expected an application-only package')
     stock = read_files(a.stock_package, sha(stock_raw))
     app = read_files(a.app_package, sha(app_raw))
     area = mb.build(stock[0], boot)
@@ -181,7 +192,9 @@ def main():
         if sha(stock[100]) != vp.MVAVE_V15_OTA_SHA256:
             raise SystemExit('stock package does not carry the pinned M-VAVE loader')
     else:
-        info = vp.validate(data, expected_identity=a.identity)   # also: m-bootloader by hash, VM marked keep
+        info = vp.validate(data, expected_identity=a.identity)
+        if info['m-bootloader'] != release:
+            raise SystemExit('packaged bootloader does not match the input file')
     if not dry and bool(info.get('clears_vm')) != bool(a.clear_vm):
         raise SystemExit('the validator and --clear-vm disagree about the VM option')
     if info['loader_identity_source'] != 'pinned V15 loader; hardware-observed':
@@ -191,7 +204,7 @@ def main():
         raise SystemExit('build 3124 would refuse this package: ' + '; '.join(refusals))
     a.output.write_bytes(data)
     print(json.dumps({'output': str(a.output), 'sha256': sha(data), 'bytes': len(data), 'identity': a.identity,
-                      'm-bootloader': pinned.get(sha(boot), f'{version} NOT PINNED, DRY RUN, DO NOT INSTALL'), 'boot_area_sha256': sha(area),
+                      'm-bootloader': release or f'{version} NOT PINNED, DRY RUN, DO NOT INSTALL', 'boot_area_sha256': sha(area),
                       'app_package_sha256': app_info['sha256'], 'app_bytes_from_0x4000_sha256': sha(flash[0x4000:]),
                       'project_store': "ERASED by M-VAVE's loader: for FM-1 units on M-VAVE V16 only" if a.clear_vm else 'kept',
                       'checks': ('DRY RUN: validator refuses the unpinned bootloader as it must; ' if dry else 'validator passes; ')

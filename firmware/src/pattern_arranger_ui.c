@@ -458,7 +458,8 @@ static void br_arr_patterns(const br_arf_t *f)
 #else
         cv_blit(0, 44);
     }
-    if (!br_arr_open(f, 2u, s->used | s->active << 16 | s->queued << 24 | br_ui_accent * 31u, 240, 36)) return;
+    /* Keep changes to the active and used slots visible even when the accent sets the same bits. */
+    if (!br_arr_open(f, 2u, (s->used | (uint32_t)s->active << 16 | (uint32_t)s->queued << 24) ^ (br_ui_accent * 31u), 240, 36)) return;
     for (i = 0; i < FM1_PATTERN_COUNT; ++i) {
         int32_t x = br_arr_pattern_x(i);
         uint32_t used = (s->used >> i) & 1u, on = i == s->active;

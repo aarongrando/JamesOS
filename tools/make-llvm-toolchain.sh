@@ -4,11 +4,11 @@
 #
 # usage: tools/make-llvm-toolchain.sh OUT LLVM_PREFIX NEWLIB_INCLUDE BUILTINS
 #   OUT             the folder to make (must not exist); set JIELI_TOOLCHAIN to it
-#   LLVM_PREFIX     a pi32v2-llvm install prefix: bin/clang (built with the changes in docs/BUILD.md), bin/ld.lld,
+#   LLVM_PREFIX     the unpacked pi32v2-23.1.8-4 release of pi32v2-llvm (docs/BUILD.md): bin/clang, bin/ld.lld,
 #                   bin/llvm-ar, llvm-nm, llvm-objcopy, llvm-objdump, and clang's own lib/clang/23
 #   NEWLIB_INCLUDE  the newlib C library headers of the pi32v2 toolchain (declarations only; the firmware links
 #                   no C library from it)
-#   BUILTINS        lib/clang/23/lib/pi32v2/libclang_rt.builtins.a of the pi32v2-llvm 23.1.6-2 release
+#   BUILTINS        lib/clang/23/lib/pi32v2/libclang_rt.builtins.a of the same release
 #                   (the link takes no member from it, but the library must exist)
 #
 # The result: PI32V2_LLVM (the marker tools/build.py looks for), pi32v2/bin/{clang,ld,nm,objcopy,objdump} and

@@ -7,6 +7,33 @@ This source tree builds two products: **JamesOS** for the M-VAVE FM-1 and **Jame
 Unless a section says otherwise, it applies to both. Sections marked *JamesOS-K only* or *HD builds only* apply only
 to firmware built for that product or configuration.
 
+## m-bootloader (packages with bootloader only)
+
+JamesOS 1.1 includes [m-bootloader 3.1](https://github.com/jvitkauskas/m-bootloader/tree/v3.1)
+in the two packages that update the boot area. See the [upstream notice](https://github.com/jvitkauskas/m-bootloader/blob/v3.1/NOTICE.md).
+
+MIT License
+
+Copyright (c) 2026 Julius Vitkauskas
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ## Platform layer (GPL-3.0-only)
 Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments, with the changes of SLOOP (isod89):
 `firmware/hal/`, `firmware/loader/`, `crt0.S`, `app.ld`, the platform files in `firmware/src/`, and `tools/`.

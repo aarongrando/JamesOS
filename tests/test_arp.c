@@ -1,7 +1,7 @@
 /* Arpeggiator, HOLD and arp recording through the real app on the host. */
 #define DINGHY_HOST 1
 #define main host_unused_main
-#include "../firmware/src/dinghy.c"
+#include "project_app_host.h"
 #undef main
 #include <assert.h>
 #include <stdio.h>

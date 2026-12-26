@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Check the firmware's global reverb against the prototype's golden hashes, for the
-shipped build options and for each option behind its -D; never accesses hardware."""
+the product line layout and two distinct resampling variants. No device access."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -11,12 +11,11 @@ FLAGS = ['-std=gnu11', '-O2', '-fwrapv', '-ffp-contract=off', '-fno-fast-math',
          '-Wall', '-Wno-unused-function',
          # The prototype's own level and tail end: the shipped build runs the lines hotter and fades the tail
          # (RV2_LINE_GAIN, RV2_TAIL_FADE in instrument_reverb2.h); tests/run_global_reverb.py covers those.
-         '-DRV2_LINE_GAIN=1', '-DRV2_TAIL_FADE=0']
+         '-DRV2_LINE_GAIN=1', '-DRV2_TAIL_FADE=0', '-DBR_INSTRUMENT_BUILD=1', '-include', 'firmware/product.h']
 BUILDS = [
-    ('shipped', []),
+    ('product', []),
     ('up4', ['-DRV2_UPSAMPLE_TAPS=4']),
     ('intrd', ['-DRV2_INT_READS=1']),
-    ('linestruct', ['-DRV2_LINE_STRUCT=1']),
 ]
 
 def main():

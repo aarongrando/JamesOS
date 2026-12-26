@@ -29,17 +29,17 @@ SDK_HASHES = {
 # sdk/tools/pack/uboot.boot. The package stores its banks encoded; the JLFS
 # content CRC is calculated on this decoded file, not the encoded bytes.
 MVAVE_BOOT_SHA256 = "b88747cb72afc554d6ca078594a89f4fdcea5a74d26345b633f8e2524e7e3415"
-# m-bootloader for the FM-1 (github.com/jvitkauskas/m-bootloader, MIT), the release file fm1-uboot.boot by its
-# SHA256SUMS. Accepted only in a whole-flash FM-1 package carried by the maker's update loader: the package
-# that moves a unit from the stock boot area to m-bootloader. Such a package must declare its VM region
-# "keep" (option 0x81): with 0x80 the maker's loader erases 0x93000-0xE7FFF, the project store included.
+# GitHub jvitkauskas/m-bootloader, SHA256SUMS for v3.0 and v3.1. Keep the
+# v3.0 hashes for existing packages. Only accept a matching product with
+# M-VAVE's whole-flash loader. The ordinary upgrade must keep VM (0x81).
 MBOOT_FM1_SHA256 = {
     "ea52dcec2658904c26fb3c9204dfa9437f094fbce341e0184af583954151e02d": "3.0-cd3eecf",
+    "9e6dd8b83c0f258e1533bea9a39bf1226a6ff4315bb4b4c730df89f6e3a33393": "3.1-f71b87f",
 }
-# The same release's smk37-uboot.boot, by the same SHA256SUMS: accepted only in a whole-flash SMK-37 package
-# carried by the maker's loader. The SMK-37 region table is pinned below with its VM region marked keep.
+# The SMK-37 region table below also requires the project store to be kept.
 MBOOT_SMK37_SHA256 = {
     "29e4df85df53bb8dc9b9e85e245cd1cda7a83e87604ec7de3d3c4ae4d8ed44d8": "3.0-cd3eecf",
+    "01ff8ec6694b6bff565d228bc69b6e4c215e4838e49c757d8f9ed04f17637bb7": "3.1-f71b87f",
 }
 MBOOT_SHA256 = {**MBOOT_FM1_SHA256, **MBOOT_SMK37_SHA256}
 MVAVE_V15_OTA_SHA256 = "ef1f2db89b011fa53e71df363f0122de0ea896618c53fb53e8da676322004541"
@@ -259,7 +259,8 @@ def validate(raw, app=None, loader=None, expected_identity=None):
         digest = hashlib.sha256(payload).hexdigest()
         require(digest == SDK_HASHES[name] or (name == "uboot.boot" and digest in (MVAVE_BOOT_SHA256, *MBOOT_SHA256)),
                 f"SDK {name}: unrecognized bytes")
-    mboot = hashlib.sha256(spl).hexdigest() in MBOOT_SHA256
+    boot_hash = hashlib.sha256(spl).hexdigest()
+    mboot = MBOOT_SHA256.get(boot_hash)
     outer, inner = jlfs(ota, 0, "OTA outer header"), jlfs(ota, 32, "OTA inner header")
     require(outer["name"] == inner["name"] == "usb_hid_ota.bin", "wrong OTA program name")
     require(outer["offset"] == 32 and outer["size"] == len(ota) - 32, "OTA body extent")
@@ -279,7 +280,7 @@ def validate(raw, app=None, loader=None, expected_identity=None):
     require(vendor_ota or b"FELUCCA-LOADER-1" in expanded, "unknown RAM update-loader protocol")
     if mboot:
         require(vendor_ota, "m-bootloader boot area outside a package carried by the maker's loader")
-        require(hashlib.sha256(spl).hexdigest() in (MBOOT_SMK37_SHA256 if smk37 else MBOOT_FM1_SHA256),
+        require(boot_hash in (MBOOT_SMK37_SHA256 if smk37 else MBOOT_FM1_SHA256),
                 "m-bootloader of the other product")
         # VM option 0x81, "keep": the package for a unit on JamesOS 1.0b, whose projects must survive. 0x80, FM-1 only:
         # M-VAVE's loader erases 0x93000-0xE7FFF, the project store included. That is the package for an FM-1 on
@@ -293,7 +294,7 @@ def validate(raw, app=None, loader=None, expected_identity=None):
         require(b"FELUCCA-LOADER-1JAMESOS-K-SMK37!" in expanded[:64], "wrong SMK-37 loader")
     if loader is not None: require(bytes(expanded) == loader, "packaged loader differs from built RAM program")
     return {"identity": identity, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
-            "clears_vm": clears_vm,
+            "clears_vm": clears_vm, "m-bootloader": mboot,
             "loader_identity": ("ota-SMK-37 family stock loader" if smk37 else "ota-FM-1_016" if clears_vm else "ota-FM-1_015") if vendor_ota else loader_identity(expanded, smk37=smk37),
             "loader_identity_source": "pinned V15 loader; hardware-observed" if vendor_ota else "embedded loader string",
             "app_slot": app_slot, "app_bytes": len(app) if app is not None else None,

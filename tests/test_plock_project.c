@@ -234,6 +234,24 @@ int main(int argc, char **argv)
     CHECK(value(0u, 4u) == 111u);
     stop();
     if (audio) { assert(!fclose(audio)); audio = 0; }
+
+    /* SAVE, LOAD and INIT stop the transport themselves and go on in the same pass of the app loop. A pattern that
+     * was waiting for its bar line then must not refuse them. */
+    for (unsigned waiting = 0u; waiting < 2u; ++waiting) {
+        uint32_t active = br_ps_state.active, other = active ? 0u : 1u;
+        button(BTN_PLAY); steps(20); CHECK(br_playing);
+        if (waiting) CHECK(br_ps_runtime_queue(other) && br_ps_state.queued == other);
+        steps(3);
+        CHECK(br_stop_for_storage() && !br_playing);
+        CHECK(br_ps_state.queued == FM1_PATTERN_NONE && br_ps_state.active == active);
+        assert(br_quiescent_transaction_begin());
+        CHECK(br_ps_host_can_reset());
+        CHECK(br_ps_host_export(&bank, &live, &song));
+        CHECK(br_ps_host_can_adopt_copy(&loaded_bank, &loaded, &loaded_song));
+        br_quiescent_transaction_end();
+        steps(4); CHECK(!br_playing && !br_pattern_irq_error());
+    }
+    puts("storage: a pattern waiting for the bar line does not refuse SAVE, LOAD or INIT");
     puts("play: loaded locks set their parameters, and follow a pattern change in play");
 
     /* A pattern of older firmware: drum voice numbers in these bytes, or 255. No locks, and none by accident. */

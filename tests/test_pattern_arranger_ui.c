@@ -3,7 +3,7 @@
  * insert between blocks, bars and pattern, remove (OCT- + REC), selection (OCT- + knob 1) and loops
  * (engine fixtures), the engine's refusals as messages, PATTERN-mode keys, PLAY from the start with the audio
  * render, edits while the song plays, the drawing cost of a playing song, and save -> clear -> load.
- * With ARR_SHOTS=DIR set, it writes DIR/<name>.ppm screenshots of every state (tools/render_screens.py). */
+ * With ARR_SHOTS=DIR, write the views selected by tools/render_screens.py, or every state if unfiltered. */
 #define DINGHY_HOST 1
 #define BR_PATTERN_TEST_IRQ_TRACK 1
 #define DINGHY_DEVICE_SAVE_TEST 1
@@ -123,6 +123,12 @@ static void shot(const char *name)
     FILE *f;
     settle(150);
     if (!dir) return;
+    /* Preserve the fixture's timing, but only write views requested by the renderer. */
+    const char *names = getenv("ARR_SHOT_NAMES");
+    if (names) {
+        snprintf(path, sizeof path, ",%s,", name);
+        if (!strstr(names, path)) return;
+    }
     snprintf(path, sizeof path, "%s/%s.ppm", dir, name);
     f = fopen(path, "wb");
     CHECK(f != 0);
@@ -197,6 +203,47 @@ static void pattern_cue_test(void)
     CHECK(memcmp(first, fb + 216u * 240u, sizeof first));
     br_ui.message_until = fm1_ms; br_ui.redraw = 1u; settle(150);
     CHECK(!memcmp(first, fb + 216u * 240u, sizeof first));
+}
+/* PATTERNS: the slots repaint whenever the active, used or queued slot changes, on every track's colour.
+ * Each change is drawn as the app draws it, then compared with the same rows of a whole new screen. */
+#define SLOT_ROWS (92u * 240u)           /* rows 44..135: slots and chain labels, both products */
+static void slots_fresh(void) { br_draw_layout_old = 0xffffffffu; br_ui.redraw = 1u; settle(60); }
+static unsigned slots_stale(void)        /* 1: the rows on the screen are not those of a new screen */
+{
+    static uint16_t live[SLOT_ROWS];
+    br_ui.redraw = 1u; settle(60);
+    memcpy(live, fb + 44u * 240u, sizeof live);
+    slots_fresh();
+    return memcmp(live, fb + 44u * 240u, sizeof live) != 0;
+}
+static void pattern_slots_test(void)
+{
+    const uint16_t used = s->used;
+    const uint8_t active = s->active, queued = s->queued;
+    const uint32_t part = br_ui.part;
+    unsigned stale = 0u;
+    CHECK(br_ui.page == BR_PAGE_PS && view() == 0u && !br_playing);
+    /* A track change alone must repaint the active pad in its new colour. */
+    for (unsigned p = 0; p < BR_PARTS; ++p) {
+        br_ui.part = p;
+        br_ui.redraw = 1u; settle(60);
+        if (p == 1u) shot("pattern-track-change");
+        CHECK(!slots_stale());
+    }
+    for (unsigned p = 0; p < BR_PARTS; ++p) {
+        unsigned first = 0u, select = 0u, queue = 0u;
+        br_ui.part = p;
+        for (unsigned k = 1; k < FM1_PATTERN_COUNT; ++k) {
+            s->used = 1u; s->active = 0u; s->queued = FM1_PATTERN_NONE; slots_fresh();
+            s->used = (uint16_t)(1u | 1u << k); s->active = (uint8_t)k; first += slots_stale();
+            s->active = 0u; select += slots_stale();
+            s->queued = (uint8_t)k; queue += slots_stale();
+        }
+        printf("pattern slots, track %u: not repainted: %u new, %u selected, %u queued\n", p + 1u, first, select, queue);
+        stale += first + select + queue;
+    }
+    s->used = used; s->active = active; s->queued = queued; br_ui.part = part; slots_fresh();
+    CHECK(!stale);
 }
 #if BR_PRODUCT_SMK37
 /* Compare the full cell, including its margins, against the expected order and repeat label. */
@@ -378,6 +425,15 @@ int main(void)
     CHECK(fm1_arr_clear(s) == FM1_ARR_OK);
     CHECK(br_ps_runtime_bind(&pub, &slots[0], &slots[1], &slots[2]));
     br_quiescent_transaction_end();
+    /* From a new project, the first tap of the second pattern key shows at once: slot 2 active, 1 and 2 used. */
+    press(BTN_OCT_DOWN); press(BTN_SEQ); release(BTN_SEQ); release(BTN_OCT_DOWN); settle(150);
+    CHECK(br_ui.page == BR_PAGE_PS && view() == 0u && s->active == 0u && s->used == 1u);
+    shot("first-pattern");
+    key(1); settle(20); CHECK(s->active == 1u && s->used == 3u);
+    shot("second-pattern");
+    n = slots_stale(); printf("first tap of pattern 2: %s\n", n ? "slots NOT repainted" : "slots repainted");
+    pattern_slots_test(); CHECK(!n);
+    button(BTN_HOME); CHECK(br_ui.page == BR_PAGE_HOME);
     /* Patterns 1..5: track 1 plays note 50 + k on its first step. */
     for (unsigned k = 0; k < 5u; ++k) {
         select_stopped(k);

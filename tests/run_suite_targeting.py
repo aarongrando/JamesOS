@@ -3,12 +3,16 @@
 """Unit test of the function-level quick-mode selection (tests/suite_changed.py): the function scanner
 on two real firmware files and the selection rules on a synthetic map. Pure Python, no compiles, no
 arguments, well under a second."""
+import contextlib
+import io
 import sys
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 import suite_changed as sc  # noqa: E402
+import run_suite as suite  # noqa: E402
 
 failures = []
 
@@ -233,6 +237,64 @@ def outside_identifiers():
     check('identifier rule' not in why[M], f'unreferenced identifier falls back: {why[M]!r}')
 
 
+def plaits_selection():
+    engine = 'run_all_engines_audible.py'
+    screens = 'run_screen_map.py'
+    names = [engine, 'run_six_op_combined.py', screens]
+    for deps in ({}, {screens: ({'README.md'}, set())}):
+        selected, _ = sc.select(['README.md'], names, deps=deps, funcs={})
+        check(not selected, 'documentation alone should not need host tests')
+    for path in ('firmware/plaits', 'firmware/plaits/upstream/plaits/dsp/voice.cc'):
+        for deps in ({}, {screens: ({path}, set())}):
+            selected, _ = sc.select([path, 'README.md'], names, deps=deps, funcs={})
+            check(selected == set(names) - {screens}, f'audio-only selection for {path}: {selected}')
+    mixed, _ = sc.select(['firmware/plaits', 'firmware/src/instrument_ui.c'], names, deps={}, funcs={})
+    check(screens in mixed, 'a Plaits change must not suppress a simultaneous UI change')
+
+
+def narrow_selection():
+    installer, product = 'run_fm1_install.py', 'run_product_switch.py'
+    engine, screen = 'run_plaits_regression.py', 'run_screen_map.py'
+    names = [installer, product, engine, screen, 'run_drive.py']
+    for maps in ({}, {screen: ({'firmware/plaits', 'tools/fm1_install.py'}, set())}):
+        def choose(*paths):
+            return sc.select(paths, names, deps=maps, funcs={})[0]
+        check(choose('tools/fm1_install.py') == {installer}, 'installer alone uses only its fake devices')
+        check(choose('firmware/src/instrument_plaits_icons.h') == {screen}, 'art selects only screens')
+        with patch.object(sc, 'verified_plaits', return_value='verified'):
+            check(choose('firmware/plaits', 'tools/fm1_install.py') == {installer, product},
+                  'a verified pin and an installer edit both get checked without engine renders')
+            check(choose('firmware/plaits/voice.cc') == {engine}, 'source edits still check audio')
+        with patch.object(sc, 'verified_plaits', return_value=None):
+            check(choose('firmware/plaits') == {engine}, 'unverified pins still check audio')
+        check(choose('firmware/src/unmapped.c') == set(names), 'unknown impact remains broad')
+    for name in (installer, product, 'run_suite_targeting.py'):
+        check(not suite.needs_dsp(ROOT / 'tests' / name), f'{name} needs no audio objects')
+    for name in (engine, 'run_drive.py'):
+        check(suite.needs_dsp(ROOT / 'tests' / name), f'{name} links the shared engines')
+
+
+def cli_selection():
+    # A second, valid selector makes it safe to check argument errors with --dry-run.
+    for option in ('--area', '--for', '--only'):
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                result = suite.main([option, ' , ', '--for' if option == '--area' else '--area',
+                                     'firmware/plaits' if option == '--area' else 'plaits', '--dry-run'])
+            except SystemExit as error:
+                result = error.code
+        check(result == 2, f'{option} must reject an empty selection')
+    with contextlib.redirect_stdout(io.StringIO()):
+        cfg = suite.host_target.CONFIGS['fm1']
+        audio = suite.quick_selection(cfg, None, areas=['plaits'], only={'run_plaits_regression'})
+        other = suite.quick_selection(cfg, None, areas=['plaits'], only={'run_screen_map'})
+    check(audio['chosen'] == ['run_plaits_regression.py'], '--only narrows the reported audio group')
+    check(not other['chosen'], 'a disjoint filter must choose nothing')
+
+
+narrow_selection()
+cli_selection()
+plaits_selection()
 scanner()
 selection()
 ui_input_selection()

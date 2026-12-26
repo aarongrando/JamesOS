@@ -3,8 +3,11 @@
 """Render screens of the real firmware on the host (tests/host.c) to PNG: for the website, the manual and
 reviews. No hardware is touched.
 
-    python3 tools/render_screens.py OUTDIR [--scale 2] [--only name,name] [--target fm1|smk37]
-                                    [--work NAME] [--poly] [--pixel-icons 0|1]
+    python3 tools/render_screens.py --list [--target fm1|smk37]
+    python3 tools/render_screens.py OUTDIR --only p0-fx-0 [--scale 1] [--target fm1|smk37]
+
+Use comma-separated names for several views. A complete gallery requires --all.
+Only the selected views are written. Use --work NAME to retain the host build.
 
 Each screen is a small script of button presses and encoder turns, then a screenshot.
 --target smk37 (alias --smk-preview) renders the SMK-37 Pro labels and its screen list
@@ -12,7 +15,7 @@ Each screen is a small script of button presses and encoder turns, then a screen
 polyphony hint, pattern slots, arrows, messages); FM-1 (the default) is unchanged. Both targets end with the pattern
 arranger's views (ARR_STATES, through tests/run_pattern_arranger_ui.py). The HD interface is the
 only one (the standard interface was removed); --hd is still accepted and changes nothing."""
-import argparse, struct, subprocess, sys, zlib
+import argparse, os, struct, subprocess, sys, tempfile, zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -522,17 +525,18 @@ SMK_STATES = {           # name -> (steps, SMKSTATE)
 # Pattern arranger (the PATTERNS page's PATTERNS and ARRANGE views): tests/test_pattern_arranger_ui.c drives the
 # real app (owner, arrangement engine, audio) through buttons, knobs and keys and writes a screenshot of each
 # state; rendered for the chosen --target (with polyphony, the device default). Names as below.
-ARR_STATES = ('pattern-chain', 'perform-pattern', 'arr-empty', 'arr-gap-between', 'arr-short-song',
+ARR_STATES = ('first-pattern', 'second-pattern', 'pattern-track-change', 'pattern-chain',
+              'perform-pattern', 'arr-empty', 'arr-gap-between', 'arr-short-song',
               'perform-with-song', 'arr-removed', 'arr-selection', 'arr-loop', 'arr-message-full',
               'arr-long-scrolled', 'arr-playing-loop-pass', 'arr-loaded')
 
 
-def arranger_states(out, target, scale, only):
-    import os, tempfile
-    want = [n for n in ARR_STATES if not only or n in only]
+def arranger_states(out, target, scale, selected):
+    want = [n for n in ARR_STATES if n in selected]
     if not want: return
     with tempfile.TemporaryDirectory() as shots:
         env = host_target.environment(target, True)
+        env['ARR_SHOT_NAMES'] = ',' + ','.join(want) + ','
         subprocess.run([sys.executable, 'tests/run_pattern_arranger_ui.py', '--reuse-dsp', '--shots', shots],
                        cwd=ROOT, env=env, check=True, capture_output=True)
         for name in want:
@@ -609,21 +613,15 @@ def build_poly(binary):
                    cwd=ROOT, check=True, stderr=subprocess.DEVNULL)
 
 
-def build(binary, root=ROOT):
+def build(binary, root=ROOT, *, emulator=False):
     objs = sorted((root / 'build/host/braids').glob('*.o')) + sorted((root / 'build/host/plaits_reference').glob('*.o'))
     if not objs:
         raise SystemExit('Host DSP objects are missing: run tools/build_braids_host.sh first')
     planner = binary.parent / 'planner.o'
     subprocess.run(['cc', *FLAGS, '-c', 'firmware/src/audio_fixed8_plan_unit.c', '-o', str(planner)], cwd=root, check=True)
-    subprocess.run(['c++', '-x', 'c', *FLAGS, '-DDINGHY_HOST', 'firmware/src/dinghy.c', '-x', 'none', str(planner),
-                    *map(str, objs), '-o', str(binary)], cwd=root, check=True, stderr=subprocess.DEVNULL)
-
-
-def build_emulator(binary):
-    objs = sorted((ROOT / 'build/host/braids').glob('*.o')) + sorted((ROOT / 'build/host/plaits_reference').glob('*.o'))
-    planner = binary.parent / 'planner.o'
-    subprocess.run(['c++', '-x', 'c', *FLAGS, '-DDINGHY_DEVICE_SAVE_TEST', 'tools/ui_emulator.c', '-x', 'none', str(planner),
-                    *map(str, objs), '-o', str(binary)], cwd=ROOT, check=True, stderr=subprocess.DEVNULL)
+    define, source = ('-DDINGHY_DEVICE_SAVE_TEST', 'tools/ui_emulator.c') if emulator else ('-DDINGHY_HOST', 'firmware/src/dinghy.c')
+    subprocess.run(['c++', '-x', 'c', *FLAGS, define, source, '-x', 'none', str(planner),
+                    *map(str, objs), '-o', str(binary)], cwd=root, check=True)
 
 
 def emulate(binary, steps):
@@ -680,7 +678,13 @@ def png(path, w, h, rgb, scale):
 
 
 def main():
-    ap = argparse.ArgumentParser(); ap.add_argument('out'); ap.add_argument('--scale', type=int, default=2); ap.add_argument('--only', default='')
+    ap = argparse.ArgumentParser(allow_abbrev=False)
+    ap.add_argument('out', nargs='?', help='PNG output directory')
+    ap.add_argument('--scale', type=int, default=2)
+    group = ap.add_mutually_exclusive_group(required=True)
+    group.add_argument('--list', action='store_true', help='list view names without compiling')
+    group.add_argument('--only', metavar='NAME[,NAME]', help='render named views')
+    group.add_argument('--all', action='store_true', help='render the entire gallery')
     ap.add_argument('--hd', action='store_true', help=argparse.SUPPRESS)   # deprecated no-op: HD is the only interface
     ap.add_argument('--work', default='', help='name of a private build folder, so parallel runs do not collide')
     ap.add_argument('--target', choices=host_target.TARGETS, default='fm1', help='product (default fm1)')
@@ -692,47 +696,80 @@ def main():
     a = ap.parse_args()
     if a.smk_preview: a.target = 'smk37'
     smk = a.target == 'smk37'
+    views = SMK_SCREENS if smk else SCREENS
+    available = set(views)
+    if smk: available.update(SMK_STATES)
+    if not a.poly: available.update(ARR_STATES)
+    if a.list:
+        print(*sorted(available), sep='\n')
+        return
+    if not a.out: ap.error('specify an output directory')
+    if a.scale < 1: ap.error('--scale must be positive')
+    selected = available if a.all else {s.strip() for s in a.only.split(',')}
+    if '' in selected: ap.error('empty view name; see --list')
+    unknown = selected - available
+    if unknown: ap.error(f'unknown for {a.target}: {sorted(unknown)}; see --list')
     if a.pixel_icons:
-        import os
         FLAGS.append('-DBR_PIXEL_ICONS=' + a.pixel_icons)
         os.environ['BR_HOST_EXTRA_DEFINES'] = (os.environ.get('BR_HOST_EXTRA_DEFINES', '') + ' -DBR_PIXEL_ICONS=' + a.pixel_icons).strip()   # (the arranger views build through host_target)
     if a.fm1_build is not None:
         FLAGS.extend([f'-DFELUCCA_ID="FM-1_967{a.fm1_build}"', '-DAPP_VER="1.1 PTR"'])
-    out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
-    work = ROOT / ('build/render-screens' + ('-smk37' if smk else '') + ('-' + a.work if a.work else '')); work.mkdir(parents=True, exist_ok=True)
-    binary = work / 'dinghy'
-    build_smk(binary) if smk else build_poly(binary) if a.poly else build(binary)
-    emulator = seeded = None
-    import os
-    for name, steps in (SMK_SCREENS if smk else SCREENS).items():
-        if a.only and name not in a.only.split(','): continue
-        if steps and steps[0][0] == 'emu':
-            if not emulator: emulator = work / 'ui_emulator'; build_emulator(emulator)
-            png(out / (name + '.png'), 240, 240, emulate(emulator, steps), a.scale); print('wrote', name); continue
-        run, env = binary, None
-        if steps and steps[0][0] == 'seed':
-            if not seeded: seeded = work / 'dinghy-seeded'; build(seeded, seeded_root(work))
-            run, env = seeded, dict(os.environ, SEQLOOK_SEED=steps[0][1]); steps = steps[1:]
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    if a.work:
+        work = ROOT / ('build/render-screens' + ('-smk37' if smk else '') + '-' + a.work)
+        work.mkdir(parents=True, exist_ok=True)
+        render(a, views, selected, out, work)
+    else:
+        with tempfile.TemporaryDirectory(prefix='jamesos-screens-') as tmp:
+            render(a, views, selected, out, Path(tmp))
+
+
+def render(a, views, selected, out, work):
+    smk = a.target == 'smk37'
+    binary = emulator = seeded = None
+
+    def capture(name, steps, run, root, env=None, state=None):
         script, at = script_for(steps, 2400 if smk and name != 'boot' else 400)
+        if state:
+            env = dict(os.environ, SMKSTATE=state, SMKSTATE_T=str(at - 250))
         (work / 'script.txt').write_text(script)
-        subprocess.run([str(run), str(work / name), str(work / 'script.txt')], cwd=ROOT, capture_output=True, check=True, env=env)
-        shot = work / ('%s-%d.ppm' % (name, at))
-        if not shot.exists(): print('no screenshot for', name); continue
-        w, h, rgb = ppm(shot); png(out / (name + '.png'), w, h, rgb, a.scale); print('wrote', name)
+        shot = work / f'{name}-{at}.ppm'
+        shot.unlink(missing_ok=True)
+        subprocess.run([str(run), str(work / name), str(work / 'script.txt')],
+                       cwd=root, capture_output=True, check=True, env=env)
+        w, h, rgb = ppm(shot)
+        png(out / (name + '.png'), w, h, rgb, a.scale)
+        print('wrote', name)
+
+    for name, steps in views.items():
+        if name not in selected: continue
+        if steps and steps[0][0] == 'emu':
+            if not emulator:
+                emulator = work / 'ui_emulator'
+                build(emulator, emulator=True)
+            png(out / (name + '.png'), 240, 240, emulate(emulator, steps), a.scale); print('wrote', name); continue
+        if steps and steps[0][0] == 'seed':
+            if not seeded:
+                seeded = work / 'dinghy-seeded'
+                build(seeded, seeded_root(work))
+            capture(name, steps[1:], seeded, ROOT, dict(os.environ, SEQLOOK_SEED=steps[0][1]))
+            continue
+        if not binary:
+            binary = work / 'dinghy'
+            builder = build_smk if smk else build_poly if a.poly else build
+            builder(binary)
+        capture(name, steps, binary, ROOT)
     if smk:                                       # SMK-37 Pro only states (SMK_STATES)
         stated = sroot = None
         for name, (steps, state) in SMK_STATES.items():
-            if a.only and name not in a.only.split(','): continue
-            if not stated: sroot = smk_state_root(work); stated = work / 'dinghy-smk-states'; build_smk(stated, sroot)
-            script, at = script_for(steps, 2400)
-            (work / 'script.txt').write_text(script)
-            env = dict(os.environ, **({'SMKSTATE': state, 'SMKSTATE_T': str(at - 250)} if state else {}))
-            subprocess.run([str(stated), str(work / name), str(work / 'script.txt')], cwd=sroot, capture_output=True, check=True, env=env)
-            shot = work / ('%s-%d.ppm' % (name, at))
-            if not shot.exists(): print('no screenshot for', name); continue
-            w, h, rgb = ppm(shot); png(out / (name + '.png'), w, h, rgb, a.scale); print('wrote', name)
-    if not a.poly:                                # the pattern arranger's views (ARR_STATES)
-        arranger_states(out, a.target, a.scale, a.only.split(',') if a.only else [])
+            if name not in selected: continue
+            if not stated:
+                sroot = smk_state_root(work)
+                stated = work / 'dinghy-smk-states'
+                build_smk(stated, sroot)
+            capture(name, steps, stated, sroot, state=state)
+    arranger_states(out, a.target, a.scale, selected)
 
 
 if __name__ == '__main__':

@@ -16,6 +16,14 @@ engines at the header's old default, 32 kHz, which no unit runs. That commit fix
 all 31 hashes changed. The values below equal what 5b8f745 (the commit before it) renders when it is given
 the device build's own flags, so they record no change of sound. The comments on single entries describe
 changes made at the earlier rate.
+
+Synth 0, 1, 6, 8, 9, 11, 13, 14, 16, 18 and 20 re-recorded 22 Dec 2026 for the faster Plaits voice and engines
+(Plaits bc70b39). The same notes rendered with Plaits 2380316, which gives all 31 earlier values, differ by at most
+1 LSB, RMS 0.07 LSB per model. The kit's engines and the other models are unchanged.
+
+Synth 1, 6, 12, 14 and 16 re-recorded 26 Dec 2026 for Plaits aca766c. Compared
+with a3cda75 at 44.1 kHz, all 648 synth settings differ by at most one 16-bit
+step, with RMS at most 0.112 steps per setting. Every kit hash is unchanged.
 """
 import argparse
 import subprocess
@@ -37,27 +45,27 @@ EXPECTED = {
     'model 21': '49da3df8c1385651',
     'model 22': '585b5329fece36d0',
     'model 23': '43bddad9c820a7b1',
-    'synth 0': 'dc6f38614bbade51',
-    'synth 1': '320d818bd52b2c80',
+    'synth 0': '4b8e5f8ddc89f13a',
+    'synth 1': 'a096dd23d9f1f42c',
     'synth 2': 'e86f7538a454bdc1',
     'synth 3': '903832246ab2efeb',
     'synth 4': 'e38f6d8839d69ac9',
     'synth 5': '9c0d829f2901d1ea',
-    'synth 6': 'c05d06551bf0cbfa',
+    'synth 6': '19f8211d82494d39',
     'synth 7': '2a4eb4ec545720d8',
-    'synth 8': 'a478f08add8e3f54',
-    'synth 9': '73b4092c18ac27c9',
+    'synth 8': '0fad8707d94610dc',
+    'synth 9': '7acc2ee4277ab34b',
     'synth 10': 'e9e40d905c3c07e8',
-    'synth 11': '445539849cefc3ef',
-    'synth 12': 'df4fe8065f583629',  # exp/plaits-calfix: Additive smooths twice per 24-frame render
-    'synth 13': 'dff38820233cf975',
-    'synth 14': 'e7042158416f4740',
+    'synth 11': 'd57f68f7ad84982e',
+    'synth 12': 'c74dbadd552b1595',  # exp/plaits-calfix: Additive smooths twice per 24-frame render
+    'synth 13': '299474e1ab62143c',
+    'synth 14': 'ac3d1b2dab7f25fb',
     'synth 15': 'e8b6cf5264112f47',
-    'synth 16': '967dfab5ada2f82f',
+    'synth 16': 'b914f93867ed4f72',
     'synth 17': '9ad1577e3b112a06',
-    'synth 18': '5f736049b729f5a4',
+    'synth 18': 'bae6c611af1be0a7',
     'synth 19': '36cc8d4fd78a041b',
-    'synth 20': '1a48a161e78e39a6',
+    'synth 20': 'bf00435d53e13742',
     'synth 21': '3963b87f80be7314',
     'synth 22': '8a7bbb931a045d1a',
     'synth 23': '2f13fcd16a95dcab',

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the real-app unified_real_v16 test on the host; never access hardware."""
+"""Exercise reviewed project deletion in host memory. No device access."""
 import argparse
 from app_profile import app_flags
 from pathlib import Path
@@ -25,7 +25,11 @@ def main():
                     help='Use existing host objects only when their C++ sources/headers are unchanged')
     ap.add_argument('--stream-only', action='store_true', help='Compile with direct fixed-pair fallback disabled')
     ap.add_argument('--compressed-only', action='store_true', help='Run only bounded compressed project checks with sanitizers')
+    ap.add_argument('--interop', action='store_true',
+                    help='Build the simulated device for the website delete client and print its path')
     args = ap.parse_args()
+    if args.interop:
+        FLAGS.append('-DFM1_DELETE_INTEROP_SERVER=1')
     FLAGS[:] = app_flags(FLAGS, default='historical')
     if args.stream_only: FLAGS.append('-DFM1_PATTERN_STREAM_ONLY=1')
     if args.compressed_only: FLAGS.extend(['-DFM1_COMPRESSED_PROJECT_ONLY=1', '-fsanitize=address,undefined', '-fno-sanitize-recover=all'])
@@ -43,11 +47,14 @@ def main():
         subprocess.run(['cc', *FLAGS, '-c', 'firmware/src/audio_fixed8_plan_unit.c',
                         '-o', str(planner)], cwd=ROOT, stdout=log,
                        stderr=subprocess.STDOUT, check=True)
-        binary = out / 'test_unified_real_v16'
+        binary = out / ('interop' if args.interop else 'test_unified_real_v16')
         subprocess.run(['c++', '-x', 'c', *FLAGS, 'tests/test_pattern_delete_protocol_runtime.c', 'firmware/src/pattern_flash_store.c', 'firmware/src/pattern_project.c', 'firmware/src/pattern_project_adapter.c', 'firmware/src/pattern_project_host_bridge.c', 'firmware/src/pattern_project_target_bridge.c', 'firmware/src/pattern_storage_codec.c', 'firmware/src/pattern_codec_source.c', 'firmware/src/pattern_compressed_project.c', 'firmware/src/project_store.c', 'firmware/src/pattern_owned_ps.c', 'firmware/src/pattern_fixed_project.c', 'firmware/src/pattern_fixed_stage.c', 'firmware/src/pattern_fixed_bridge.c', 'firmware/src/pattern_fixed_target.c', 'firmware/src/pattern_pair_stream.c', 'firmware/src/pattern_sha256.c', 'firmware/src/project_delete_gate.c', 'firmware/src/project_delete_protocol.c', 'firmware/src/pattern_stream_project.c', 'firmware/src/pattern_pair_project.c', 'firmware/src/pattern_pair_bridge.c', 'firmware/src/pattern_pair_owner.c', 'firmware/src/pattern_fixed_runtime.c', 'firmware/src/pattern_park_io.c', 'firmware/src/pattern_pair_authority.c', 'firmware/src/pattern_fixed_authority.c', 'firmware/src/pattern_bank.c', 'firmware/src/pattern_song.c', 'firmware/src/example_song_import.c',
                         '-x', 'none', str(planner), *map(str, objects),
                         '-o', str(binary)], cwd=ROOT, stdout=log,
                        stderr=subprocess.STDOUT, check=True)
+    if args.interop:
+        print(binary)
+        return
     result = subprocess.run([str(binary)], cwd=ROOT, capture_output=True, text=True)
     (out / 'result.log').write_text(result.stdout + result.stderr)
     print(result.stdout + result.stderr, end='')

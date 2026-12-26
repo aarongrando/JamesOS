@@ -1422,7 +1422,8 @@ static int32_t br_global_lfo_delta_q8(uint32_t target)
     uint32_t depth = br_mod_clamp_u7(br_master.global_lfo.depth);
     uint32_t wave = br_master.global_lfo.wave;
     if (!depth || br_master.global_lfo.target != target) return 0;
-    return br_mod_lfo(&br_global_lfo_state, 0u, wave < BR_WAVE_COUNT ? wave : BR_WAVE_SINE) * (int32_t)depth * 256 / 32767;
+    /* Runs inside br_gf_apply in RAM: a call to the flash copy would be out of a direct call's reach. */
+    [[clang::always_inline]] return br_mod_lfo(&br_global_lfo_state, 0u, wave < BR_WAVE_COUNT ? wave : BR_WAVE_SINE) * (int32_t)depth * 256 / 32767;
 }
 static uint8_t br_active_raw_note[BR_PARTS], br_active_dsp_note[BR_PARTS];
 static volatile uint32_t br_events[BR_EVENT_CAP];
@@ -1475,6 +1476,9 @@ static uint8_t br_midi_paused_velocity[BR_SYNTH_PARTS];
 static volatile uint32_t br_midi_transport_overflow;
 static uint32_t br_metro_frames;
 static uint32_t br_seq_frames[BR_PARTS], br_seq_gate_frames[BR_PARTS];
+/* Internal clock: the part of a frame, in 1/1024, that the steps so far have left over (br_seq_step_carried). */
+static uint32_t br_seq_carry[BR_PARTS];
+static uint32_t br_seq_quarter;          /* the quarter note the steps in progress were measured with; 0: external clock */
 static uint8_t br_seq_note[BR_PARTS], br_seq_tie[BR_PARTS], br_seq_next[BR_PARTS];
 /* A bit per track: the sequencer has started a note on it since the transport last started from the top.
  * The track's own voice then belongs to the sequence; held notes on a POLY track ask for voices of their own. */
@@ -3101,7 +3105,7 @@ BR_POLY_COLD static void br_transport_reset_position(void)
     br_pattern_host_reset_clock();
 #endif
     for (p = 0; p < BR_PARTS; ++p) {
-        br_seq_frames[p] = br_seq_gate_frames[p] = 0;
+        br_seq_frames[p] = br_seq_gate_frames[p] = 0; br_seq_carry[p] = 0u;
         br_seq_note[p] = 255u; br_seq_tie[p] = 0; br_seq_next[p] = 0;
         br_seq_deferred_off[p] = 0u;
         br_seq_started[p] = 0u;
@@ -3637,6 +3641,18 @@ BR_COLD_SIZE static uint32_t br_step_duration_from_base(uint32_t p, uint32_t ste
     return base ? base : 1u;
 }
 
+/* The step's frames with the fraction carried to the next step, so that every track keeps to the quarter note
+ * whatever its SPEED: 1/8, 1/16 and 1/32 steps, swung or not, meet again on each beat. A step cut to whole frames
+ * on its own made the faster tracks run ahead. */
+BR_COLD_SIZE static uint32_t br_seq_step_carried(uint32_t p, uint32_t step)
+{
+    uint32_t swing = br_bound(br_swing, BR_SWING_MAX);
+    uint32_t left = ((br_tempo_quarter_frames() * (step & 1u ? 128u - swing : 128u + swing)) <<
+                     (2u - br_bound(BR_PLAY_FIELD(p, division), 2u))) + br_seq_carry[p];
+    br_seq_carry[p] = left & 1023u;
+    return left >> 10u ? left >> 10u : 1u;
+}
+
 static uint32_t br_step_duration(uint32_t p, uint32_t step)
 {
     return br_step_duration_from_base(p, step, br_step_base_duration(p));
@@ -3709,6 +3725,17 @@ BR_COLD_SIZE static uint32_t br_seq_length_frames(uint32_t duration, uint32_t un
     if (units > BR_STEP_LENGTH_MAX) units = BR_STEP_LENGTH_MAX;
     frames = (duration * units + 15u) / 16u;
     return frames ? frames : 1u;
+}
+
+/* How long a step's note is held. Internal clock: from the quarter note, rounded up, so a note of whole steps lasts
+ * until the step it ends on begins (steps carry their fractions, br_seq_step_carried) and a tie is not cut before it. */
+BR_COLD_SIZE static uint32_t br_seq_gate_length(uint32_t p, uint32_t frozen_base_duration, uint32_t units)
+{
+    uint32_t steps = 32u << br_bound(BR_PLAY_FIELD(p, division), 2u);
+    if (frozen_base_duration) return br_seq_length_frames(frozen_base_duration, units);
+    if (!units) units = BR_STEP_LENGTH_DEFAULT;
+    if (units > BR_STEP_LENGTH_MAX) units = BR_STEP_LENGTH_MAX;
+    return (br_tempo_quarter_frames() * units + steps - 1u) / steps;
 }
 
 BR_COLD_SIZE static void br_seq_note_expire(uint32_t p)
@@ -3790,7 +3817,7 @@ BR_POLY_COLD static void br_seq_fire_timed(uint32_t p, uint32_t pos, uint32_t ev
             if (!velocity) continue;
             units = BR_PLAY_META(kit_length, pos, lane);
             br_seq_lane_gate_frames[p][lane] = units ?
-                br_seq_length_frames(base_duration, units) : 0u;
+                br_seq_gate_length(p, frozen_base_duration, units) : 0u;
             voice = 255u;   /* the lane's sound, unless the step has its own */
             pitch = br_play_pitch(p, pos, lane);
             {
@@ -3860,8 +3887,8 @@ BR_POLY_COLD static void br_seq_fire_timed(uint32_t p, uint32_t pos, uint32_t ev
             br_seq_note[p] = (uint8_t)note;
             br_seq_tie[p] = (uint8_t)tie;
             br_seq_deferred_off[p] = 0u;
-            br_seq_gate_frames[p] = br_seq_length_frames(
-                base_duration, br_play_length(p, pos, 0u));
+            br_seq_gate_frames[p] = br_seq_gate_length(
+                p, frozen_base_duration, br_play_length(p, pos, 0u));
         } else {
             /* An empty or failed conditional step does not truncate the
              * current note; it only breaks a tie chain. Its own deadline
@@ -4050,6 +4077,7 @@ BR_POLY_COLD static void br_pattern_host_begin_block(void)
         br_micro_active[p] = 0u;
         br_seq_next[p] = br_seq_started[p] = 0u;
         br_seq_frames[p] = br_pattern_host_until;   /* the first step of the new pattern lands on the bar line */
+        br_seq_carry[p] = 0u;
         br_loop_on[p] = 0u;
 #if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
         if (br_clock_experiment.enabled)
@@ -4210,8 +4238,9 @@ BR_POLY_COLD static void br_seq_step(uint32_t p)
         br_loop_on[p] = 0u;
         pos = br_loop_shadow[p] % length;
     }
-    duration = br_step_duration_from_base(p, pos, base_duration);
+    duration = br_seq_step_carried(p, pos);
 #if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
+    if (br_clock_experiment.enabled) duration = br_step_duration_from_base(p, pos, base_duration);
     if (br_clock_experiment.enabled && br_clock_experiment.period_q16) {
         uint64_t phase = br_clock_experiment.phase_q16 +
             fm1_clock_div64((uint64_t)br_clock_experiment.block_offset << 32, br_clock_experiment.period_q16, 0);
@@ -4327,6 +4356,44 @@ BR_COLD_SIZE BR_AUDIO_API void br_engine_record_skip(uint32_t part, uint32_t ste
     br_seq_skip[part] = (uint8_t)(step + 1u);
 }
 
+/* The tempo was turned while playing (internal clock): the step each track is in, and what waits inside it, take the
+ * new tempo at once, as the beat clock does. A long step that kept its old length left its track behind the others
+ * for good. Steps are rounded down and gates up: a note held to the step's edge still reaches it. */
+static uint32_t br_seq_at_tempo(uint32_t frames, uint32_t quarter, uint32_t was)
+{
+    uint32_t at = (uint32_t)((uint64_t)frames * quarter / was);
+    return frames && !at ? 1u : at;
+}
+BR_POLY_COLD static void br_seq_retime(uint32_t quarter, uint32_t was)
+{
+    for (uint32_t p = 0u; p < BR_PARTS; ++p) {
+        uint64_t left = ((uint64_t)br_seq_frames[p] << 10u) * quarter / was;
+        br_seq_carry[p] = (uint32_t)(left & 1023u) + br_seq_at_tempo(br_seq_carry[p], quarter, was);
+        br_seq_frames[p] = br_seq_at_tempo(br_seq_frames[p], quarter, was);
+        br_seq_gate_frames[p] = (uint32_t)(((uint64_t)br_seq_gate_frames[p] * quarter + was - 1u) / was);
+        br_seq_current_duration[p] = br_seq_at_tempo(br_seq_current_duration[p], quarter, was);
+        br_seq_micro_unit[p] = br_seq_at_tempo(br_seq_micro_unit[p], quarter, was);
+        for (uint32_t bits = br_micro_active[p]; bits; bits &= bits - 1u) {
+            br_micro_event_t *event = &br_micro_event[p][__builtin_ctz(bits)];
+            event->remaining = br_seq_at_tempo(event->remaining, quarter, was);
+        }
+    }
+    for (uint32_t lane = 0u; lane < BR_DRUM_LANES; ++lane) {
+        br_retrig[lane].remaining = br_seq_at_tempo(br_retrig[lane].remaining, quarter, was);
+        br_retrig[lane].interval = br_seq_at_tempo(br_retrig[lane].interval, quarter, was);
+    }
+}
+static void br_seq_follow_tempo(void)
+{
+    uint32_t quarter = br_tempo_quarter_frames();
+    if (!br_playing && br_midi_paused) return;      /* taken when it goes on */
+#if defined(BR_MIDI_CLOCK) && BR_MIDI_CLOCK
+    if (br_midi_clock_enabled || br_clock_experiment.enabled) quarter = 0u;
+#endif
+    if (br_playing && quarter && br_seq_quarter && quarter != br_seq_quarter) br_seq_retime(quarter, br_seq_quarter);
+    br_seq_quarter = quarter;
+}
+
 BR_POLY_COLD static void br_seq_process(uint32_t p, uint32_t n)
 {
     uint32_t remaining = n;
@@ -4341,6 +4408,7 @@ BR_POLY_COLD static void br_seq_process(uint32_t p, uint32_t n)
         if (br_seq_note[p] != 255u) br_seq_note_expire(p);
         br_seq_frames[p] = 0u;
         br_seq_gate_frames[p] = 0u;
+        br_seq_carry[p] = 0u;
         br_seq_started[p] = 0u;
         br_micro_active[p] = 0u;
         if (p == BR_DRUM_PART) memset(br_retrig, 0, sizeof br_retrig);
@@ -4657,7 +4725,7 @@ BR_AUDIO_API __attribute__((minsize, noinline)) void br_engine_init(void)
         br_filter_init(&br_filter[p]);
         br_mod_init(&br_mod_state[p], 0x4D4F4400u + p);
         br_active_raw_note[p] = br_active_dsp_note[p] = 255u;
-        br_seq_frames[p] = br_seq_gate_frames[p] = 0;
+        br_seq_frames[p] = br_seq_gate_frames[p] = 0; br_seq_carry[p] = 0u;
         br_seq_note[p] = 255u; br_seq_tie[p] = 0; br_seq_next[p] = 0;
         br_seq_deferred_off[p] = 0u;
         br_seq_clock[p] = 0u;
@@ -10150,6 +10218,7 @@ BR_POLY_COLD BR_AUDIO_API void br_engine_render(int32_t bus[BR_PARTS][BR_BLOCK],
 #endif
         BR_IDLE_STAMP(5);
         for (p = 0; p < BR_SYNTH_PARTS; ++p) br_arp_process(p, n);
+        br_seq_follow_tempo();
         if (!hold) for (p = 0; p < BR_PARTS; ++p) br_seq_process(p, n);
         BR_IDLE_STAMP(6);
     }

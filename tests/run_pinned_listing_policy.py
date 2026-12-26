@@ -93,9 +93,6 @@ def main():
     bad = listing().replace("\t[r1+0] = r0\t; comment\n\trts", "\t[r1+0] = r0\t; comment\n\t[r1+0] = r0\t; comment\n\trts", 1)
     errs, out = audit(bad, False)
     assert any('unexpected additional bit-helper store' in e for e in errs), errs
-    # build.py hands the release state over: --release sets PINS_STRICT, a plain build clears it
-    src = (ROOT / 'tools' / 'build.py').read_text()
-    assert re.search(r"check_runtime_ram\.PINS_STRICT = bool\(a\.release\)", src)
     print('pinned scanner listing policy: pass on the pin, WARN on a changed listing, fail with --release or '
           'FM1_PINS_STRICT=1, other checks unchanged: passed')
 

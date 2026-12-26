@@ -4,7 +4,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from app_profile import SWITCHES, app_flags, instrument_flags
+from app_profile import SWITCHES, app_flags, app_profiles, instrument_flags
 
 
 class AppProfileTests(unittest.TestCase):
@@ -34,6 +34,16 @@ class AppProfileTests(unittest.TestCase):
         os.environ['BR_HOST_APP_PROFILE'] = 'historical'
         self.assertEqual(app_flags(self.flags, default='instrument'), self.flags)
         self.assertIn('-DBR_MIDI_CLOCK=1', instrument_flags(self.flags))
+
+    def test_dual_cases_run_both_profiles_unless_one_is_named(self):
+        both = [('instrument', instrument_flags(self.flags)), ('historical', self.flags)]
+        self.assertEqual(app_profiles(self.flags), both)
+        for name, flags in both:
+            os.environ['BR_HOST_APP_PROFILE'] = name
+            self.assertEqual(app_profiles(self.flags), [(name, flags)])
+        os.environ['BR_HOST_APP_PROFILE'] = 'typo'
+        with self.assertRaisesRegex(ValueError, 'BR_HOST_APP_PROFILE'):
+            app_profiles(self.flags)
 
     def test_unknown_override_and_conflicting_defines_fail_loudly(self):
         os.environ['BR_HOST_APP_PROFILE'] = 'typo'
